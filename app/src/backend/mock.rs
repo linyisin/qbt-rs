@@ -950,6 +950,7 @@ impl TorrentBackend for MockBackend {
             removed: inner.removed.iter().filter(|(rev, _)| *rev > since).map(|(_, id)| id.clone()).collect(),
             session: inner.session.clone(),
             labels_changed: inner.labels_changed_at > since,
+            errors: Vec::new(),
         }
     }
 

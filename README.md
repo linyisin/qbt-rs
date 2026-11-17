@@ -24,12 +24,21 @@ cargo build
 cargo test
 ```
 
-執行（目前用假資料的 `MockBackend`）：
+執行：
 
 ```
 cargo run -- --help
-cargo run -- --mock-count 5000 --theme light
+cargo run                                   # 真正的 BT 引擎（librqbit）
+cargo run -- 某個.torrent "magnet:?xt=…"    # 啟動後直接加入（同 qBittorrent）
+cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用的假資料
 ```
+
+真正的引擎預設：
+
+- 下載到系統的「下載」資料夾（Linux 讀 XDG user-dirs），`--download-dir` 可以改。
+- 資料（`qbt-rs.sqlite`、librqbit 的續傳狀態 `session/`、`dht.json`）放在 Linux `~/.local/share/qbt-rs`、Windows `%APPDATA%\qbt-rs`、macOS `~/Library/Application Support/qbt-rs`，`--data-dir` 可以改。
+- 監聽埠第一次執行時隨機挑一個並記住，`--port` 可以改。
+- 預設開啟 UPnP、DHT、LSD；`--no-upnp`、`--no-dht`、`--no-lsd` 可以關閉。
 
 除錯用的啟動參數可以直接截圖檢查畫面，例如
 `cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`
@@ -60,7 +69,11 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - 已驗收：`theme.rs`（深淺主題 token、WCAG 對比度單元測試）、`ui/icons.rs`（Lucide SVG）、`backend/`（`TorrentBackend` trait、`MockBackend`）、`app.rs`（狀態、訊息、鍵盤與選取邏輯）、`ui/` 全部元件：選單列與下拉選單、工具列、側欄、torrent 列表、詳細面板五個分頁（一般含分塊圖／Tracker／使用者／內容含優先度下拉選單／速度圖）、狀態列、對話框（新增、移除確認、單行輸入、設定、關於）。`main.rs` 已接上 iced 與啟動參數。目前共 135 個單元測試通過，`cargo build` 沒有警告。
   - 已用截圖確認（2026-11-17，Linux）：深淺兩套主題、繁體中文字型、各分頁、選單、對話框都能正確顯示。
   - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）；`ui-ux-pro-max --domain ux` 的無障礙檢查（這次的工作環境沒有這個 skill，改依 CLAUDE.md §8 自行檢查）。
-- [ ] **里程碑 4**：`LibrqbitBackend`、SQLite metadata。
+- [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
+  - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試，其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
+  - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
+  - librqbit 沒有、目前在介面上停用的功能：強制開始、強制重新檢查、佇列、搬移儲存位置、個別 torrent 限速、強制重新宣告、檔案優先度「高／最高」。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
+  - 還沒做：真的連上網路下載一個公開 torrent 的測試（需要網路，這次刻意只做離線測試）。
 - [ ] **里程碑 5**：在 rqbit fork 補功能。
 - [ ] **里程碑 6**：RSS、搜尋。
 
@@ -71,5 +84,6 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
+- **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽所有 Esc，按一次就能關閉。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。
