@@ -28,6 +28,11 @@ pub fn small<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
     text(content).size(size::TEXT_SMALL).font(theme::FONT_UI).wrapping(Wrapping::None)
 }
 
+/// 說明文字（12px、次要文字色、會自動換行）：對話框裡較長的說明用。
+pub fn note<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
+    text(content).size(size::TEXT_SMALL).font(theme::FONT_UI).wrapping(Wrapping::WordOrGlyph).style(theme::text_secondary)
+}
+
 /// 標題（Medium 字重）。
 pub fn heading<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
     text(content).size(size::TEXT_BODY).font(theme::FONT_UI_MEDIUM)

@@ -4,7 +4,7 @@
 // 版面結構以 qBittorrent 為準（src/gui/mainwindow.ui）：
 // 側欄篩選在左，右邊上面是 torrent 列表、下面是詳細分頁，最下面是狀態列。
 
-use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, stack, text};
+use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, space, text, Stack};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, FocusArea, Message, PaneKind};
@@ -76,10 +76,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let base = container(layout).width(Length::Fill).height(Length::Fill).style(theme::surface(Surface::Base));
 
-    match &app.dialog {
-        None => base.into(),
-        Some(dialog) => stack![
-            base,
+    let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
+
+    // 下拉選單：選單列以下鋪一層透明的點擊區，點選單外面就關閉；選單列本身不蓋住，
+    // 滑鼠移到別的根項目時才能直接切換。
+    if let Some(state) = app.menu {
+        layers.push(
+            column![
+                space().height(Length::Fixed(size::MENU_BAR_HEIGHT)),
+                mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+                    .on_press(Message::MenuClose)
+                    .on_right_press(Message::MenuClose),
+            ]
+            .into(),
+        );
+        layers.push(menu_bar::dropdown(app, state));
+    }
+
+    if let Some(dialog) = &app.dialog {
+        layers.push(
             opaque(
                 mouse_area(
                     container(opaque(dialogs::view(app, dialog)))
@@ -89,8 +104,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 )
                 .on_press(Message::CloseDialog),
             ),
-        ]
-        .into(),
+        );
+    }
+
+    if layers.len() == 1 {
+        layers.pop().unwrap_or_else(|| space().into())
+    } else {
+        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }
 }
 

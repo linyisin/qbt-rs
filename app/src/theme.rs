@@ -592,6 +592,23 @@ pub fn menu_root(theme: &Theme, status: button::Status) -> button::Style {
 }
 
 /// 選單裡的項目。
+/// 開著選單的根項目：固定用 hover 底色＋accent 下緣，讓使用者知道選單是從哪裡開出來的。
+pub fn menu_root_open(theme: &Theme, _status: button::Status) -> button::Style {
+    let t = Tokens::of(theme);
+    flat_button(Some(t.bg_hover), t.text_primary, control_border(t.border_subtle, size::DIVIDER))
+}
+
+/// 鍵盤或滑鼠停在上面的選單項目（停用的項目維持停用樣式）。
+pub fn menu_item_active(theme: &Theme, status: button::Status) -> button::Style {
+    let t = Tokens::of(theme);
+    let border = control_border(Color::TRANSPARENT, 0.0);
+    match status {
+        button::Status::Disabled => flat_button(None, t.text_disabled, border),
+        button::Status::Pressed => flat_button(Some(t.bg_selected), t.text_primary, border),
+        _ => flat_button(Some(t.bg_hover), t.text_primary, border),
+    }
+}
+
 pub fn menu_item(theme: &Theme, status: button::Status) -> button::Style {
     let t = Tokens::of(theme);
     let border = control_border(Color::TRANSPARENT, 0.0);
@@ -749,19 +766,70 @@ pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style
     style
 }
 
-/// iced_aw 選單列的樣式。
-pub fn menu_bar(theme: &Theme, _status: iced_aw::style::Status) -> iced_aw::style::menu_bar::Style {
+/// 列表與詳細面板之間的 pane_grid 分隔：平常是 1px 淡色線，移過時變成 accent
+/// （非文字元素，對背景 ≥ 3:1），拖曳時加粗，讓使用者知道可以拖曳。
+pub fn pane_grid(theme: &Theme) -> iced::widget::pane_grid::Style {
     let t = Tokens::of(theme);
-    iced_aw::style::menu_bar::Style {
-        bar_background: Background::Color(t.bg_base),
-        bar_border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius(0.0) },
-        bar_shadow: Shadow::default(),
-        menu_background: Background::Color(t.bg_elevated),
-        menu_border: Border { color: t.border_subtle, width: size::DIVIDER, radius: radius(size::RADIUS_CONTROL) },
-        menu_shadow: Shadow { color: t.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
-        path: Background::Color(t.bg_hover),
-        path_border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius(size::RADIUS_CONTROL) },
+    iced::widget::pane_grid::Style {
+        hovered_region: iced::widget::pane_grid::Highlight {
+            background: Background::Color(Color { a: 0.25, ..t.bg_selected }),
+            border: Border { color: t.accent, width: size::FOCUS_RING, radius: radius(0.0) },
+        },
+        picked_split: iced::widget::pane_grid::Line { color: t.accent, width: size::FOCUS_RING },
+        hovered_split: iced::widget::pane_grid::Line { color: t.accent, width: size::FOCUS_RING },
     }
+}
+
+/// 區塊之間 1px 間隙露出的底色，就是分隔線的顏色（pane_grid 的 spacing 用）。
+pub fn divider_background(theme: &Theme) -> container::Style {
+    let t = Tokens::of(theme);
+    container::Style { background: Some(Background::Color(t.border_subtle)), ..container::Style::default() }
+}
+
+/// 詳細面板上方的分頁列（比面板低一階）。
+pub fn tab_bar(theme: &Theme) -> container::Style {
+    let t = Tokens::of(theme);
+    container::Style {
+        text_color: Some(t.text_primary),
+        background: Some(Background::Color(t.bg_header)),
+        ..container::Style::default()
+    }
+}
+
+/// 下拉選單（檔案優先度等）：外觀同輸入框，開啟時 2px accent 外框。
+pub fn pick_list(theme: &Theme, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
+    use iced::widget::pick_list::Status;
+    let t = Tokens::of(theme);
+    let (border_color, border_width) = match status {
+        Status::Opened { .. } => (t.accent, size::FOCUS_RING),
+        Status::Hovered => (t.text_secondary, size::DIVIDER),
+        Status::Active => (t.border_strong, size::DIVIDER),
+    };
+    iced::widget::pick_list::Style {
+        text_color: t.text_primary,
+        placeholder_color: t.text_secondary,
+        handle_color: t.text_secondary,
+        background: Background::Color(t.bg_input),
+        border: control_border(border_color, border_width),
+    }
+}
+
+/// 下拉選單展開後的清單：選取項目用 accent 淡底（同列表的選取列）。
+pub fn pick_list_menu(theme: &Theme) -> iced::overlay::menu::Style {
+    let t = Tokens::of(theme);
+    iced::overlay::menu::Style {
+        background: Background::Color(t.bg_elevated),
+        border: Border { color: t.border_subtle, width: size::DIVIDER, radius: radius(size::RADIUS_CONTROL) },
+        text_color: t.text_primary,
+        selected_text_color: t.text_primary,
+        selected_background: Background::Color(t.bg_selected),
+        shadow: Shadow { color: t.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+    }
+}
+
+/// 速度圖的格線（比分隔線再淡一點也看得到，用 border_subtle）。
+pub fn chart_grid(t: &Tokens) -> Color {
+    t.border_subtle
 }
 
 /// iced_aw 右鍵選單的背景（不遮暗畫面）。

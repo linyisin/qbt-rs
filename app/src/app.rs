@@ -30,6 +30,7 @@ use crate::model::{
 };
 use crate::theme::{self, size, Tokens};
 use crate::ui;
+use crate::ui::menu_bar::{self, Entry, MenuId};
 
 pub const TABLE_HEADER_ID: &str = "torrent-table-header";
 pub const TABLE_BODY_ID: &str = "torrent-table-body";
@@ -70,6 +71,22 @@ impl DetailTab {
             DetailTab::Content => "內容",
             DetailTab::Speed => "速度",
         }
+    }
+}
+
+/// 開著的下拉選單。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuState {
+    pub root: MenuId,
+    /// 鍵盤（或滑鼠）停在第幾項。
+    pub highlight: Option<usize>,
+    /// 展開的子選單：（父選單裡的第幾項, 子選單裡停在第幾項）。
+    pub sub: Option<(usize, Option<usize>)>,
+}
+
+impl MenuState {
+    fn new(root: MenuId) -> Self {
+        MenuState { root, highlight: None, sub: None }
     }
 }
 
@@ -127,6 +144,19 @@ pub struct Options {
     pub select: Option<usize>,
     pub tab: DetailTab,
     pub window_size: Size,
+    /// 除錯用：啟動時開啟這個選單（截圖檢查用）。
+    pub menu: Option<MenuId>,
+    /// 除錯用：啟動時開啟這個對話框（截圖檢查用）。
+    pub dialog: Option<StartDialog>,
+}
+
+/// `--dialog` 可以指定的對話框。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartDialog {
+    AddLink,
+    Remove,
+    Settings,
+    About,
 }
 
 impl Default for Options {
@@ -139,6 +169,8 @@ impl Default for Options {
             select: None,
             tab: DetailTab::General,
             window_size: Size::new(1280.0, 800.0),
+            menu: None,
+            dialog: None,
         }
     }
 }
@@ -294,6 +326,16 @@ pub enum Message {
     ToggleStatusBar,
     ToggleAltSpeed,
 
+    MenuOpen(MenuId),
+    /// 滑鼠移到根項目上：開著選單時切換過去。
+    MenuHover(MenuId),
+    MenuClose,
+    MenuHighlight(usize),
+    MenuSubOpen(usize),
+    MenuSubHighlight(usize),
+    /// 選了選單裡的項目：先關閉選單再執行。
+    MenuPick(Box<Message>),
+
     DismissNotice,
     Exit,
     TakeScreenshot,
@@ -384,6 +426,7 @@ pub struct App {
     dark_theme: Theme,
 
     pub dialog: Option<Dialog>,
+    pub menu: Option<MenuState>,
     /// 顯示在狀態列上方的訊息（錯誤或提示）。
     pub notice: Option<String>,
     /// 狀態剛改變的 torrent：淡入動畫的開始時間。
@@ -437,6 +480,7 @@ impl App {
             light_theme: theme::LIGHT.to_iced_theme(),
             dark_theme: theme::DARK.to_iced_theme(),
             dialog: None,
+            menu: None,
             notice: None,
             flash: HashMap::new(),
             now: Instant::now(),
@@ -449,6 +493,22 @@ impl App {
             if let Some(id) = app.order.get(index).cloned() {
                 app.select_only(id);
             }
+        }
+
+        if let Some(root) = options.menu {
+            app.open_menu_with_keyboard(root);
+        }
+        if let Some(start) = options.dialog {
+            let dialog = match start {
+                StartDialog::AddLink => Some(app.new_add_dialog(true)),
+                StartDialog::Remove => {
+                    let ids = app.selected_ids();
+                    (!ids.is_empty()).then_some(Dialog::ConfirmRemove { ids, delete_files: true })
+                }
+                StartDialog::Settings => Some(Dialog::Settings),
+                StartDialog::About => Some(Dialog::About),
+            };
+            app.dialog = dialog;
         }
 
         let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
@@ -490,6 +550,16 @@ impl App {
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         ];
+        if self.dialog.is_some() {
+            // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
+            // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。
+            subscriptions.push(event::listen_with(|event, _status, _window| match event {
+                Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => {
+                    Some(Message::CloseDialog)
+                }
+                _ => None,
+            }));
+        }
         if self.resizing.is_some() {
             subscriptions.push(event::listen_with(|event, _status, _window| match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::PointerMoved(position)),
@@ -722,6 +792,43 @@ impl App {
             Message::ToggleAltSpeed => {
                 let enabled = !self.session.alt_speed_enabled;
                 self.run(Command::SetAltSpeed(enabled));
+            }
+
+            Message::MenuOpen(root) => self.menu = Some(MenuState::new(root)),
+            Message::MenuHover(root) => {
+                if let Some(state) = &mut self.menu {
+                    if state.root != root {
+                        *state = MenuState::new(root);
+                    }
+                }
+            }
+            Message::MenuClose => self.menu = None,
+            Message::MenuHighlight(index) => {
+                if let Some(state) = &mut self.menu {
+                    state.highlight = Some(index);
+                    if state.sub.map(|s| s.0) != Some(index) {
+                        state.sub = None;
+                    }
+                }
+            }
+            Message::MenuSubOpen(index) => {
+                if let Some(state) = &mut self.menu {
+                    state.highlight = Some(index);
+                    if state.sub.map(|s| s.0) != Some(index) {
+                        state.sub = Some((index, None));
+                    }
+                }
+            }
+            Message::MenuSubHighlight(index) => {
+                if let Some(state) = &mut self.menu {
+                    if let Some((parent, _)) = state.sub {
+                        state.sub = Some((parent, Some(index)));
+                    }
+                }
+            }
+            Message::MenuPick(message) => {
+                self.menu = None;
+                return self.update(*message);
             }
 
             Message::DismissNotice => self.notice = None,
@@ -1013,6 +1120,10 @@ impl App {
             };
         }
 
+        if let Some(state) = self.menu {
+            return self.on_menu_key(state, key, alt);
+        }
+
         match key.as_ref() {
             Key::Named(Named::Escape) => {
                 if self.notice.is_some() {
@@ -1064,6 +1175,10 @@ impl App {
                     ("+" | "=", true, true, _) => return self.perform(Action::QueueTop),
                     ("-" | "_", true, true, _) => return self.perform(Action::QueueBottom),
                     ("o", false, false, true) => return self.open_dialog(Dialog::Settings),
+                    (m, false, false, true) if MenuId::ALL.iter().any(|id| id.mnemonic() == m) => {
+                        let root = MenuId::ALL.into_iter().find(|id| id.mnemonic() == m).unwrap_or(MenuId::File);
+                        self.open_menu_with_keyboard(root);
+                    }
                     ("g", false, false, true) => return self.update(Message::TabSelected(DetailTab::General)),
                     ("c", false, false, true) => return self.update(Message::TabSelected(DetailTab::Trackers)),
                     ("r", false, false, true) => return self.update(Message::TabSelected(DetailTab::Peers)),
@@ -1074,6 +1189,92 @@ impl App {
             }
             _ => {}
         }
+        Task::none()
+    }
+
+    /// 用鍵盤開啟選單：停在第一個可以選的項目。
+    fn open_menu_with_keyboard(&mut self, root: MenuId) {
+        let list = menu_bar::entries(self, root);
+        self.menu = Some(MenuState { root, highlight: menu_bar::next_focusable(&list, None, true), sub: None });
+    }
+
+    /// 選單開著時的鍵盤操作。其他快捷鍵在選單開著時都不作用。
+    fn on_menu_key(&mut self, state: MenuState, key: Key, alt: bool) -> Task<Message> {
+        let list = menu_bar::entries(self, state.root);
+        let sub_entries = |index: usize| match list.get(index) {
+            Some(Entry::Submenu { entries, .. }) => entries.clone(),
+            _ => Vec::new(),
+        };
+        let mut next = state;
+        match key.as_ref() {
+            Key::Named(Named::Escape) => {
+                if state.sub.is_some() {
+                    next.sub = None;
+                } else {
+                    self.menu = None;
+                    return Task::none();
+                }
+            }
+            Key::Named(named @ (Named::ArrowDown | Named::ArrowUp)) => {
+                let forward = named == Named::ArrowDown;
+                match state.sub {
+                    Some((parent, highlight)) => {
+                        let sub = sub_entries(parent);
+                        next.sub = Some((parent, menu_bar::next_focusable(&sub, highlight, forward)));
+                    }
+                    None => next.highlight = menu_bar::next_focusable(&list, state.highlight, forward),
+                }
+            }
+            Key::Named(Named::ArrowRight) => {
+                let highlighted_submenu =
+                    state.highlight.filter(|i| matches!(list.get(*i), Some(Entry::Submenu { .. })));
+                match (state.sub, highlighted_submenu) {
+                    (None, Some(index)) => {
+                        next.sub = Some((index, menu_bar::next_focusable(&sub_entries(index), None, true)));
+                    }
+                    _ => {
+                        self.open_menu_with_keyboard(state.root.step(true));
+                        return Task::none();
+                    }
+                }
+            }
+            Key::Named(Named::ArrowLeft) => {
+                if state.sub.is_some() {
+                    next.sub = None;
+                } else {
+                    self.open_menu_with_keyboard(state.root.step(false));
+                    return Task::none();
+                }
+            }
+            Key::Named(Named::Enter | Named::Space) => {
+                let chosen = match state.sub {
+                    Some((parent, Some(index))) => sub_entries(parent).get(index).cloned(),
+                    Some((_, None)) => None,
+                    None => state.highlight.and_then(|i| list.get(i).cloned()),
+                };
+                match chosen {
+                    Some(Entry::Action { message: Some(message), .. }) => {
+                        self.menu = None;
+                        return self.update(message);
+                    }
+                    Some(Entry::Submenu { entries, .. }) => {
+                        if let Some(index) = state.highlight {
+                            next.sub = Some((index, menu_bar::next_focusable(&entries, None, true)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Key::Character(c) if alt => {
+                let c = c.to_lowercase();
+                if let Some(root) = MenuId::ALL.into_iter().find(|id| id.mnemonic() == c) {
+                    self.open_menu_with_keyboard(root);
+                    return Task::none();
+                }
+            }
+            _ => {}
+        }
+        self.menu = Some(next);
         Task::none()
     }
 
@@ -1386,6 +1587,98 @@ mod tests {
         key_with(Key::Character(c.into()), Modifiers::CTRL)
     }
 
+    fn alt(c: &str) -> Message {
+        key_with(Key::Character(c.into()), Modifiers::ALT)
+    }
+
+    #[test]
+    fn alt_mnemonic_opens_menu_and_enter_runs_the_item() {
+        let mut app = app(10);
+        let _ = app.update(alt("v"));
+        assert_eq!(app.menu, Some(MenuState { root: MenuId::View, highlight: Some(0), sub: None }));
+        assert!(app.settings.show_toolbar);
+        let _ = app.update(key(Named::Enter));
+        assert!(!app.settings.show_toolbar, "「工具列」被取消勾選");
+        assert!(app.menu.is_none(), "執行後關閉選單");
+    }
+
+    #[test]
+    fn arrows_skip_separators_and_open_submenus() {
+        let mut app = app(10);
+        let _ = app.update(alt("v"));
+        for _ in 0..4 {
+            let _ = app.update(key(Named::ArrowDown));
+        }
+        // 0–3 是四個勾選項目，4 是分隔線，5 是「主題」子選單。
+        assert_eq!(app.menu.unwrap().highlight, Some(5));
+        let _ = app.update(key(Named::ArrowRight));
+        assert_eq!(app.menu.unwrap().sub, Some((5, Some(0))));
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.menu.unwrap().sub, Some((5, Some(1))));
+        // Esc 先關子選單，再關整個選單。
+        let _ = app.update(key(Named::Escape));
+        assert_eq!(app.menu.unwrap().sub, None);
+        let _ = app.update(key(Named::ArrowRight));
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(app.settings.theme, ThemePref::Light);
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn left_right_switch_between_menus() {
+        let mut app = app(10);
+        let _ = app.update(alt("f"));
+        let _ = app.update(key(Named::ArrowRight));
+        assert_eq!(app.menu.unwrap().root, MenuId::Edit);
+        let _ = app.update(key(Named::ArrowLeft));
+        let _ = app.update(key(Named::ArrowLeft));
+        assert_eq!(app.menu.unwrap().root, MenuId::Help, "從第一個往左繞到最後一個");
+        let _ = app.update(key(Named::Escape));
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn other_shortcuts_are_ignored_while_a_menu_is_open() {
+        let mut app = app(10);
+        let _ = app.update(alt("e"));
+        let _ = app.update(ctrl("a"));
+        assert!(app.selection.is_empty(), "選單開著時 Ctrl+A 不作用");
+        assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn mouse_hover_switches_and_pick_closes() {
+        let mut app = app(10);
+        let _ = app.update(Message::MenuHover(MenuId::View));
+        assert!(app.menu.is_none(), "沒有開著選單時，移過根項目不會開啟");
+        let _ = app.update(Message::MenuOpen(MenuId::Edit));
+        let _ = app.update(Message::MenuHover(MenuId::View));
+        assert_eq!(app.menu.unwrap().root, MenuId::View);
+        let _ = app.update(Message::MenuSubOpen(5));
+        assert_eq!(app.menu.unwrap().sub, Some((5, None)));
+        let _ = app.update(Message::MenuHighlight(0));
+        assert_eq!(app.menu.unwrap().sub, None, "移到其他項目時收起子選單");
+        let _ = app.update(Message::MenuPick(Box::new(Message::ToggleSidebar)));
+        assert!(!app.settings.show_sidebar);
+        assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn disabled_items_have_no_message() {
+        let app = app(10);
+        // 沒有選取時，「編輯」選單裡和選取有關的項目都停用，只剩「全選」。
+        let list = menu_bar::entries(&app, MenuId::Edit);
+        let enabled: Vec<&str> = list
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Action { title, message: Some(_), .. } => Some(*title),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(enabled, vec!["全選"]);
+    }
+
     #[test]
     fn boot_loads_everything_sorted_by_queue_position() {
         let app = app(60);
@@ -1504,6 +1797,8 @@ mod tests {
         let _ = app.update(Message::RowRightPressed(app.order[3].clone()));
         assert_eq!(app.selection.len(), 60, "在已選取的列上按右鍵要保留多選");
 
+        // 放開 Ctrl（實際執行時 iced 會送 ModifiersChanged）之後再單擊。
+        let _ = app.update(Message::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::default())));
         let _ = app.update(Message::RowPressed(app.order[0].clone()));
         let _ = app.update(Message::RowRightPressed(app.order[7].clone()));
         assert_eq!(app.selected_ids(), vec![app.order[7].clone()]);

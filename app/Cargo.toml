@@ -13,3 +13,5 @@ iced_aw = { version = "0.14", default-features = false, features = ["menu", "con
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 除錯用的截圖（--screenshot）存成 PNG。
+png = "0.17"

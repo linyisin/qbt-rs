@@ -346,6 +346,10 @@ impl DownloadPriority {
         }
     }
 
+    /// 使用者可以手動選的優先度（「混合」只是資料夾的顯示結果，不能選）。
+    pub const SELECTABLE: [DownloadPriority; 4] =
+        [DownloadPriority::Ignored, DownloadPriority::Normal, DownloadPriority::High, DownloadPriority::Maximum];
+
     /// 排序用（同原始碼的整數值）。
     pub fn sort_key(self) -> i8 {
         match self {
@@ -355,6 +359,13 @@ impl DownloadPriority {
             DownloadPriority::High => 6,
             DownloadPriority::Maximum => 7,
         }
+    }
+}
+
+/// 下拉選單顯示用。
+impl std::fmt::Display for DownloadPriority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
     }
 }
 

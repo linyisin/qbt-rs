@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
-    derive_state, tracker_host_of, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo,
+    derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo,
     SessionStats, StateInputs, TorrentDetails, TorrentId, TorrentSnapshot, TorrentState,
     TrackerEndpoint, TrackerEntry, TrackerState, MAX_RATIO,
 };
@@ -251,7 +251,13 @@ const CLIENTS: &[&str] = &[
     "BiglyBT 3.9.0",
 ];
 const COUNTRIES: &[&str] = &["TW", "JP", "US", "DE", "FR", "NL", "KR", "SG", "CA", "GB"];
+/// 假資料的下載資料夾：依作業系統用該平台常見的寫法。
+#[cfg(windows)]
 const SAVE_ROOT: &str = "D:\\下載";
+#[cfg(not(windows))]
+const SAVE_ROOT: &str = "/home/使用者/下載";
+/// 路徑分隔字元。
+const SEP: &str = std::path::MAIN_SEPARATOR_STR;
 
 /// 前 18 筆固定對應的狀態（`Unknown` 以外的全部）。
 const SCRIPTED: [TorrentState; 18] = [
@@ -388,7 +394,7 @@ impl Inner {
         snap.save_path = if snap.category.is_empty() {
             SAVE_ROOT.to_string()
         } else {
-            format!("{SAVE_ROOT}\\{}", snap.category.replace('/', "\\"))
+            format!("{SAVE_ROOT}{SEP}{}", snap.category.replace('/', SEP))
         };
         snap.added_on = Some(self.now - self.rng.range(600, 400 * 86_400) as i64);
         snap.created_on = snap.added_on.map(|t| t - self.rng.range(3_600, 900 * 86_400) as i64);
@@ -1160,6 +1166,7 @@ impl TorrentBackend for MockBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::tracker_host_of;
     use std::collections::HashSet;
 
     fn all(backend: &MockBackend) -> Vec<TorrentSnapshot> {
