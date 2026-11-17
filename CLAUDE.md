@@ -164,4 +164,5 @@ qbt-rs/
 3. `TorrentBackend` trait 和 `MockBackend`（假資料），搭出完整的 qBittorrent 版面；先用 ui-ux-pro-max 產出設計系統，寫進 `theme.rs`。
 4. `LibrqbitBackend`，加上 App 層的 metadata 存放（分類、標籤、時間戳，用 SQLite）。
 5. 在 rqbit fork 補功能，順序：強制重新檢查 → 佇列 → 檔案優先度 → 搬移儲存位置 → Tracker 狀態 / scrape → MSE/PE → web seed → BT v2。
+   - 例外：佇列（含強制開始）做在 qbt-rs 的後端（`app/src/backend/queue.rs`），不改 fork（2026-11-17 決定）。理由：佇列是「誰該執行」的規則，librqbit 現有的暫停／執行就夠用；放在 App 層不必改動 session、續傳保存與狀態機，和上游的差異比較小，規則也能完全照 qBittorrent／libtorrent 寫測試。
 6. RSS（對照 `base/rss`）、搜尋（呼叫 nova3）。

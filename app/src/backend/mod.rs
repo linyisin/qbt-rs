@@ -19,9 +19,12 @@
 
 pub mod engine;
 pub mod mock;
+pub mod queue;
 pub mod store;
 
 use std::fmt;
+
+pub use queue::QueueSettings;
 
 use crate::model::{
     DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
@@ -107,6 +110,8 @@ pub enum Command {
     SetGlobalUploadLimit(u64),
     /// 切換替代速度限制。
     SetAltSpeed(bool),
+    /// 佇列設定。
+    SetQueueSettings(QueueSettings),
 }
 
 /// 後端錯誤。訊息一律寫成「發生什麼事＋怎麼處理」，不直接顯示錯誤代碼或 Rust 的錯誤字串
@@ -209,6 +214,11 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 預設儲存路徑。
     fn default_save_path(&self) -> String;
+
+    /// 佇列設定；後端沒有佇列時回傳 `None`（設定頁就不顯示佇列的區塊）。
+    fn queue_settings(&self) -> Option<QueueSettings> {
+        None
+    }
 
     /// 執行指令。
     fn execute(&self, command: Command) -> Result<(), BackendError>;

@@ -8,7 +8,7 @@
 use iced::widget::{container, row, space, text_input};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{Action, App, Dialog, Message, SEARCH_ID};
+use crate::app::{Action, App, Message, SEARCH_ID};
 use crate::theme::{self, size, Surface};
 
 use super::icons::Icon;
@@ -49,7 +49,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             icon_button(Icon::ChevronDown, "佇列下移（Ctrl+-）", on(Action::QueueDown, can_queue)),
             icon_button(Icon::ChevronsDown, "移到佇列底端（Ctrl+Shift+-）", on(Action::QueueBottom, can_queue)),
             separator(),
-            icon_button(Icon::Settings, "設定（Alt+O）", Some(Message::OpenDialog(Dialog::Settings))),
+            icon_button(Icon::Settings, "設定（Alt+O）", Some(Message::OpenDialog(app.new_settings_dialog()))),
             space().width(Length::Fill),
             search,
         ]

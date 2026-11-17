@@ -7,7 +7,7 @@
 use iced::widget::{button, checkbox, column, container, row, space, text_input, Column as Col, Row};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{AddForm, App, Dialog, Message, ThemePref, DIALOG_INPUT_ID};
+use crate::app::{AddForm, App, Dialog, Message, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
 use crate::format::UnitSystem;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
@@ -30,7 +30,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
                 .into(),
             vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         ),
-        Dialog::Settings => settings(app),
+        Dialog::Settings(form) => settings(app, form),
         Dialog::About => about(app),
     }
 }
@@ -170,32 +170,64 @@ fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
     line.into()
 }
 
-fn settings(app: &App) -> Element<'_, Message> {
+fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     let s = app.settings;
+    let mut content: Col<'a, Message> = column![
+        labeled(
+            "主題",
+            segment(vec![
+                ("跟隨系統", s.theme == ThemePref::System, Message::SetTheme(ThemePref::System)),
+                ("淺色", s.theme == ThemePref::Light, Message::SetTheme(ThemePref::Light)),
+                ("深色", s.theme == ThemePref::Dark, Message::SetTheme(ThemePref::Dark)),
+            ]),
+        ),
+        labeled(
+            "大小與速度的單位",
+            segment(vec![
+                ("二進位（KiB、MiB）", s.units == UnitSystem::Binary, Message::SetUnits(UnitSystem::Binary)),
+                ("十進位（KB、MB）", s.units == UnitSystem::Decimal, Message::SetUnits(UnitSystem::Decimal)),
+            ]),
+        ),
+        check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
+    ]
+    .spacing(size::SPACE_4);
+
+    if let Some(queue) = &form.queue {
+        // 對照 qBittorrent 的「選項 → BitTorrent → Torrent 佇列」。
+        let limit = |name: &'a str, value: &'a str, which: QueueLimit| -> Element<'a, Message> {
+            let mut field = text_input("-1", value)
+                .on_submit(Message::DialogSubmit)
+                .font(theme::FONT_MONO)
+                .size(size::TEXT_BODY)
+                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                .width(Length::Fixed(88.0))
+                .style(theme::text_field);
+            if queue.enabled {
+                field = field.on_input(move |text| Message::SettingsQueueLimit(which, text));
+            }
+            labeled(name, field.into())
+        };
+        content = content.push(
+            column![
+                small("佇列").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+                check("啟用 torrent 佇列", queue.enabled, Message::SettingsQueueEnabled),
+                row![
+                    limit("同時下載", &queue.max_downloads, QueueLimit::Downloads),
+                    limit("同時上傳", &queue.max_uploads, QueueLimit::Uploads),
+                    limit("同時執行", &queue.max_active, QueueLimit::Active),
+                ]
+                .spacing(size::SPACE_3),
+                note("-1 表示不限制。「強制開始」的 torrent 不受佇列限制，也不算在上限裡。"),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
+    content = content.push(note("連線、速度、BitTorrent 等其他引擎設定之後提供。"));
+
     frame(
         "設定",
-        column![
-            labeled(
-                "主題",
-                segment(vec![
-                    ("跟隨系統", s.theme == ThemePref::System, Message::SetTheme(ThemePref::System)),
-                    ("淺色", s.theme == ThemePref::Light, Message::SetTheme(ThemePref::Light)),
-                    ("深色", s.theme == ThemePref::Dark, Message::SetTheme(ThemePref::Dark)),
-                ]),
-            ),
-            labeled(
-                "大小與速度的單位",
-                segment(vec![
-                    ("二進位（KiB、MiB）", s.units == UnitSystem::Binary, Message::SetUnits(UnitSystem::Binary)),
-                    ("十進位（KB、MB）", s.units == UnitSystem::Decimal, Message::SetUnits(UnitSystem::Decimal)),
-                ]),
-            ),
-            check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
-            note("連線、速度、BitTorrent 等引擎設定，會在接上 librqbit 引擎之後提供。"),
-        ]
-        .spacing(size::SPACE_4)
-        .into(),
-        vec![primary_button("完成", Some(Message::CloseDialog))],
+        content.into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
     )
 }
 

@@ -18,7 +18,7 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, QueueSettings};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -189,6 +189,8 @@ struct Inner {
     now: i64,
     next_id: u64,
     last_step: Option<Instant>,
+    /// 佇列設定：只保存、顯示在設定頁，不影響假資料的模擬（假資料本身就有「佇列中」的 torrent）。
+    queue: QueueSettings,
 }
 
 /// 假資料後端。
@@ -309,6 +311,7 @@ impl MockBackend {
 impl Inner {
     fn generate(seed: u64, count: usize) -> Inner {
         let mut inner = Inner {
+            queue: QueueSettings { enabled: true, ..QueueSettings::default() },
             rng: Rng::new(seed),
             revision: 1,
             torrents: Vec::with_capacity(count),
@@ -1010,6 +1013,10 @@ impl TorrentBackend for MockBackend {
         SAVE_ROOT.to_string()
     }
 
+    fn queue_settings(&self) -> Option<QueueSettings> {
+        Some(self.lock().queue)
+    }
+
     fn execute(&self, command: Command) -> Result<(), BackendError> {
         let mut inner = self.lock();
         match command {
@@ -1152,6 +1159,7 @@ impl TorrentBackend for MockBackend {
                 inner.revision += 1;
                 inner.session.upload_limit = limit;
             }
+            Command::SetQueueSettings(settings) => inner.queue = settings,
             Command::SetAltSpeed(enabled) => {
                 inner.revision += 1;
                 inner.session.alt_speed_enabled = enabled;

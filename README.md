@@ -70,11 +70,14 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - 已用截圖確認（2026-11-17，Linux）：深淺兩套主題、繁體中文字型、各分頁、選單、對話框都能正確顯示。
   - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）；`ui-ux-pro-max --domain ux` 的無障礙檢查（這次的工作環境沒有這個 skill，改依 CLAUDE.md §8 自行檢查）。
 - [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
-  - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試，其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
+  - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試（里程碑 4 完成時），其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
   - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
-  - librqbit 沒有、目前在介面上停用的功能：強制開始、強制重新檢查、佇列、搬移儲存位置、個別 torrent 限速、強制重新宣告、檔案優先度「高／最高」。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
+  - librqbit 沒有、目前在介面上停用的功能：搬移儲存位置、個別 torrent 限速、強制重新宣告、檔案優先度「高／最高」。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
   - 還沒做：真的連上網路下載一個公開 torrent 的測試（需要網路，這次刻意只做離線測試）。
-- [ ] **里程碑 5**：在 rqbit fork 補功能。
+- [ ] **里程碑 5**（進行中）：在 rqbit fork 補功能，順序見 CLAUDE.md。
+  - [x] 強制重新檢查：fork 新增 `Session::recheck()`（`torrent_state/mod.rs` 的 `reset_for_recheck`，清掉續傳的分塊紀錄後重新雜湊全部檔案；執行中的檢查完繼續，停止的檢查完維持停止，同 qBittorrent）。fork 的測試 `tests/e2e_recheck.rs`；qbt-rs 的整合測試弄壞一個分塊後重新檢查、修好後再檢查。
+  - [x] 佇列與強制開始：依你的決定做在 qbt-rs 後端（`backend/queue.rs`，理由寫在 CLAUDE.md），不改 fork。規則照 qBittorrent `sessionimpl.cpp` 與 libtorrent `settings_pack.hpp`：預設關閉、3／3／5、-1 不限制、強制開始不佔名額、下載中的先分配名額。使用者的「停止」和佇列造成的暫停分開記錄（列表分別顯示「暫停」與「佇列中」），佇列位置、停止、強制開始都存在 SQLite（資料庫升到第 2 版，舊資料自動升級）。設定頁新增佇列區塊。簡化：做種的依加入時間排先後（libtorrent 用 seed rank），還沒有「不計算慢速 torrent」。
+  - [ ] 檔案優先度、搬移儲存位置、Tracker 狀態／scrape、MSE/PE、web seed、BT v2。
 - [ ] **里程碑 6**：RSS、搜尋。
 
 ### 已查證、和原始計畫不同的地方

@@ -18,8 +18,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::BackendError;
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
+/// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS torrents (
     info_hash     TEXT PRIMARY KEY,
@@ -40,6 +41,15 @@ CREATE TABLE IF NOT EXISTS tags (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+/// 升級步驟：`MIGRATIONS[i]` 把第 i+1 版升到第 i+2 版。
+const MIGRATIONS: &[&str] = &[
+    // 第 2 版：佇列（佇列位置、使用者停止、強制開始）。user_stopped 是 NULL 表示還不知道，
+    // 第一次看到這個 torrent 時依引擎目前是否暫停來決定（從第 1 版升上來的資料）。
+    "ALTER TABLE torrents ADD COLUMN queue_position INTEGER;
+     ALTER TABLE torrents ADD COLUMN user_stopped INTEGER;
+     ALTER TABLE torrents ADD COLUMN forced INTEGER NOT NULL DEFAULT 0;",
+];
+
 /// 一個 torrent 的 App 層資料。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TorrentMeta {
@@ -56,6 +66,12 @@ pub struct TorrentMeta {
     pub active_secs: u64,
     /// 累計做種秒數。
     pub seeding_secs: u64,
+    /// 佇列位置（還沒下載完的才有）。
+    pub queue_position: Option<u32>,
+    /// 使用者按了「停止」；`None` 表示還不知道（從舊版資料升上來）。
+    pub user_stopped: Option<bool>,
+    /// 使用者按了「強制開始」。
+    pub forced: bool,
 }
 
 /// SQLite 檔。
@@ -101,6 +117,15 @@ impl MetadataStore {
             ));
         }
         conn.execute_batch(SCHEMA).map_err(db_error)?;
+        for (index, migration) in MIGRATIONS.iter().enumerate() {
+            let target = index as i64 + 2;
+            if version.max(1) < target {
+                let tx = conn.unchecked_transaction().map_err(db_error)?;
+                tx.execute_batch(migration).map_err(db_error)?;
+                tx.pragma_update(None, "user_version", target).map_err(db_error)?;
+                tx.commit().map_err(db_error)?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(db_error)?;
         Ok(MetadataStore { conn })
     }
@@ -113,7 +138,8 @@ impl MetadataStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs
+                "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
+                        queue_position, user_stopped, forced
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -129,6 +155,9 @@ impl MetadataStore {
                         completed_on: r.get(4)?,
                         active_secs: r.get::<_, i64>(5)?.max(0) as u64,
                         seeding_secs: r.get::<_, i64>(6)?.max(0) as u64,
+                        queue_position: r.get::<_, Option<i64>>(7)?.map(|p| p.max(0) as u32),
+                        user_stopped: r.get::<_, Option<bool>>(8)?,
+                        forced: r.get(9)?,
                     },
                 ))
             })
@@ -152,12 +181,15 @@ impl MetadataStore {
     pub fn save(&mut self, info_hash: &str, meta: &TorrentMeta) -> Result<()> {
         let tx = self.conn.transaction().map_err(db_error)?;
         tx.execute(
-            "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
+                                   queue_position, user_stopped, forced)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
-                active_secs = excluded.active_secs, seeding_secs = excluded.seeding_secs",
+                active_secs = excluded.active_secs, seeding_secs = excluded.seeding_secs,
+                queue_position = excluded.queue_position, user_stopped = excluded.user_stopped,
+                forced = excluded.forced",
             params![
                 info_hash,
                 meta.name_override,
@@ -165,7 +197,10 @@ impl MetadataStore {
                 meta.added_on,
                 meta.completed_on,
                 meta.active_secs as i64,
-                meta.seeding_secs as i64
+                meta.seeding_secs as i64,
+                meta.queue_position.map(i64::from),
+                meta.user_stopped,
+                meta.forced
             ],
         )
         .map_err(db_error)?;
@@ -191,6 +226,19 @@ impl MetadataStore {
             tx.execute(
                 "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3 WHERE info_hash = ?1",
                 params![hash, *active as i64, *seeding as i64],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    /// 只更新佇列位置（重新編號時一次寫入）。
+    pub fn save_queue_positions(&mut self, positions: &[(String, Option<u32>)]) -> Result<()> {
+        let tx = self.conn.transaction().map_err(db_error)?;
+        for (hash, position) in positions {
+            tx.execute(
+                "UPDATE torrents SET queue_position = ?2 WHERE info_hash = ?1",
+                params![hash, position.map(i64::from)],
             )
             .map_err(db_error)?;
         }
@@ -302,6 +350,9 @@ mod tests {
             completed_on: None,
             active_secs: 42,
             seeding_secs: 0,
+            queue_position: Some(3),
+            user_stopped: Some(false),
+            forced: true,
         }
     }
 
@@ -377,6 +428,38 @@ mod tests {
         }
         let store = MetadataStore::open(&path).unwrap();
         assert_eq!(store.load_all().unwrap()[HASH], meta());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_1_databases_are_upgraded_in_place() {
+        let dir = std::env::temp_dir().join(format!("qbt-rs-store-migrate-{}", std::process::id()));
+        let path = dir.join("qbt-rs.sqlite");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            // 手動建一個第 1 版的資料庫，放一筆資料。
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO torrents (info_hash, category, added_on) VALUES (?1, '舊分類', 123)",
+                params![HASH],
+            )
+            .unwrap();
+        }
+        let mut store = MetadataStore::open(&path).unwrap();
+        let old = store.load_all().unwrap()[HASH].clone();
+        assert_eq!(old.category, "舊分類", "升級不能弄丟原本的資料");
+        assert_eq!(old.user_stopped, None, "舊資料還不知道是不是使用者停止的");
+        assert_eq!((old.queue_position, old.forced), (None, false));
+        store.save_queue_positions(&[(HASH.to_string(), Some(7))]).unwrap();
+        assert_eq!(store.load_all().unwrap()[HASH].queue_position, Some(7));
+        let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(store);
+        // 再開一次：已經是新版，不能重複執行 ALTER TABLE。
+        assert!(MetadataStore::open(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

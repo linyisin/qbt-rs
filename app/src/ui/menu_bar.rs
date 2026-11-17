@@ -162,7 +162,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
         ],
         MenuId::Tools => vec![
-            Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(Dialog::Settings))),
+            Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(app.new_settings_dialog()))),
             Entry::Separator,
             Entry::action("全域下載速率限制…", "", Some(Message::OpenGlobalLimit { upload: false })),
             Entry::action("全域上傳速率限制…", "", Some(Message::OpenGlobalLimit { upload: true })),
