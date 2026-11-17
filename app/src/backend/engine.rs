@@ -13,8 +13,11 @@
 // 佇列（含強制開始）在 App 層實作（`queue.rs`）：librqbit 只負責暫停與執行，誰該執行由這裡決定。
 //
 // 目前做不到、在 `Capabilities` 標成不支援的功能（里程碑 5 會在 fork 裡補）：
-//   搬移儲存位置、個別 torrent 限速、強制重新宣告、
-//   檔案優先度「高／最高」（librqbit 只有「下載／不下載」）、Tracker 狀態（librqbit 只存網址）。
+//   搬移儲存位置、個別 torrent 限速、強制重新宣告、Tracker 狀態（librqbit 只存網址）。
+//
+// 檔案優先度：「不下載」用 librqbit 的 only_files；一般／高／最高用 fork 新增的
+// `update_file_priorities`（決定先下載哪些檔案）。librqbit 不保存優先度，所以存在資料庫，
+// 每次啟動後設定一次。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
@@ -139,6 +142,27 @@ fn random_port() -> u16 {
     10_000 + (hasher.finish() % 50_000) as u16
 }
 
+/// 介面上的優先度 → libtorrent／qBittorrent 的數值（0 不下載、1 一般、6 高、7 最高）。
+pub fn priority_level(priority: DownloadPriority) -> Option<u8> {
+    match priority {
+        DownloadPriority::Ignored => Some(0),
+        DownloadPriority::Normal => Some(1),
+        DownloadPriority::High => Some(6),
+        DownloadPriority::Maximum => Some(7),
+        DownloadPriority::Mixed => None,
+    }
+}
+
+/// 數值 → 介面上的優先度（2–5 在 libtorrent 也存在，qBittorrent 顯示成「一般」）。
+pub fn priority_from_level(level: u8) -> DownloadPriority {
+    match level {
+        0 => DownloadPriority::Ignored,
+        6 => DownloadPriority::High,
+        7.. => DownloadPriority::Maximum,
+        _ => DownloadPriority::Normal,
+    }
+}
+
 /// 引擎的錯誤字串轉成「發生什麼事＋怎麼處理」（CLAUDE.md §8）；原始字串只寫進記錄。
 pub fn friendly_engine_error(raw: &str) -> String {
     let lower = raw.to_lowercase();
@@ -248,6 +272,8 @@ struct State {
     queue: QueueSettings,
     /// 排程送出、還沒完成的開始／停止（避免重複送出）。
     pending_ops: HashSet<String>,
+    /// 已經把資料庫裡的檔案優先度設定給引擎的 torrent（librqbit 不保存優先度，啟動後要設定一次）。
+    priorities_applied: HashSet<String>,
 }
 
 impl State {
@@ -482,6 +508,7 @@ impl LibrqbitBackend {
             pending_adds: Vec::new(),
             queue,
             pending_ops: HashSet::new(),
+            priorities_applied: HashSet::new(),
         };
         state.reload_labels();
 
@@ -572,6 +599,13 @@ impl LibrqbitBackend {
             if !state.info.contains_key(&hash) {
                 if let Some(info) = static_info(&handle) {
                     state.info.insert(hash.clone(), info);
+                }
+            }
+            if !state.priorities_applied.contains(&hash) {
+                let stored = state.meta.get(&hash).and_then(|m| m.file_priorities.clone());
+                // 長度不符（例如 metadata 還沒到）時 fork 會拒絕；下一次輪詢再試。
+                if stored.is_none() || handle.set_file_priorities(stored).is_ok() {
+                    state.priorities_applied.insert(hash.clone());
                 }
             }
 
@@ -677,6 +711,7 @@ impl LibrqbitBackend {
         for hash in gone {
             state.snapshots.remove(&hash);
             state.info.remove(&hash);
+            state.priorities_applied.remove(&hash);
             state.peer_counters.retain(|(h, _), _| h != &hash);
             let revision = state.bump();
             state.removed.push((revision, TorrentId(hash)));
@@ -787,37 +822,60 @@ impl LibrqbitBackend {
         Ok(())
     }
 
+    /// 設定檔案優先度。「不下載」用 librqbit 的 `only_files`；一般／高／最高用 fork 的
+    /// `update_file_priorities`（決定先下載哪些檔案）。優先度記在資料庫，重新啟動後再設定一次。
     fn set_file_priority(&self, id: &TorrentId, files: &[usize], priority: DownloadPriority) -> Result<(), BackendError> {
-        let download = match priority {
-            DownloadPriority::Ignored => false,
-            DownloadPriority::Normal => true,
-            DownloadPriority::High | DownloadPriority::Maximum => {
-                return Err(BackendError::new(
-                    "目前的引擎只能選「下載」或「不下載」，還不支援「高」和「最高」優先度",
-                    "請改選「一般」或「不下載」",
-                ))
-            }
-            DownloadPriority::Mixed => return Ok(()),
+        let Some(level) = priority_level(priority) else {
+            return Ok(()); // 「混合」只是顯示用，不能選
         };
         let (engine, handle) = self.handle(id)?;
-        let all: HashSet<usize> = handle
+        let real_files: Vec<usize> = handle
             .with_metadata(|m| m.file_infos.iter().enumerate().filter(|(_, f)| !f.attrs.padding).map(|(i, _)| i).collect())
             .map_err(|_| BackendError::new("還沒有檔案清單", "請等 metadata 下載完成後再設定"))?;
-        let mut selected: HashSet<usize> = handle.only_files().map(|v| v.into_iter().collect()).unwrap_or_else(|| all.clone());
+        let count = handle.with_metadata(|m| m.file_infos.len()).unwrap_or(0);
+
+        let hash = id.as_str().to_string();
+        let mut levels = {
+            let state = self.shared.lock();
+            state.meta.get(&hash).and_then(|m| m.file_priorities.clone()).filter(|l| l.len() == count)
+        }
+        .unwrap_or_else(|| {
+            // 第一次設定：從 librqbit 目前的選取狀態開始（沒選的是「不下載」）。
+            let only: Option<HashSet<usize>> = handle.only_files().map(|v| v.into_iter().collect());
+            (0..count).map(|i| if only.as_ref().is_none_or(|s| s.contains(&i)) { 1 } else { 0 }).collect()
+        });
         for index in files {
-            if download {
-                selected.insert(*index);
-            } else {
-                selected.remove(index);
+            if let Some(slot) = levels.get_mut(*index) {
+                *slot = level;
             }
         }
+
+        let selected: HashSet<usize> = real_files.iter().copied().filter(|i| levels[*i] > 0).collect();
         if selected.is_empty() {
             return Err(BackendError::new("至少要下載一個檔案", "如果整個 torrent 都不要了，請改用「停止」或「移除」"));
         }
+        let current: HashSet<usize> =
+            handle.only_files().map(|v| v.into_iter().collect()).unwrap_or_else(|| real_files.iter().copied().collect());
+
+        // 全部都是一般（或不下載）時不必另外設定順序。
+        let stored = levels.iter().any(|l| *l > 1 || *l == 0).then(|| levels.clone());
+        {
+            let mut state = self.shared.lock();
+            if let Some(meta) = state.meta.get_mut(&hash) {
+                meta.file_priorities = stored.clone();
+            }
+            state.save_meta(&hash);
+        }
+
         let session = Arc::clone(&engine.session);
         self.shared.spawn(async move {
-            session.update_only_files(&handle, &selected).await.map_err(|e| {
-                BackendError::new("無法變更要下載的檔案", "請稍後再試一次").with_detail(format!("{e:#}"))
+            if selected != current {
+                session.update_only_files(&handle, &selected).await.map_err(|e| {
+                    BackendError::new("無法變更要下載的檔案", "請稍後再試一次").with_detail(format!("{e:#}"))
+                })?;
+            }
+            session.update_file_priorities(&handle, stored).await.map_err(|e| {
+                BackendError::new("無法變更檔案的下載順序", "請稍後再試一次").with_detail(format!("{e:#}"))
             })
         });
         Ok(())
@@ -1164,6 +1222,7 @@ impl TorrentBackend for LibrqbitBackend {
         };
         let stats = handle.stats();
         let only: Option<HashSet<usize>> = handle.only_files().map(|v| v.into_iter().collect());
+        let levels = self.shared.lock().meta.get(id.as_str()).and_then(|m| m.file_priorities.clone());
         handle
             .with_metadata(|m| {
                 m.file_infos
@@ -1180,7 +1239,11 @@ impl TorrentBackend for LibrqbitBackend {
                             path: path.join("/"),
                             size: f.len,
                             progress: if f.len == 0 { 1.0 } else { done as f64 / f.len as f64 },
-                            priority: if wanted { DownloadPriority::Normal } else { DownloadPriority::Ignored },
+                            priority: if !wanted {
+                                DownloadPriority::Ignored
+                            } else {
+                                levels.as_ref().and_then(|l| l.get(index)).map(|l| priority_from_level((*l).max(1))).unwrap_or(DownloadPriority::Normal)
+                            },
                             remaining: if wanted { f.len - done } else { 0 },
                             availability: None,
                         }
@@ -1541,10 +1604,11 @@ mod tests {
         assert_eq!(details.pieces_have, 12);
         assert!(details.pieces.iter().all(|p| *p));
 
-        // 不支援的操作直接回報，不會靜靜地失敗。
-        assert!(backend
+        // 單一檔案也可以設優先度（fork 補上的功能）。
+        backend
             .execute(Command::SetFilePriority { id: id.clone(), files: vec![0], priority: DownloadPriority::High })
-            .is_err());
+            .unwrap();
+        wait_for("優先度生效", 10, || (backend.files(&id)[0].priority == DownloadPriority::High).then_some(()));
 
         // 強制重新檢查（fork 補上的功能）：在引擎不知情的情況下弄壞第一個分塊，重新檢查要發現。
         {
@@ -1778,6 +1842,108 @@ mod tests {
 
         drop(backend);
         drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 檔案優先度：一般／最高／不下載。要真的設進引擎（fork 的 update_file_priorities 與 only_files），
+    /// 而且 librqbit 不保存優先度，重新啟動後要從資料庫讀回來再設定一次。
+    #[test]
+    fn file_priorities_reach_the_engine_and_survive_restart() {
+        let root = TempDir::new("engine-priority");
+        let source = root.0.join("source").join("合集");
+        let download_dir = root.0.join("dl");
+        let data_dir = root.0.join("data");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&download_dir).unwrap();
+        for (index, name) in ["一.bin", "二.bin", "三.bin"].iter().enumerate() {
+            let content: Vec<u8> = (0..96 * 1024u32).map(|i| (i.wrapping_mul(13 + index as u32) >> 3) as u8).collect();
+            std::fs::write(source.join(name), content).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(32 * 1024) };
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("合集.torrent");
+        std::fs::write(&torrent_path, &bytes).unwrap();
+
+        let config = |port| EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: data_dir.clone(),
+            listen_port: Some(port),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        };
+
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(config(random_port()));
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+            }))
+            .unwrap();
+        let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
+        let files = wait_for("檔案清單", 20, || Some(backend.files(&id)).filter(|f| f.len() == 3));
+        let index = |name: &str| files.iter().find(|f| f.path.ends_with(name)).unwrap().index;
+        let (one, two, three) = (index("一.bin"), index("二.bin"), index("三.bin"));
+
+        backend
+            .execute(Command::SetFilePriority { id: id.clone(), files: vec![two], priority: DownloadPriority::Maximum })
+            .unwrap();
+        backend
+            .execute(Command::SetFilePriority { id: id.clone(), files: vec![three], priority: DownloadPriority::Ignored })
+            .unwrap();
+
+        let mut expected = vec![1u8; 3];
+        expected[two] = 7;
+        expected[three] = 0;
+        let check = |backend: &LibrqbitBackend, what: &str| {
+            wait_for(what, 20, || {
+                // GUI 每秒輪詢一次；資料庫裡的優先度是在輪詢時補設定給引擎的。
+                let _ = backend.poll(0);
+                let (_, handle) = backend.handle(&id).ok()?;
+                let only: HashSet<usize> = handle.only_files()?.into_iter().collect();
+                let shown: Vec<DownloadPriority> = {
+                    let mut f = backend.files(&id);
+                    f.sort_by_key(|f| f.index);
+                    f.into_iter().map(|f| f.priority).collect()
+                };
+                let mut want = vec![DownloadPriority::Normal; 3];
+                want[two] = DownloadPriority::Maximum;
+                want[three] = DownloadPriority::Ignored;
+                (handle.file_priorities() == Some(expected.clone())
+                    && only == HashSet::from([one, two])
+                    && shown == want)
+                    .then_some(())
+            })
+        };
+        check(&backend, "優先度設進引擎");
+
+        // 「至少要下載一個檔案」。
+        assert!(backend
+            .execute(Command::SetFilePriority { id: id.clone(), files: vec![one, two], priority: DownloadPriority::Ignored })
+            .is_err());
+
+        // 關掉引擎、重新啟動：librqbit 從續傳狀態恢復 torrent，優先度由資料庫補回去。
+        let session = Arc::clone(&backend.shared.engine.get().unwrap().session);
+        drop(guard);
+        rt.block_on(session.stop());
+        drop(session);
+        drop(backend);
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(config(random_port()));
+        wait_for("引擎重新啟動", 20, || backend.is_ready().then_some(()));
+        check(&backend, "重新啟動後優先度還在");
+
+        drop(backend);
+        drop(guard);
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 }
