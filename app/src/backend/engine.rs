@@ -13,7 +13,7 @@
 // 佇列（含強制開始）在 App 層實作（`queue.rs`）：librqbit 只負責暫停與執行，誰該執行由這裡決定。
 //
 // 目前做不到、在 `Capabilities` 標成不支援的功能（里程碑 5 會在 fork 裡補）：
-//   搬移儲存位置、個別 torrent 限速、強制重新宣告、Tracker 狀態（librqbit 只存網址）。
+//   個別 torrent 限速、強制重新宣告、Tracker 狀態（librqbit 只存網址）。
 //
 // 檔案優先度：「不下載」用 librqbit 的 only_files；一般／高／最高用 fork 新增的
 // `update_file_priorities`（決定先下載哪些檔案）。librqbit 不保存優先度，所以存在資料庫，
@@ -386,10 +386,14 @@ impl Shared {
                     .with_detail(format!("{e:#}"))
             })?,
         };
+        // 使用者選的「儲存到」是 qBittorrent 的 save path：多檔案的 torrent 仍要放在以 torrent 命名的
+        // 子資料夾裡，所以用 fork 的 `save_path` 而不是 `output_folder`（後者會把檔案直接散在資料夾裡）。
+        // 和預設下載資料夾相同時不傳，交給 librqbit 的預設行為。
         let save_path = request.save_path.trim().to_string();
+        let save_path = (!save_path.is_empty() && std::path::Path::new(&save_path) != self.config.download_dir).then_some(save_path);
         let options = AddTorrentOptions {
             paused: request.stopped,
-            output_folder: (!save_path.is_empty()).then_some(save_path),
+            save_path,
             // 同 qBittorrent：資料夾裡已經有的檔案先檢查，能用的部分就不必重新下載。
             overwrite: true,
             ..AddTorrentOptions::default()
@@ -1023,6 +1027,8 @@ fn build_snapshot(
     let (download_rate, upload_rate) = if running { (download_rate, upload_rate) } else { (0, 0) };
 
     let state = derive_state(&StateInputs {
+        // 搬移中 librqbit 的狀態是暫時的錯誤狀態，要先判斷搬移（derive_state 裡搬移優先於錯誤）。
+        moving: handle.is_moving(),
         has_error: matches!(stats.state, TorrentStatsState::Error),
         has_metadata,
         stopped,
@@ -1038,7 +1044,11 @@ fn build_snapshot(
 
     let mut t = TorrentSnapshot::new(TorrentId(hash.clone()), name, state);
     t.stopped = stopped;
-    t.error_message = stats.error.as_deref().map(friendly_engine_error).unwrap_or_default();
+    t.error_message = if handle.is_moving() {
+        String::new()
+    } else {
+        stats.error.as_deref().map(friendly_engine_error).unwrap_or_default()
+    };
     t.has_metadata = has_metadata;
     t.is_private = info.is_some_and(|i| i.is_private);
     t.queue_position = meta.queue_position;
@@ -1083,7 +1093,8 @@ fn build_snapshot(
     t.active_time_secs = meta.active_secs;
     t.seeding_time_secs = meta.seeding_secs;
 
-    t.save_path = handle.output_folder().display().to_string();
+    // qBittorrent 的「儲存路徑」不含多檔案 torrent 的內容資料夾。
+    t.save_path = handle.save_path().display().to_string();
     t.info_hash_v1 = Some(hash);
     t
 }
@@ -1099,7 +1110,7 @@ impl TorrentBackend for LibrqbitBackend {
             recheck: true,
             queue: true,
             file_priority: true,
-            move_storage: false,
+            move_storage: true,
             per_torrent_limits: false,
             reannounce: false,
             alt_speed: true,
@@ -1424,7 +1435,36 @@ impl TorrentBackend for LibrqbitBackend {
                 Ok(())
             }
             Command::Reannounce(_) => Err(BackendError::unsupported("強制重新宣告")),
-            Command::Move { .. } => Err(BackendError::unsupported("搬移儲存位置")),
+            Command::Move { ids, save_path } => {
+                let target = PathBuf::from(save_path.trim());
+                if save_path.trim().is_empty() || !target.is_absolute() {
+                    return Err(BackendError::new(
+                        "搬移的目的地要是完整的資料夾路徑",
+                        if cfg!(windows) { "請輸入像「D:\\下載\\影片」這樣的路徑" } else { "請輸入像「/home/使用者/下載/影片」這樣、以 / 開頭的路徑" },
+                    ));
+                }
+                for id in &ids {
+                    let (engine, handle) = self.handle(id)?;
+                    let session = Arc::clone(&engine.session);
+                    let target = target.clone();
+                    self.shared.spawn(async move {
+                        session.move_storage(&handle, target).await.map_err(|e| {
+                            let detail = format!("{e:#}");
+                            if detail.contains("destination file already exists") {
+                                BackendError::new("目的地已經有同名的檔案，沒有搬移任何檔案", "請換一個資料夾，或先把那些檔案移走")
+                            } else if detail.contains("being checked") {
+                                BackendError::new("這個 torrent 正在檢查中，不能搬移", "請等檢查完成後再搬移")
+                            } else if detail.contains("already being moved") {
+                                BackendError::new("這個 torrent 正在搬移中", "請等目前的搬移完成")
+                            } else {
+                                BackendError::new("無法搬移檔案，已經搬過去的檔案都搬回原處了", "請確認目的地資料夾可以寫入、空間足夠，再試一次")
+                            }
+                            .with_detail(detail)
+                        })
+                    });
+                }
+                Ok(())
+            }
             Command::SetDownloadLimit { .. } | Command::SetUploadLimit { .. } => {
                 Err(BackendError::unsupported("個別 torrent 的速率限制"))
             }
@@ -1944,6 +1984,94 @@ mod tests {
 
         drop(backend);
         drop(guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 搬移儲存位置（fork 的 move_storage），以及新增時的「儲存到」：
+    /// GUI 的新增對話框一定會填下載資料夾，多檔案的 torrent 仍要放在自己的子資料夾裡，不能散開。
+    #[test]
+    fn add_with_save_path_and_move_storage() {
+        let root = TempDir::new("engine-move");
+        let download_dir = root.0.join("下載");
+        let other_dir = root.0.join("另一個硬碟");
+        let content = download_dir.join("合集");
+        std::fs::create_dir_all(content.join("子資料夾")).unwrap();
+        std::fs::write(content.join("一.bin"), vec![7u8; 70 * 1024]).unwrap();
+        std::fs::write(content.join("子資料夾").join("二.bin"), vec![9u8; 50 * 1024]).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16 * 1024) };
+            librqbit::create_torrent(&content, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("合集.torrent");
+        std::fs::write(&torrent_path, &bytes).unwrap();
+
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: root.0.join("data"),
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+
+        // 和新增對話框一樣，「儲存到」填的是下載資料夾。
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: download_dir.display().to_string(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+            }))
+            .unwrap();
+        let seeding = wait_for("找到現有的檔案並做種", 30, || {
+            backend.poll(0).changed.into_iter().find(|t| t.progress >= 1.0 && t.state == TorrentState::StalledUploading)
+        });
+        let id = seeding.id.clone();
+        assert_eq!(seeding.save_path, download_dir.display().to_string(), "儲存路徑不含內容資料夾");
+        assert!(!download_dir.join("一.bin").exists(), "多檔案的 torrent 不能散在下載資料夾裡");
+
+        // 相對路徑直接拒絕。
+        let error = backend
+            .execute(Command::Move { ids: vec![id.clone()], save_path: "相對/路徑".into() })
+            .unwrap_err();
+        assert!(error.message().contains('請'));
+
+        backend
+            .execute(Command::Move { ids: vec![id.clone()], save_path: other_dir.display().to_string() })
+            .unwrap();
+        let moved = wait_for("搬移完成並繼續做種", 30, || {
+            snapshot(&backend, &id).filter(|t| {
+                t.save_path == other_dir.display().to_string() && t.state == TorrentState::StalledUploading
+            })
+        });
+        assert!(moved.error_message.is_empty());
+        assert!(other_dir.join("合集").join("一.bin").exists());
+        assert!(other_dir.join("合集").join("子資料夾").join("二.bin").exists());
+        assert!(!content.exists(), "原本的內容資料夾搬空後要刪掉");
+        assert!(download_dir.exists(), "下載資料夾本身要留著");
+
+        // 目的地已經有同名檔案：不搬，並說明原因。
+        let third = root.0.join("第三個");
+        std::fs::create_dir_all(third.join("合集")).unwrap();
+        std::fs::write(third.join("合集").join("一.bin"), b"user").unwrap();
+        backend.execute(Command::Move { ids: vec![id.clone()], save_path: third.display().to_string() }).unwrap();
+        let error = wait_for("搬移失敗的訊息", 30, || backend.poll(0).errors.into_iter().next());
+        assert!(error.what.contains("同名"), "{error:?}");
+        wait_for("失敗後原地繼續做種", 30, || {
+            snapshot(&backend, &id).filter(|t| {
+                t.save_path == other_dir.display().to_string() && t.state == TorrentState::StalledUploading
+            })
+        });
+        assert_eq!(std::fs::read(third.join("合集").join("一.bin")).unwrap(), b"user", "不能覆蓋使用者的檔案");
+
+        drop(backend);
+        drop(_guard);
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 }
