@@ -9,9 +9,9 @@ pub mod torrent_state;
 
 pub use column::{natural_cmp, Align, Column, SortSpec};
 pub use filter::{tracker_host_of, StatusFilter, TorrentFilter};
-pub use status_group::{status_text, StatusGroup, StatusIcon};
+pub use status_group::{StatusGroup, StatusIcon};
 pub use torrent::{
-    AnnounceStatus, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats,
+    ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats,
     TorrentDetails, TorrentId, TorrentSnapshot, TrackerEndpoint, TrackerEntry, TrackerState,
     MAX_RATIO,
 };

@@ -13,13 +13,27 @@ Rust + iced 的 qBittorrent 風格 BT 客戶端。介面與功能對齊 qBittorr
 
 ## 建置
 
-需要 Rust 1.88 以上（開發時用 1.100.0，MSVC 工具鏈）與 Visual Studio Build Tools 的 C++ 工作負載。
+需要 Rust 1.88 以上（開發時用 1.100.0）。
+
+- Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載。
+- Linux：已在 CachyOS（Wayland、COSMIC）上建置與執行過，不需要額外的系統套件。
 
 ```
 git submodule update --init
 cargo build
 cargo test
 ```
+
+執行（目前用假資料的 `MockBackend`）：
+
+```
+cargo run -- --help
+cargo run -- --mock-count 5000 --theme light
+```
+
+除錯用的啟動參數可以直接截圖檢查畫面，例如
+`cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`
+（畫面穩定 2.5 秒後存成 PNG 並結束）。
 
 ## 取得參考原始碼
 
@@ -42,11 +56,10 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 
 - [x] **里程碑 1**：目錄結構、rqbit submodule、ref clone、授權檔。
 - [x] **里程碑 2**（已驗收）：`app/src/model/`（`TorrentState` 19 種、`Column` 38 欄、`TorrentFilter`、排序、狀態顯示群組）、`app/src/format.rs`。
-- [ ] **里程碑 3**（進行中）
-  - 已驗收：`app/src/theme.rs`（深淺主題 token、WCAG 對比度單元測試）、`app/src/ui/icons.rs`（Lucide SVG）、`app/src/backend/mod.rs`（`TorrentBackend` trait）、`app/src/backend/mock.rs`（`MockBackend`）。目前共 93 個單元測試通過。
-  - **已寫但尚未接上、尚未編譯過**：`app/src/app.rs`、`app/src/ui/{root,menu_bar,toolbar,sidebar,torrent_table,widgets}.rs`。這些檔案還沒有加進模組樹（`main.rs`／`ui/mod.rs`），所以不影響目前的建置，但裡面可能有編譯錯誤。
-  - 還沒寫：`ui/details.rs`（一般／Tracker／使用者／內容／速度五個分頁）、`ui/speed_graph.rs`、`ui/status_bar.rs`、`ui/dialogs.rs`；`theme.rs` 要補 `pane_grid`、`divider_background`、`tab_bar` 三個樣式函式；`main.rs` 要接上 iced 應用程式與啟動參數；`Cargo.toml` 要加 `png`（截圖用）。
-  - 還沒做：實際執行畫面的檢查（深淺主題截圖、繁中字型顯示）、用 ui-ux-pro-max `--domain ux` 做無障礙檢查。
+- [ ] **里程碑 3**（進行中，介面已全部接上；剩下需要人工操作確認的部分）
+  - 已驗收：`theme.rs`（深淺主題 token、WCAG 對比度單元測試）、`ui/icons.rs`（Lucide SVG）、`backend/`（`TorrentBackend` trait、`MockBackend`）、`app.rs`（狀態、訊息、鍵盤與選取邏輯）、`ui/` 全部元件：選單列與下拉選單、工具列、側欄、torrent 列表、詳細面板五個分頁（一般含分塊圖／Tracker／使用者／內容含優先度下拉選單／速度圖）、狀態列、對話框（新增、移除確認、單行輸入、設定、關於）。`main.rs` 已接上 iced 與啟動參數。目前共 135 個單元測試通過，`cargo build` 沒有警告。
+  - 已用截圖確認（2026-11-17，Linux）：深淺兩套主題、繁體中文字型、各分頁、選單、對話框都能正確顯示。
+  - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）；`ui-ux-pro-max --domain ux` 的無障礙檢查（這次的工作環境沒有這個 skill，改依 CLAUDE.md §8 自行檢查）。
 - [ ] **里程碑 4**：`LibrqbitBackend`、SQLite metadata。
 - [ ] **里程碑 5**：在 rqbit fork 補功能。
 - [ ] **里程碑 6**：RSS、搜尋。
@@ -57,4 +70,6 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - **系統主題**：iced 0.14 內建 `iced::system::theme()` 與 `theme_changes()`，可以跟隨系統深淺色，不需要另外的 crate。
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
+- **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
+- **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽所有 Esc，按一次就能關閉。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。
