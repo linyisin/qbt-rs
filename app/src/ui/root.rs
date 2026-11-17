@@ -1,0 +1,115 @@
+// qbt-rs — 主視窗版面：選單列／工具列／側欄＋列表＋詳細面板／狀態列
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 版面結構以 qBittorrent 為準（src/gui/mainwindow.ui）：
+// 側欄篩選在左，右邊上面是 torrent 列表、下面是詳細分頁，最下面是狀態列。
+
+use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, stack, text};
+use iced::{Alignment, Element, Length};
+
+use crate::app::{App, FocusArea, Message, PaneKind};
+use crate::theme::{self, size, IconTone, Surface};
+
+use super::icons::{icon, Icon};
+use super::widgets::{body, hline, vline};
+use super::{details, dialogs, menu_bar, sidebar, status_bar, toolbar, torrent_table};
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let mut layout = column![menu_bar::view(app), hline()];
+
+    if app.settings.show_toolbar {
+        layout = layout.push(toolbar::view(app)).push(hline());
+    }
+
+    let table = container(torrent_table::view(app))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::focus_frame(Surface::List, app.focus == FocusArea::Table));
+
+    let main: Element<'_, Message> = if app.settings.show_details {
+        // 上下分隔用 pane_grid，可以拖曳調整列表與詳細面板的比例。
+        pane_grid(&app.panes, move |_pane, kind, _maximized| {
+            pane_grid::Content::new(match kind {
+                PaneKind::Table => Element::from(
+                    container(torrent_table::view(app))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(theme::focus_frame(Surface::List, app.focus == FocusArea::Table)),
+                ),
+                PaneKind::Details => Element::from(
+                    container(details::view(app))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(theme::focus_frame(Surface::Panel, app.focus == FocusArea::Details)),
+                ),
+            })
+        })
+        .spacing(size::DIVIDER)
+        .min_size(size::HEADER_HEIGHT + size::ROW_HEIGHT * 2.0)
+        .on_resize(size::SPACE_2, Message::PaneResized)
+        .style(theme::pane_grid)
+        .into()
+    } else {
+        table.into()
+    };
+
+    let mut content = row![];
+    if app.settings.show_sidebar {
+        content = content
+            .push(
+                container(sidebar::view(app))
+                    .width(Length::Fixed(size::SIDEBAR_WIDTH))
+                    .height(Length::Fill)
+                    .style(theme::focus_frame(Surface::Sidebar, app.focus == FocusArea::Sidebar)),
+            )
+            .push(vline());
+    }
+    content = content.push(main);
+    layout = layout.push(container(content).height(Length::Fill).style(theme::divider_background));
+
+    if let Some(notice) = &app.notice {
+        layout = layout.push(hline()).push(notice_bar(notice));
+    }
+    if app.settings.show_status_bar {
+        layout = layout.push(hline()).push(status_bar::view(app));
+    }
+
+    let base = container(layout).width(Length::Fill).height(Length::Fill).style(theme::surface(Surface::Base));
+
+    match &app.dialog {
+        None => base.into(),
+        Some(dialog) => stack![
+            base,
+            opaque(
+                mouse_area(
+                    container(opaque(dialogs::view(app, dialog)))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .style(theme::scrim),
+                )
+                .on_press(Message::CloseDialog),
+            ),
+        ]
+        .into(),
+    }
+}
+
+/// 錯誤或提示訊息列：圖示＋文字（不只靠顏色），可以用按鈕或 Esc 關閉。
+fn notice_bar(notice: &str) -> Element<'_, Message> {
+    container(
+        row![
+            icon(Icon::Warning, size::ICON, IconTone::Status(crate::model::StatusGroup::Error)),
+            body(notice).width(Length::Fill),
+            button(text("關閉").size(size::TEXT_SMALL).font(theme::FONT_UI))
+                .padding([size::SPACE_1, size::SPACE_3])
+                .style(theme::secondary_button)
+                .on_press(Message::DismissNotice),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center),
+    )
+    .padding([size::SPACE_1, size::SPACE_3])
+    .width(Length::Fill)
+    .style(theme::surface(Surface::Panel))
+    .into()
+}

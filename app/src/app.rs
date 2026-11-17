@@ -1,0 +1,1745 @@
+// qbt-rs — 應用程式狀態、訊息與更新邏輯（Elm 架構）
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 快捷鍵沿用 qBittorrent（查自 ref/qBittorrent/src/gui，2026-11-17 版）：
+//   mainwindow.cpp        Ctrl+O 新增檔案、Ctrl+Shift+O 新增連結、Ctrl+Q 結束、Alt+O 設定、
+//                         Ctrl+S 開始、Ctrl+P 停止、Ctrl++／Ctrl+- 佇列上／下移、
+//                         Ctrl+Shift++／Ctrl+Shift+- 移到佇列頂端／底端、Ctrl+F／Ctrl+E 篩選框
+//   transferlistwidget.cpp Delete 移除、Shift+Delete 連同檔案移除、Enter 預設動作、
+//                         Ctrl+R 重新檢查、Ctrl+M 強制開始、F2 重新命名
+//   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+Z 內容、Alt+D 速度
+// 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例）。
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iced::keyboard::key::Named;
+use iced::keyboard::{self, Key, Modifiers};
+use iced::widget::{operation, pane_grid, scrollable, Id};
+use iced::window;
+use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
+
+use crate::backend::mock::MockBackend;
+use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, Revision, TorrentBackend};
+use crate::format::UnitSystem;
+use crate::model::{
+    Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
+    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot,
+};
+use crate::theme::{self, size, Tokens};
+use crate::ui;
+
+pub const TABLE_HEADER_ID: &str = "torrent-table-header";
+pub const TABLE_BODY_ID: &str = "torrent-table-body";
+pub const SEARCH_ID: &str = "search-input";
+pub const DIALOG_INPUT_ID: &str = "dialog-input";
+
+/// 可見範圍上下各多畫幾列，捲動時才不會看到空白。
+const OVERSCAN_ROWS: usize = 6;
+
+/// 主題偏好。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemePref {
+    /// 跟隨系統（預設）。
+    System,
+    Light,
+    Dark,
+}
+
+/// 詳細面板的分頁。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DetailTab {
+    General,
+    Trackers,
+    Peers,
+    Content,
+    Speed,
+}
+
+impl DetailTab {
+    pub const ALL: [DetailTab; 5] =
+        [DetailTab::General, DetailTab::Trackers, DetailTab::Peers, DetailTab::Content, DetailTab::Speed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DetailTab::General => "一般",
+            DetailTab::Trackers => "Tracker",
+            DetailTab::Peers => "使用者",
+            DetailTab::Content => "內容",
+            DetailTab::Speed => "速度",
+        }
+    }
+}
+
+/// 鍵盤焦點所在的區塊（有焦點的區塊會畫 2px 的 accent 焦點框）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusArea {
+    Sidebar,
+    Table,
+    Details,
+}
+
+/// pane_grid 的兩個窗格：上面是列表，下面是詳細面板。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneKind {
+    Table,
+    Details,
+}
+
+/// 使用者設定。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: ThemePref,
+    pub units: UnitSystem,
+    /// 減少動態效果：所有過場動畫改為立即切換。
+    pub reduce_motion: bool,
+    pub show_toolbar: bool,
+    pub show_sidebar: bool,
+    pub show_details: bool,
+    pub show_status_bar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: ThemePref::System,
+            units: UnitSystem::Binary,
+            reduce_motion: false,
+            show_toolbar: true,
+            show_sidebar: true,
+            show_details: true,
+            show_status_bar: true,
+        }
+    }
+}
+
+/// 啟動參數。
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub mock_count: usize,
+    pub seed: u64,
+    pub theme: ThemePref,
+    /// 除錯用：畫面穩定後存成 PNG 再結束。
+    pub screenshot: Option<PathBuf>,
+    /// 除錯用：啟動時選取第幾列。
+    pub select: Option<usize>,
+    pub tab: DetailTab,
+    pub window_size: Size,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            mock_count: crate::backend::mock::DEFAULT_COUNT,
+            seed: 20_261_117,
+            theme: ThemePref::System,
+            screenshot: None,
+            select: None,
+            tab: DetailTab::General,
+            window_size: Size::new(1280.0, 800.0),
+        }
+    }
+}
+
+/// 單行輸入對話框的用途。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    Rename,
+    NewCategory,
+    AddTag,
+    Move,
+    DownloadLimit,
+    UploadLimit,
+    GlobalDownloadLimit,
+    GlobalUploadLimit,
+}
+
+impl PromptKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            PromptKind::Rename => "重新命名",
+            PromptKind::NewCategory => "設定新分類",
+            PromptKind::AddTag => "新增標籤",
+            PromptKind::Move => "搬移儲存位置",
+            PromptKind::DownloadLimit => "下載速率限制",
+            PromptKind::UploadLimit => "上傳速率限制",
+            PromptKind::GlobalDownloadLimit => "全域下載速率限制",
+            PromptKind::GlobalUploadLimit => "全域上傳速率限制",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            PromptKind::Rename => "新的名稱",
+            PromptKind::NewCategory => "分類名稱，用 / 表示子分類，例如「影片/電影」",
+            PromptKind::AddTag => "標籤名稱，多個標籤用逗號分隔",
+            PromptKind::Move => "新的資料夾路徑",
+            _ => "單位是 KiB/s，輸入 0 表示不限制",
+        }
+    }
+
+    fn is_limit(self) -> bool {
+        matches!(
+            self,
+            PromptKind::DownloadLimit
+                | PromptKind::UploadLimit
+                | PromptKind::GlobalDownloadLimit
+                | PromptKind::GlobalUploadLimit
+        )
+    }
+}
+
+/// 新增 torrent 對話框的欄位。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddForm {
+    /// 連結或檔案路徑。
+    pub source: String,
+    pub save_path: String,
+    pub category: String,
+    pub start: bool,
+}
+
+/// 目前開啟的對話框。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    AddLink(AddForm),
+    AddFile(AddForm),
+    ConfirmRemove { ids: Vec<TorrentId>, delete_files: bool },
+    Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
+    Settings,
+    About,
+}
+
+/// 對選取的 torrent 做的操作。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Start,
+    Stop,
+    ForceStart,
+    /// 預設動作（Enter／雙擊）：執行中就停止，已停止就開始。
+    ToggleStartStop,
+    Remove,
+    RemoveWithFiles,
+    Recheck,
+    Reannounce,
+    QueueTop,
+    QueueUp,
+    QueueDown,
+    QueueBottom,
+    SelectAll,
+    CopyName,
+    CopyHash,
+    CopySavePath,
+    Rename,
+    NewCategory,
+    SetCategory(String),
+    AddTag,
+    RemoveAllTags,
+    Move,
+    LimitDownload,
+    LimitUpload,
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// 每秒一次。
+    Tick,
+    /// 動畫用的畫面更新（只有淡入淡出進行中才會訂閱）。
+    Frame(Instant),
+    SystemTheme(iced::theme::Mode),
+    Keyboard(keyboard::Event),
+    WindowResized(Size),
+    PointerMoved(Point),
+    PointerReleased,
+
+    StatusFilterSelected(StatusFilter),
+    CategorySelected(Option<String>),
+    TagSelected(Option<String>),
+    TrackerSelected(Option<String>),
+    SearchChanged(String),
+
+    Sort(Column),
+    RowPressed(TorrentId),
+    RowRightPressed(TorrentId),
+    RowDoubleClicked(TorrentId),
+    TableScrolled(scrollable::Viewport),
+    ColumnResizeStart(Column),
+    ToggleColumn(Column),
+    Focus(FocusArea),
+
+    Do(Action),
+    TabSelected(DetailTab),
+    PaneResized(pane_grid::ResizeEvent),
+    FilePriority(usize, DownloadPriority),
+
+    OpenDialog(Dialog),
+    OpenGlobalLimit { upload: bool },
+    CloseDialog,
+    DialogSource(String),
+    DialogSavePath(String),
+    DialogCategory(String),
+    DialogStart(bool),
+    DialogDeleteFiles(bool),
+    DialogValue(String),
+    DialogSubmit,
+
+    SetTheme(ThemePref),
+    SetUnits(UnitSystem),
+    SetReduceMotion(bool),
+    ToggleToolbar,
+    ToggleSidebar,
+    ToggleDetails,
+    ToggleStatusBar,
+    ToggleAltSpeed,
+
+    DismissNotice,
+    Exit,
+    TakeScreenshot,
+    ScreenshotTaken(window::Screenshot),
+    Noop,
+}
+
+/// 側欄各篩選項目的數量。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Counts {
+    pub total: usize,
+    /// 順序同 `StatusFilter::ALL`。
+    pub status: [usize; 14],
+    pub categories: Vec<(String, usize)>,
+    pub uncategorized: usize,
+    pub tags: Vec<(String, usize)>,
+    pub untagged: usize,
+    pub trackers: Vec<(String, usize)>,
+    pub trackerless: usize,
+}
+
+/// 一欄的顯示狀態。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnState {
+    pub column: Column,
+    pub width: f32,
+    pub visible: bool,
+}
+
+/// 目前選取的 torrent 的詳細資料（只在選取改變或 Tick 時向後端取一次）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetailData {
+    pub id: Option<TorrentId>,
+    pub details: Option<TorrentDetails>,
+    pub peers: Vec<PeerInfo>,
+    pub files: Vec<FileEntry>,
+}
+
+/// 正在拖曳調整寬度的欄位。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Resize {
+    column: Column,
+    /// 開始拖曳時的游標 x 座標（第一次收到游標位置時才知道）。
+    origin_x: Option<f32>,
+    origin_width: f32,
+}
+
+pub struct App {
+    pub backend: Arc<dyn TorrentBackend>,
+    pub capabilities: Capabilities,
+    revision: Revision,
+
+    pub torrents: HashMap<TorrentId, TorrentSnapshot>,
+    /// 套用篩選與排序之後的顯示順序。
+    pub order: Vec<TorrentId>,
+    pub counts: Counts,
+    pub session: SessionStats,
+    /// 最近的全域速率（下載, 上傳），每秒一筆，最多保留 `SPEED_HISTORY_SECS` 筆。
+    pub speed_history: VecDeque<(u64, u64)>,
+    pub categories: Vec<String>,
+    pub tags: Vec<String>,
+
+    pub filter: TorrentFilter,
+    pub search: String,
+    pub sort: SortSpec,
+    pub columns: Vec<ColumnState>,
+
+    pub selection: HashSet<TorrentId>,
+    /// 鍵盤游標所在的列。
+    pub cursor: Option<TorrentId>,
+    /// Shift 範圍選取的起點。
+    anchor: Option<TorrentId>,
+    pub focus: FocusArea,
+    modifiers: Modifiers,
+
+    pub scroll: scrollable::AbsoluteOffset,
+    table_viewport_height: Option<f32>,
+    pub window_size: Size,
+    resizing: Option<Resize>,
+
+    pub panes: pane_grid::State<PaneKind>,
+    pub active_tab: DetailTab,
+    pub detail: DetailData,
+
+    pub settings: Settings,
+    system_mode: iced::theme::Mode,
+    light_theme: Theme,
+    dark_theme: Theme,
+
+    pub dialog: Option<Dialog>,
+    /// 顯示在狀態列上方的訊息（錯誤或提示）。
+    pub notice: Option<String>,
+    /// 狀態剛改變的 torrent：淡入動畫的開始時間。
+    flash: HashMap<TorrentId, Instant>,
+    now: Instant,
+
+    screenshot: Option<PathBuf>,
+}
+
+impl App {
+    pub fn boot(options: Options) -> (App, Task<Message>) {
+        let backend: Arc<dyn TorrentBackend> = Arc::new(MockBackend::new(options.seed, options.mock_count));
+
+        let (mut panes, table_pane) = pane_grid::State::new(PaneKind::Table);
+        if let Some((_, split)) = panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details) {
+            panes.resize(split, 0.62);
+        }
+
+        let mut app = App {
+            capabilities: backend.capabilities(),
+            backend,
+            revision: 0,
+            torrents: HashMap::new(),
+            order: Vec::new(),
+            counts: Counts::default(),
+            session: SessionStats::default(),
+            speed_history: VecDeque::with_capacity(size::SPEED_HISTORY_SECS),
+            categories: Vec::new(),
+            tags: Vec::new(),
+            filter: TorrentFilter::default(),
+            search: String::new(),
+            sort: SortSpec { column: Column::QueuePosition, ..SortSpec::default() },
+            columns: Column::ALL
+                .iter()
+                .map(|c| ColumnState { column: *c, width: theme::column_width(*c), visible: c.default_visible() })
+                .collect(),
+            selection: HashSet::new(),
+            cursor: None,
+            anchor: None,
+            focus: FocusArea::Table,
+            modifiers: Modifiers::default(),
+            scroll: scrollable::AbsoluteOffset::default(),
+            table_viewport_height: None,
+            window_size: options.window_size,
+            resizing: None,
+            panes,
+            active_tab: options.tab,
+            detail: DetailData::default(),
+            settings: Settings { theme: options.theme, ..Settings::default() },
+            system_mode: iced::theme::Mode::None,
+            light_theme: theme::LIGHT.to_iced_theme(),
+            dark_theme: theme::DARK.to_iced_theme(),
+            dialog: None,
+            notice: None,
+            flash: HashMap::new(),
+            now: Instant::now(),
+            screenshot: options.screenshot,
+        };
+
+        app.refresh();
+        app.push_speed_sample();
+        if let Some(index) = options.select {
+            if let Some(id) = app.order.get(index).cloned() {
+                app.select_only(id);
+            }
+        }
+
+        let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
+        if app.screenshot.is_some() {
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(Duration::from_millis(2500)).await },
+                |_| Message::TakeScreenshot,
+            ));
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub fn title(&self) -> String {
+        format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))
+    }
+
+    /// 目前生效的主題：設定為「跟隨系統」時用偵測到的系統明暗；
+    /// 偵測不到（`Mode::None`）時預設深色。
+    pub fn theme(&self) -> Option<Theme> {
+        Some(if self.is_dark() { self.dark_theme.clone() } else { self.light_theme.clone() })
+    }
+
+    pub fn is_dark(&self) -> bool {
+        match self.settings.theme {
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+            ThemePref::System => self.system_mode != iced::theme::Mode::Light,
+        }
+    }
+
+    pub fn tokens(&self) -> &'static Tokens {
+        Tokens::for_dark(self.is_dark())
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+            keyboard::listen().map(Message::Keyboard),
+            iced::system::theme_changes().map(Message::SystemTheme),
+            window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+        ];
+        if self.resizing.is_some() {
+            subscriptions.push(event::listen_with(|event, _status, _window| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::PointerMoved(position)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::PointerReleased),
+                _ => None,
+            }));
+        }
+        if !self.flash.is_empty() && !self.settings.reduce_motion {
+            subscriptions.push(window::frames().map(Message::Frame));
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        ui::root::view(self)
+    }
+
+    // ───────────────────────────── 查詢 ─────────────────────────────
+
+    pub fn torrent(&self, id: &TorrentId) -> Option<&TorrentSnapshot> {
+        self.torrents.get(id)
+    }
+
+    /// 選取的 torrent，依顯示順序。
+    pub fn selected_ids(&self) -> Vec<TorrentId> {
+        self.order.iter().filter(|id| self.selection.contains(*id)).cloned().collect()
+    }
+
+    /// 詳細面板顯示的 torrent：游標所在列（若有選取），否則第一筆選取的。
+    pub fn current(&self) -> Option<&TorrentSnapshot> {
+        let id = match &self.cursor {
+            Some(cursor) if self.selection.contains(cursor) => Some(cursor.clone()),
+            _ => self.order.iter().find(|id| self.selection.contains(*id)).cloned(),
+        }?;
+        self.torrents.get(&id)
+    }
+
+    pub fn visible_columns(&self) -> impl Iterator<Item = &ColumnState> {
+        self.columns.iter().filter(|c| c.visible)
+    }
+
+    pub fn table_width(&self) -> f32 {
+        self.visible_columns().map(|c| c.width).sum()
+    }
+
+    /// 目前要畫的列範圍（只畫看得見的列，上下各多畫幾列）。
+    pub fn visible_rows(&self) -> std::ops::Range<usize> {
+        visible_range(self.scroll.y, self.window_size.height, self.order.len())
+    }
+
+    /// 狀態文字淡入的不透明度（0.0–1.0）；沒有動畫時是 1.0。
+    pub fn fade(&self, id: &TorrentId) -> f32 {
+        if self.settings.reduce_motion {
+            return 1.0;
+        }
+        match self.flash.get(id) {
+            Some(start) => {
+                let elapsed = self.now.saturating_duration_since(*start).as_millis() as f32;
+                (elapsed / theme::FADE_MS as f32).clamp(0.15, 1.0)
+            }
+            None => 1.0,
+        }
+    }
+
+    /// 選取的 torrent 是否有任何一筆符合條件（決定工具列按鈕是否可用）。
+    pub fn selection_any(&self, predicate: impl Fn(&TorrentSnapshot) -> bool) -> bool {
+        self.selection.iter().filter_map(|id| self.torrents.get(id)).any(predicate)
+    }
+
+    // ───────────────────────────── 更新 ─────────────────────────────
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => {
+                self.refresh();
+                self.push_speed_sample();
+            }
+            Message::Frame(now) => {
+                self.now = now;
+                let fade = Duration::from_millis(theme::FADE_MS);
+                self.flash.retain(|_, start| now.saturating_duration_since(*start) < fade);
+            }
+            Message::SystemTheme(mode) => self.system_mode = mode,
+            Message::Keyboard(event) => return self.on_keyboard(event),
+            Message::WindowResized(size) => self.window_size = size,
+            Message::PointerMoved(position) => self.on_resize_drag(position.x),
+            Message::PointerReleased => self.resizing = None,
+
+            Message::StatusFilterSelected(status) => {
+                self.filter.status = status;
+                self.focus = FocusArea::Sidebar;
+                return self.filter_changed();
+            }
+            Message::CategorySelected(category) => {
+                self.filter.category = category;
+                self.focus = FocusArea::Sidebar;
+                return self.filter_changed();
+            }
+            Message::TagSelected(tag) => {
+                self.filter.tag = tag;
+                self.focus = FocusArea::Sidebar;
+                return self.filter_changed();
+            }
+            Message::TrackerSelected(host) => {
+                self.filter.tracker_host = host;
+                self.focus = FocusArea::Sidebar;
+                return self.filter_changed();
+            }
+            Message::SearchChanged(text) => {
+                self.search = text;
+                return self.filter_changed();
+            }
+
+            Message::Sort(column) => {
+                self.sort = self.sort.toggled(column);
+                self.rebuild_order();
+            }
+            Message::RowPressed(id) => {
+                self.focus = FocusArea::Table;
+                self.click_row(id);
+            }
+            Message::RowRightPressed(id) => {
+                self.focus = FocusArea::Table;
+                // 在未選取的列上按右鍵：改成只選這一列；在已選取的列上按右鍵：保留多選。
+                if !self.selection.contains(&id) {
+                    self.select_only(id);
+                } else {
+                    self.cursor = Some(id);
+                    self.refresh_details();
+                }
+            }
+            Message::RowDoubleClicked(id) => {
+                self.select_only(id);
+                return self.perform(Action::ToggleStartStop);
+            }
+            Message::TableScrolled(viewport) => {
+                let offset = viewport.absolute_offset();
+                let x_changed = (offset.x - self.scroll.x).abs() > 0.5;
+                self.scroll = offset;
+                self.table_viewport_height = Some(viewport.bounds().height);
+                if x_changed {
+                    // 表頭跟著內容水平捲動。
+                    return operation::scroll_to(
+                        Id::new(TABLE_HEADER_ID),
+                        scrollable::AbsoluteOffset { x: Some(offset.x), y: None },
+                    );
+                }
+            }
+            Message::ColumnResizeStart(column) => {
+                if let Some(state) = self.columns.iter().find(|c| c.column == column) {
+                    self.resizing = Some(Resize { column, origin_x: None, origin_width: state.width });
+                }
+            }
+            Message::ToggleColumn(column) => {
+                if column.can_hide() {
+                    if let Some(state) = self.columns.iter_mut().find(|c| c.column == column) {
+                        state.visible = !state.visible;
+                    }
+                }
+            }
+            Message::Focus(area) => self.focus = area,
+
+            Message::Do(action) => return self.perform(action),
+            Message::TabSelected(tab) => {
+                self.active_tab = tab;
+                self.focus = FocusArea::Details;
+                self.refresh_details();
+            }
+            Message::PaneResized(event) => self.panes.resize(event.split, event.ratio),
+            Message::FilePriority(index, priority) => {
+                if let Some(id) = self.detail.id.clone() {
+                    self.run(Command::SetFilePriority { id, files: vec![index], priority });
+                }
+            }
+
+            Message::OpenDialog(dialog) => return self.open_dialog(dialog),
+            Message::OpenGlobalLimit { upload } => {
+                let (kind, current) = if upload {
+                    (PromptKind::GlobalUploadLimit, self.session.upload_limit)
+                } else {
+                    (PromptKind::GlobalDownloadLimit, self.session.download_limit)
+                };
+                return self.open_dialog(Dialog::Prompt { kind, ids: Vec::new(), value: (current / 1024).to_string() });
+            }
+            Message::CloseDialog => self.dialog = None,
+            Message::DialogSource(text) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.source = text;
+                }
+            }
+            Message::DialogSavePath(text) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.save_path = text;
+                }
+            }
+            Message::DialogCategory(text) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.category = text;
+                }
+            }
+            Message::DialogStart(start) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.start = start;
+                }
+            }
+            Message::DialogDeleteFiles(delete) => {
+                if let Some(Dialog::ConfirmRemove { delete_files, .. }) = &mut self.dialog {
+                    *delete_files = delete;
+                }
+            }
+            Message::DialogValue(text) => {
+                if let Some(Dialog::Prompt { value, .. }) = &mut self.dialog {
+                    *value = text;
+                }
+            }
+            Message::DialogSubmit => self.submit_dialog(),
+
+            Message::SetTheme(pref) => self.settings.theme = pref,
+            Message::SetUnits(units) => self.settings.units = units,
+            Message::SetReduceMotion(reduce) => {
+                self.settings.reduce_motion = reduce;
+                if reduce {
+                    self.flash.clear();
+                }
+            }
+            Message::ToggleToolbar => self.settings.show_toolbar = !self.settings.show_toolbar,
+            Message::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
+            Message::ToggleDetails => self.settings.show_details = !self.settings.show_details,
+            Message::ToggleStatusBar => self.settings.show_status_bar = !self.settings.show_status_bar,
+            Message::ToggleAltSpeed => {
+                let enabled = !self.session.alt_speed_enabled;
+                self.run(Command::SetAltSpeed(enabled));
+            }
+
+            Message::DismissNotice => self.notice = None,
+            Message::Exit => return iced::exit(),
+            Message::TakeScreenshot => {
+                return window::latest().and_then(window::screenshot).map(Message::ScreenshotTaken);
+            }
+            Message::ScreenshotTaken(shot) => {
+                if let Some(path) = self.screenshot.take() {
+                    match save_png(&path, &shot) {
+                        Ok(()) => println!("已儲存截圖：{}", path.display()),
+                        Err(error) => eprintln!("無法儲存截圖 {}：{error}", path.display()),
+                    }
+                    return iced::exit();
+                }
+            }
+            Message::Noop => {}
+        }
+        Task::none()
+    }
+
+    /// 向後端取得變動並更新本地狀態（只處理有變動的 torrent）。
+    fn refresh(&mut self) {
+        let first = self.revision == 0;
+        let delta = self.backend.poll(self.revision);
+        let changed = !delta.changed.is_empty() || !delta.removed.is_empty();
+
+        for torrent in delta.changed {
+            let group = StatusGroup::of(torrent.state);
+            let previous = self.torrents.get(&torrent.id).map(|t| StatusGroup::of(t.state));
+            // 只在狀態群組改變（例如下載完成轉為做種）或新加入時做淡入。
+            if !first && previous != Some(group) && !self.settings.reduce_motion {
+                self.flash.insert(torrent.id.clone(), Instant::now());
+                self.now = Instant::now();
+            }
+            self.torrents.insert(torrent.id.clone(), torrent);
+        }
+        for id in delta.removed {
+            self.torrents.remove(&id);
+            self.selection.remove(&id);
+            self.flash.remove(&id);
+            if self.cursor.as_ref() == Some(&id) {
+                self.cursor = None;
+            }
+            if self.anchor.as_ref() == Some(&id) {
+                self.anchor = None;
+            }
+        }
+        self.revision = delta.revision;
+        self.session = delta.session;
+
+        if first || delta.labels_changed {
+            self.categories = self.backend.categories();
+            self.tags = self.backend.tags();
+        }
+        if first || changed || delta.labels_changed {
+            self.recount();
+            self.rebuild_order();
+        }
+        self.refresh_details();
+    }
+
+    fn push_speed_sample(&mut self) {
+        if self.speed_history.len() >= size::SPEED_HISTORY_SECS {
+            self.speed_history.pop_front();
+        }
+        self.speed_history.push_back((self.session.download_rate, self.session.upload_rate));
+    }
+
+    /// 重新計算側欄各項目的數量。
+    fn recount(&mut self) {
+        let mut counts = Counts { total: self.torrents.len(), ..Counts::default() };
+
+        let mut categories: BTreeSet<String> = self.categories.iter().cloned().collect();
+        let mut tags: BTreeSet<String> = self.tags.iter().cloned().collect();
+        let mut trackers: HashMap<String, usize> = HashMap::new();
+
+        for torrent in self.torrents.values() {
+            for (index, status) in StatusFilter::ALL.iter().enumerate() {
+                if status.matches(torrent) {
+                    counts.status[index] += 1;
+                }
+            }
+            if torrent.category.is_empty() {
+                counts.uncategorized += 1;
+            } else {
+                categories.insert(torrent.category.clone());
+            }
+            if torrent.tags.is_empty() {
+                counts.untagged += 1;
+            }
+            tags.extend(torrent.tags.iter().cloned());
+            if torrent.trackers.is_empty() {
+                counts.trackerless += 1;
+            }
+            let hosts: BTreeSet<String> =
+                torrent.trackers.iter().map(|t| crate::model::tracker_host_of(&t.url)).collect();
+            for host in hosts {
+                *trackers.entry(host).or_default() += 1;
+            }
+        }
+
+        // 分類的數量包含子分類（同 `belongsToCategory`）。
+        counts.categories = categories
+            .into_iter()
+            .map(|category| {
+                let n = self.torrents.values().filter(|t| t.belongs_to_category(&category)).count();
+                (category, n)
+            })
+            .collect();
+        counts.tags = tags
+            .into_iter()
+            .map(|tag| {
+                let n = self.torrents.values().filter(|t| t.tags.contains(&tag)).count();
+                (tag, n)
+            })
+            .collect();
+        let mut trackers: Vec<(String, usize)> = trackers.into_iter().collect();
+        trackers.sort_by(|a, b| crate::model::natural_cmp(&a.0, &b.0));
+        counts.trackers = trackers;
+
+        self.counts = counts;
+    }
+
+    /// 套用篩選與排序，重建顯示順序。
+    fn rebuild_order(&mut self) {
+        let needle = self.search.trim().to_lowercase();
+        let mut rows: Vec<&TorrentSnapshot> = self
+            .torrents
+            .values()
+            .filter(|t| self.filter.matches(t))
+            .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
+            .collect();
+        // 先依 id 排，確保主、次排序鍵都相同時順序仍然固定（HashMap 的走訪順序不固定）。
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        self.sort.sort(&mut rows);
+        self.order = rows.into_iter().map(|t| t.id.clone()).collect();
+    }
+
+    fn filter_changed(&mut self) -> Task<Message> {
+        self.rebuild_order();
+        // 篩掉的列不再是選取。
+        let visible: HashSet<&TorrentId> = self.order.iter().collect();
+        self.selection.retain(|id| visible.contains(id));
+        if self.cursor.as_ref().is_some_and(|id| !visible.contains(id)) {
+            self.cursor = None;
+        }
+        self.refresh_details();
+        self.scroll.y = 0.0;
+        operation::scroll_to(Id::new(TABLE_BODY_ID), scrollable::AbsoluteOffset { x: None, y: Some(0.0) })
+    }
+
+    fn refresh_details(&mut self) {
+        let id = self.current().map(|t| t.id.clone());
+        let mut detail = DetailData { id: id.clone(), ..DetailData::default() };
+        if let Some(id) = id {
+            // 只取目前分頁需要的資料。
+            match self.active_tab {
+                DetailTab::General => detail.details = self.backend.details(&id),
+                DetailTab::Peers => detail.peers = self.backend.peers(&id),
+                DetailTab::Content => detail.files = self.backend.files(&id),
+                DetailTab::Trackers | DetailTab::Speed => {}
+            }
+        }
+        self.detail = detail;
+    }
+
+    // ───────────────────────────── 選取 ─────────────────────────────
+
+    fn select_only(&mut self, id: TorrentId) {
+        self.selection.clear();
+        self.selection.insert(id.clone());
+        self.anchor = Some(id.clone());
+        self.cursor = Some(id);
+        self.refresh_details();
+    }
+
+    fn index_of(&self, id: &TorrentId) -> Option<usize> {
+        self.order.iter().position(|x| x == id)
+    }
+
+    fn select_range(&mut self, from: usize, to: usize) {
+        let (low, high) = if from <= to { (from, to) } else { (to, from) };
+        self.selection = self.order[low..=high.min(self.order.len().saturating_sub(1))].iter().cloned().collect();
+    }
+
+    /// 滑鼠點一列：單擊只選該列；Ctrl 切換；Shift 從起點選到該列。
+    fn click_row(&mut self, id: TorrentId) {
+        if self.modifiers.shift() {
+            let anchor = self.anchor.clone().and_then(|a| self.index_of(&a));
+            if let (Some(from), Some(to)) = (anchor, self.index_of(&id)) {
+                self.select_range(from, to);
+                self.cursor = Some(id);
+                self.refresh_details();
+                return;
+            }
+        }
+        if self.modifiers.command() {
+            if !self.selection.remove(&id) {
+                self.selection.insert(id.clone());
+            }
+            self.anchor = Some(id.clone());
+            self.cursor = Some(id);
+            self.refresh_details();
+            return;
+        }
+        self.select_only(id);
+    }
+
+    /// 鍵盤移動游標。`extend`（Shift）時延伸選取範圍。
+    fn move_cursor(&mut self, target: usize, extend: bool) -> Task<Message> {
+        let Some(id) = self.order.get(target).cloned() else {
+            return Task::none();
+        };
+        let anchor = self.anchor.clone().and_then(|a| self.index_of(&a));
+        match (extend, anchor) {
+            (true, Some(from)) => {
+                self.select_range(from, target);
+                self.cursor = Some(id);
+                self.refresh_details();
+            }
+            _ => self.select_only(id),
+        }
+        self.scroll_into_view(target)
+    }
+
+    fn scroll_into_view(&self, index: usize) -> Task<Message> {
+        let view_height = self.table_viewport_height.unwrap_or(240.0);
+        match scroll_target(index, self.scroll.y, view_height) {
+            Some(y) => operation::scroll_to(Id::new(TABLE_BODY_ID), scrollable::AbsoluteOffset { x: None, y: Some(y) }),
+            None => Task::none(),
+        }
+    }
+
+    fn page_rows(&self) -> usize {
+        ((self.table_viewport_height.unwrap_or(240.0) / size::ROW_HEIGHT) as usize).saturating_sub(1).max(1)
+    }
+
+    // ───────────────────────────── 欄寬 ─────────────────────────────
+
+    fn on_resize_drag(&mut self, x: f32) {
+        let Some(resize) = &mut self.resizing else {
+            return;
+        };
+        let origin = *resize.origin_x.get_or_insert(x);
+        let width = (resize.origin_width + (x - origin)).max(size::COLUMN_MIN_WIDTH);
+        let column = resize.column;
+        if let Some(state) = self.columns.iter_mut().find(|c| c.column == column) {
+            state.width = width;
+        }
+    }
+
+    // ───────────────────────────── 鍵盤 ─────────────────────────────
+
+    fn on_keyboard(&mut self, event: keyboard::Event) -> Task<Message> {
+        match event {
+            keyboard::Event::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+                Task::none()
+            }
+            keyboard::Event::KeyPressed { key, modifiers, .. } => {
+                self.modifiers = modifiers;
+                self.on_key(key, modifiers)
+            }
+            keyboard::Event::KeyReleased { modifiers, .. } => {
+                self.modifiers = modifiers;
+                Task::none()
+            }
+        }
+    }
+
+    fn on_key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
+        let ctrl = modifiers.command();
+        let shift = modifiers.shift();
+        let alt = modifiers.alt();
+
+        // 對話框開啟時只處理 Esc 與 Enter。
+        if self.dialog.is_some() {
+            return match key {
+                Key::Named(Named::Escape) => {
+                    self.dialog = None;
+                    Task::none()
+                }
+                Key::Named(Named::Enter) => {
+                    self.submit_dialog();
+                    Task::none()
+                }
+                _ => Task::none(),
+            };
+        }
+
+        match key.as_ref() {
+            Key::Named(Named::Escape) => {
+                if self.notice.is_some() {
+                    self.notice = None;
+                } else if !self.search.is_empty() {
+                    self.search.clear();
+                    return self.filter_changed();
+                }
+            }
+            Key::Named(Named::F6) => {
+                self.focus = match (self.focus, shift) {
+                    (FocusArea::Sidebar, false) | (FocusArea::Details, true) => FocusArea::Table,
+                    (FocusArea::Table, false) | (FocusArea::Sidebar, true) => FocusArea::Details,
+                    (FocusArea::Details, false) | (FocusArea::Table, true) => FocusArea::Sidebar,
+                };
+            }
+            Key::Named(Named::F2) => return self.perform(Action::Rename),
+            Key::Named(Named::Delete) => {
+                return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
+            }
+            Key::Named(Named::Enter) if self.focus == FocusArea::Table => {
+                return self.perform(Action::ToggleStartStop);
+            }
+            Key::Named(named @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown)) => {
+                return match self.focus {
+                    FocusArea::Table => self.navigate_table(named, shift),
+                    FocusArea::Sidebar => self.navigate_sidebar(named),
+                    FocusArea::Details => self.navigate_tabs(named),
+                };
+            }
+            Key::Named(Named::ArrowLeft | Named::ArrowRight) if self.focus == FocusArea::Details => {
+                let forward = matches!(key, Key::Named(Named::ArrowRight));
+                return self.navigate_tabs(if forward { Named::ArrowDown } else { Named::ArrowUp });
+            }
+            Key::Character(c) => {
+                let c = c.to_lowercase();
+                match (c.as_str(), ctrl, shift, alt) {
+                    ("a", true, false, false) => return self.perform(Action::SelectAll),
+                    ("s", true, false, false) => return self.perform(Action::Start),
+                    ("p", true, false, false) => return self.perform(Action::Stop),
+                    ("m", true, false, false) => return self.perform(Action::ForceStart),
+                    ("r", true, false, false) => return self.perform(Action::Recheck),
+                    ("o", true, false, false) => return self.open_dialog(self.new_add_dialog(false)),
+                    ("o", true, true, false) => return self.open_dialog(self.new_add_dialog(true)),
+                    ("q", true, false, false) => return iced::exit(),
+                    ("f" | "e", true, false, false) => return operation::focus(Id::new(SEARCH_ID)),
+                    ("+" | "=", true, false, _) => return self.perform(Action::QueueUp),
+                    ("-", true, false, _) => return self.perform(Action::QueueDown),
+                    ("+" | "=", true, true, _) => return self.perform(Action::QueueTop),
+                    ("-" | "_", true, true, _) => return self.perform(Action::QueueBottom),
+                    ("o", false, false, true) => return self.open_dialog(Dialog::Settings),
+                    ("g", false, false, true) => return self.update(Message::TabSelected(DetailTab::General)),
+                    ("c", false, false, true) => return self.update(Message::TabSelected(DetailTab::Trackers)),
+                    ("r", false, false, true) => return self.update(Message::TabSelected(DetailTab::Peers)),
+                    ("z", false, false, true) => return self.update(Message::TabSelected(DetailTab::Content)),
+                    ("d", false, false, true) => return self.update(Message::TabSelected(DetailTab::Speed)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn navigate_table(&mut self, key: Named, extend: bool) -> Task<Message> {
+        if self.order.is_empty() {
+            return Task::none();
+        }
+        let last = self.order.len() - 1;
+        let current = self.cursor.clone().and_then(|id| self.index_of(&id));
+        let page = self.page_rows();
+        let target = match (key, current) {
+            (Named::Home, _) => 0,
+            (Named::End, _) => last,
+            (Named::ArrowDown | Named::PageDown, None) => 0,
+            (Named::ArrowUp | Named::PageUp, None) => last,
+            (Named::ArrowDown, Some(i)) => (i + 1).min(last),
+            (Named::ArrowUp, Some(i)) => i.saturating_sub(1),
+            (Named::PageDown, Some(i)) => (i + page).min(last),
+            (Named::PageUp, Some(i)) => i.saturating_sub(page),
+            (_, Some(i)) => i,
+            (_, None) => 0,
+        };
+        self.move_cursor(target, extend)
+    }
+
+    /// 側欄有焦點時，上下鍵在「狀態」篩選之間移動。
+    fn navigate_sidebar(&mut self, key: Named) -> Task<Message> {
+        let all = StatusFilter::ALL;
+        let index = all.iter().position(|s| *s == self.filter.status).unwrap_or(0);
+        let target = match key {
+            Named::ArrowDown => (index + 1).min(all.len() - 1),
+            Named::ArrowUp => index.saturating_sub(1),
+            Named::Home | Named::PageUp => 0,
+            _ => all.len() - 1,
+        };
+        self.filter.status = all[target];
+        self.filter_changed()
+    }
+
+    /// 詳細面板有焦點時，方向鍵切換分頁。
+    fn navigate_tabs(&mut self, key: Named) -> Task<Message> {
+        let all = DetailTab::ALL;
+        let index = all.iter().position(|t| *t == self.active_tab).unwrap_or(0);
+        let target = match key {
+            Named::ArrowDown | Named::PageDown => (index + 1).min(all.len() - 1),
+            Named::ArrowUp | Named::PageUp => index.saturating_sub(1),
+            Named::Home => 0,
+            _ => all.len() - 1,
+        };
+        self.active_tab = all[target];
+        self.refresh_details();
+        Task::none()
+    }
+
+    // ───────────────────────────── 操作 ─────────────────────────────
+
+    /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
+    fn run(&mut self, command: Command) {
+        match self.backend.execute(command) {
+            Ok(()) => self.refresh(),
+            Err(error) => self.report(&error),
+        }
+    }
+
+    fn report(&mut self, error: &BackendError) {
+        if let Some(detail) = &error.detail {
+            eprintln!("後端錯誤：{detail}");
+        }
+        self.notice = Some(error.message());
+    }
+
+    fn perform(&mut self, action: Action) -> Task<Message> {
+        if action == Action::SelectAll {
+            self.selection = self.order.iter().cloned().collect();
+            self.refresh_details();
+            return Task::none();
+        }
+
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return Task::none();
+        }
+
+        match action {
+            Action::Start => self.run(Command::Start(ids)),
+            Action::Stop => self.run(Command::Stop(ids)),
+            Action::ForceStart => self.run(Command::ForceStart(ids)),
+            Action::ToggleStartStop => {
+                let any_running = self.selection_any(|t| !t.stopped);
+                self.run(if any_running { Command::Stop(ids) } else { Command::Start(ids) });
+            }
+            Action::Remove => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: false }),
+            Action::RemoveWithFiles => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: true }),
+            Action::Recheck => self.run(Command::Recheck(ids)),
+            Action::Reannounce => self.run(Command::Reannounce(ids)),
+            Action::QueueTop => self.run(Command::QueueTop(ids)),
+            Action::QueueUp => self.run(Command::QueueUp(ids)),
+            Action::QueueDown => self.run(Command::QueueDown(ids)),
+            Action::QueueBottom => self.run(Command::QueueBottom(ids)),
+            Action::CopyName => return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.name.clone())),
+            Action::CopyHash => {
+                return self.copy(ids.iter().filter_map(|id| self.torrent(id)).filter_map(|t| t.info_hash_v1.clone()));
+            }
+            Action::CopySavePath => {
+                return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.save_path.clone()));
+            }
+            Action::Rename => {
+                let name = self.torrent(&ids[0]).map(|t| t.name.clone()).unwrap_or_default();
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::Rename, ids: vec![ids[0].clone()], value: name });
+            }
+            Action::NewCategory => {
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::NewCategory, ids, value: String::new() });
+            }
+            Action::SetCategory(category) => self.run(Command::SetCategory { ids, category }),
+            Action::AddTag => {
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::AddTag, ids, value: String::new() });
+            }
+            Action::RemoveAllTags => {
+                let tags: Vec<String> = ids
+                    .iter()
+                    .filter_map(|id| self.torrent(id))
+                    .flat_map(|t| t.tags.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                self.run(Command::RemoveTags { ids, tags });
+            }
+            Action::Move => {
+                let path = self.torrent(&ids[0]).map(|t| t.save_path.clone()).unwrap_or_default();
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::Move, ids, value: path });
+            }
+            Action::LimitDownload => {
+                let current = self.torrent(&ids[0]).map(|t| t.download_limit / 1024).unwrap_or(0);
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::DownloadLimit, ids, value: current.to_string() });
+            }
+            Action::LimitUpload => {
+                let current = self.torrent(&ids[0]).map(|t| t.upload_limit / 1024).unwrap_or(0);
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::UploadLimit, ids, value: current.to_string() });
+            }
+            Action::SelectAll => {}
+        }
+        Task::none()
+    }
+
+    fn copy(&self, lines: impl Iterator<Item = String>) -> Task<Message> {
+        let text = lines.collect::<Vec<_>>().join("\n");
+        if text.is_empty() {
+            Task::none()
+        } else {
+            iced::clipboard::write(text)
+        }
+    }
+
+    pub fn new_add_dialog(&self, link: bool) -> Dialog {
+        let form = AddForm {
+            source: String::new(),
+            save_path: self.backend.default_save_path(),
+            category: self.filter.category.clone().unwrap_or_default(),
+            start: true,
+        };
+        if link {
+            Dialog::AddLink(form)
+        } else {
+            Dialog::AddFile(form)
+        }
+    }
+
+    fn open_dialog(&mut self, dialog: Dialog) -> Task<Message> {
+        let has_input = matches!(dialog, Dialog::AddLink(_) | Dialog::AddFile(_) | Dialog::Prompt { .. });
+        self.dialog = Some(dialog);
+        if has_input {
+            operation::focus(Id::new(DIALOG_INPUT_ID))
+        } else {
+            Task::none()
+        }
+    }
+
+    fn submit_dialog(&mut self) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let result = match &dialog {
+            Dialog::AddLink(form) | Dialog::AddFile(form) => {
+                let source = if matches!(dialog, Dialog::AddLink(_)) {
+                    AddSource::Url(form.source.clone())
+                } else {
+                    AddSource::File(form.source.clone())
+                };
+                self.backend.execute(Command::Add(AddRequest {
+                    source,
+                    save_path: form.save_path.clone(),
+                    category: form.category.trim().to_string(),
+                    tags: Vec::new(),
+                    stopped: !form.start,
+                }))
+            }
+            Dialog::ConfirmRemove { ids, delete_files } => {
+                self.backend.execute(Command::Remove { ids: ids.clone(), delete_files: *delete_files })
+            }
+            Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
+            Dialog::Settings | Dialog::About => Ok(()),
+        };
+        match result {
+            Ok(()) => self.refresh(),
+            Err(error) => {
+                // 失敗時保留對話框與使用者輸入的內容，讓使用者修正後再試。
+                self.dialog = Some(dialog);
+                self.report(&error);
+            }
+        }
+    }
+
+    fn submit_prompt(&mut self, kind: PromptKind, ids: Vec<TorrentId>, value: &str) -> Result<(), BackendError> {
+        if kind.is_limit() {
+            let kib: u64 = value.parse().map_err(|_| {
+                BackendError::new("速率限制必須是 0 以上的整數", "請輸入數字（單位 KiB/s），0 表示不限制")
+            })?;
+            let limit = kib.saturating_mul(1024);
+            return self.backend.execute(match kind {
+                PromptKind::DownloadLimit => Command::SetDownloadLimit { ids, limit },
+                PromptKind::UploadLimit => Command::SetUploadLimit { ids, limit },
+                PromptKind::GlobalDownloadLimit => Command::SetGlobalDownloadLimit(limit),
+                _ => Command::SetGlobalUploadLimit(limit),
+            });
+        }
+        match kind {
+            PromptKind::Rename => match ids.into_iter().next() {
+                Some(id) => self.backend.execute(Command::Rename { id, name: value.to_string() }),
+                None => Ok(()),
+            },
+            PromptKind::NewCategory => {
+                if value.is_empty() {
+                    return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
+                }
+                self.backend.execute(Command::SetCategory { ids, category: value.to_string() })
+            }
+            PromptKind::AddTag => {
+                let tags: Vec<String> =
+                    value.split([',', '，']).map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
+                if tags.is_empty() {
+                    return Err(BackendError::new("沒有輸入標籤", "請輸入至少一個標籤名稱"));
+                }
+                self.backend.execute(Command::AddTags { ids, tags })
+            }
+            PromptKind::Move => self.backend.execute(Command::Move { ids, save_path: value.to_string() }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// 由捲動位置算出要畫的列範圍。`viewport_height` 可以用視窗高度當上限（列表一定比視窗矮）。
+pub fn visible_range(scroll_y: f32, viewport_height: f32, total: usize) -> std::ops::Range<usize> {
+    let first = (scroll_y.max(0.0) / size::ROW_HEIGHT).floor() as usize;
+    let count = (viewport_height.max(0.0) / size::ROW_HEIGHT).ceil() as usize + 1;
+    let start = first.saturating_sub(OVERSCAN_ROWS).min(total);
+    let end = (first + count + OVERSCAN_ROWS).min(total);
+    start..end
+}
+
+/// 要讓第 `index` 列完整出現在可見範圍內，需要捲到哪個位置；已經看得見就回傳 `None`。
+pub fn scroll_target(index: usize, scroll_y: f32, view_height: f32) -> Option<f32> {
+    let top = index as f32 * size::ROW_HEIGHT;
+    let bottom = top + size::ROW_HEIGHT;
+    if top < scroll_y {
+        Some(top)
+    } else if bottom > scroll_y + view_height {
+        Some((bottom - view_height).max(0.0))
+    } else {
+        None
+    }
+}
+
+/// 把截圖存成 PNG。
+fn save_png(path: &PathBuf, shot: &window::Screenshot) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), shot.size.width, shot.size.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&shot.rgba).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TorrentState;
+
+    fn app(count: usize) -> App {
+        let options = Options { mock_count: count, ..Options::default() };
+        App::boot(options).0
+    }
+
+    fn key(named: Named) -> Message {
+        key_with(Key::Named(named), Modifiers::default())
+    }
+
+    fn key_with(key: Key, modifiers: Modifiers) -> Message {
+        Message::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    fn ctrl(c: &str) -> Message {
+        key_with(Key::Character(c.into()), Modifiers::CTRL)
+    }
+
+    #[test]
+    fn boot_loads_everything_sorted_by_queue_position() {
+        let app = app(60);
+        assert_eq!(app.torrents.len(), 60);
+        assert_eq!(app.order.len(), 60);
+        assert_eq!(app.counts.total, 60);
+        assert_eq!(app.counts.status[0], 60, "「全部」要等於總數");
+        // 有佇列位置的排前面且遞增，沒有的（已完成）排後面。
+        let positions: Vec<Option<u32>> = app.order.iter().map(|id| app.torrents[id].queue_position).collect();
+        let numbered: Vec<u32> = positions.iter().flatten().copied().collect();
+        assert!(numbered.windows(2).all(|w| w[0] < w[1]));
+        let first_none = positions.iter().position(Option::is_none).unwrap();
+        assert!(positions[first_none..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn default_columns_follow_qbittorrent() {
+        let app = app(5);
+        assert_eq!(app.columns.len(), 38);
+        assert_eq!(app.visible_columns().count(), 14);
+    }
+
+    #[test]
+    fn status_filter_and_counts_agree() {
+        let mut app = app(200);
+        for (index, status) in StatusFilter::ALL.iter().enumerate() {
+            let _ = app.update(Message::StatusFilterSelected(*status));
+            assert_eq!(app.order.len(), app.counts.status[index], "{status:?} 的數量要和篩選結果一致");
+        }
+    }
+
+    #[test]
+    fn category_tag_and_tracker_filters_agree_with_counts() {
+        let mut app = app(200);
+        for (category, count) in app.counts.categories.clone() {
+            let _ = app.update(Message::CategorySelected(Some(category.clone())));
+            assert_eq!(app.order.len(), count, "分類 {category}");
+        }
+        let _ = app.update(Message::CategorySelected(Some(String::new())));
+        assert_eq!(app.order.len(), app.counts.uncategorized);
+        let _ = app.update(Message::CategorySelected(None));
+
+        for (tag, count) in app.counts.tags.clone() {
+            let _ = app.update(Message::TagSelected(Some(tag.clone())));
+            assert_eq!(app.order.len(), count, "標籤 {tag}");
+        }
+        let _ = app.update(Message::TagSelected(Some(String::new())));
+        assert_eq!(app.order.len(), app.counts.untagged);
+        let _ = app.update(Message::TagSelected(None));
+
+        for (host, count) in app.counts.trackers.clone() {
+            let _ = app.update(Message::TrackerSelected(Some(host.clone())));
+            assert_eq!(app.order.len(), count, "tracker {host}");
+        }
+        let _ = app.update(Message::TrackerSelected(Some(String::new())));
+        assert_eq!(app.order.len(), app.counts.trackerless);
+    }
+
+    #[test]
+    fn search_filters_by_name_case_insensitively() {
+        let mut app = app(60);
+        let _ = app.update(Message::SearchChanged("UBUNTU".into()));
+        assert!(!app.order.is_empty());
+        assert!(app.order.iter().all(|id| app.torrents[id].name.to_lowercase().contains("ubuntu")));
+        let _ = app.update(Message::SearchChanged("紅樓夢".into()));
+        assert!(app.order.iter().all(|id| app.torrents[id].name.contains("紅樓夢")));
+        // Esc 清除篩選文字。
+        let _ = app.update(key(Named::Escape));
+        assert_eq!(app.order.len(), 60);
+    }
+
+    #[test]
+    fn clicking_header_toggles_sort() {
+        let mut app = app(60);
+        let _ = app.update(Message::Sort(Column::Name));
+        assert_eq!(app.sort.column, Column::Name);
+        assert!(!app.sort.descending);
+        let ascending = app.order.clone();
+        let _ = app.update(Message::Sort(Column::Name));
+        assert!(app.sort.descending);
+        let mut reversed = app.order.clone();
+        reversed.reverse();
+        assert_eq!(ascending, reversed);
+    }
+
+    #[test]
+    fn mouse_selection_with_modifiers() {
+        let mut app = app(60);
+        let (a, b, c) = (app.order[2].clone(), app.order[5].clone(), app.order[8].clone());
+
+        let _ = app.update(Message::RowPressed(a.clone()));
+        assert_eq!(app.selected_ids(), vec![a.clone()]);
+
+        // Shift：從起點選到這一列。
+        app.modifiers = Modifiers::SHIFT;
+        let _ = app.update(Message::RowPressed(b.clone()));
+        assert_eq!(app.selected_ids(), app.order[2..=5].to_vec());
+
+        // Ctrl：切換單一列。
+        app.modifiers = Modifiers::CTRL;
+        let _ = app.update(Message::RowPressed(c.clone()));
+        assert_eq!(app.selection.len(), 5);
+        let _ = app.update(Message::RowPressed(c.clone()));
+        assert_eq!(app.selection.len(), 4);
+
+        app.modifiers = Modifiers::default();
+        let _ = app.update(Message::RowPressed(c.clone()));
+        assert_eq!(app.selected_ids(), vec![c]);
+    }
+
+    #[test]
+    fn right_click_keeps_multi_selection_only_on_selected_rows() {
+        let mut app = app(60);
+        let _ = app.update(ctrl("a"));
+        assert_eq!(app.selection.len(), 60);
+        let _ = app.update(Message::RowRightPressed(app.order[3].clone()));
+        assert_eq!(app.selection.len(), 60, "在已選取的列上按右鍵要保留多選");
+
+        let _ = app.update(Message::RowPressed(app.order[0].clone()));
+        let _ = app.update(Message::RowRightPressed(app.order[7].clone()));
+        assert_eq!(app.selected_ids(), vec![app.order[7].clone()]);
+    }
+
+    #[test]
+    fn keyboard_navigation_moves_and_extends_selection() {
+        let mut app = app(60);
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.cursor, Some(app.order[0].clone()));
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.selected_ids(), vec![app.order[2].clone()]);
+
+        let _ = app.update(key_with(Key::Named(Named::ArrowDown), Modifiers::SHIFT));
+        let _ = app.update(key_with(Key::Named(Named::ArrowDown), Modifiers::SHIFT));
+        assert_eq!(app.selected_ids(), app.order[2..=4].to_vec());
+
+        let _ = app.update(key(Named::End));
+        assert_eq!(app.cursor, Some(app.order[59].clone()));
+        let _ = app.update(key(Named::Home));
+        assert_eq!(app.cursor, Some(app.order[0].clone()));
+        let _ = app.update(key(Named::ArrowUp));
+        assert_eq!(app.cursor, Some(app.order[0].clone()), "已經在第一列時不再往上");
+    }
+
+    #[test]
+    fn f6_cycles_focus_and_arrows_follow_focus() {
+        let mut app = app(60);
+        assert_eq!(app.focus, FocusArea::Table);
+        let _ = app.update(key(Named::F6));
+        assert_eq!(app.focus, FocusArea::Details);
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.active_tab, DetailTab::Trackers);
+        let _ = app.update(key(Named::F6));
+        assert_eq!(app.focus, FocusArea::Sidebar);
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.filter.status, StatusFilter::Downloading);
+        let _ = app.update(key(Named::F6));
+        assert_eq!(app.focus, FocusArea::Table);
+        let _ = app.update(key_with(Key::Named(Named::F6), Modifiers::SHIFT));
+        assert_eq!(app.focus, FocusArea::Sidebar);
+    }
+
+    #[test]
+    fn shortcuts_start_stop_and_force_start() {
+        let mut app = app(60);
+        let id = app.order.iter().find(|id| app.torrents[*id].state == TorrentState::Downloading).unwrap().clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+
+        let _ = app.update(ctrl("p"));
+        assert_eq!(app.torrents[&id].state, TorrentState::StoppedDownloading);
+        let _ = app.update(ctrl("s"));
+        assert!(!app.torrents[&id].stopped);
+        let _ = app.update(ctrl("m"));
+        assert_eq!(app.torrents[&id].state, TorrentState::ForcedDownloading);
+        // Enter：預設動作，執行中就停止。
+        let _ = app.update(key(Named::Enter));
+        assert!(app.torrents[&id].stopped);
+    }
+
+    #[test]
+    fn delete_asks_before_removing() {
+        let mut app = app(60);
+        let id = app.order[4].clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+
+        let _ = app.update(key(Named::Delete));
+        assert_eq!(app.dialog, Some(Dialog::ConfirmRemove { ids: vec![id.clone()], delete_files: false }));
+        assert!(app.torrents.contains_key(&id), "確認前不能刪除");
+
+        // Esc 取消。
+        let _ = app.update(key(Named::Escape));
+        assert!(app.dialog.is_none());
+        assert!(app.torrents.contains_key(&id));
+
+        // Shift+Delete 預設勾選「同時刪除檔案」。
+        let _ = app.update(key_with(Key::Named(Named::Delete), Modifiers::SHIFT));
+        assert_eq!(app.dialog, Some(Dialog::ConfirmRemove { ids: vec![id.clone()], delete_files: true }));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert!(!app.torrents.contains_key(&id));
+        assert!(app.selection.is_empty());
+        assert_eq!(app.order.len(), 59);
+        assert_eq!(app.counts.total, 59);
+    }
+
+    #[test]
+    fn add_link_dialog_reports_errors_without_losing_input() {
+        let mut app = app(10);
+        let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        assert!(matches!(app.dialog, Some(Dialog::AddLink(_))));
+
+        let _ = app.update(Message::DialogSource("不是連結".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(form)) if form.source == "不是連結"), "失敗時要保留輸入");
+        let notice = app.notice.clone().expect("要顯示錯誤訊息");
+        assert!(notice.contains("請"), "訊息要說明怎麼處理：{notice}");
+
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=新的+torrent".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.torrents.len(), 11);
+        assert!(app.torrents.values().any(|t| t.name == "新的 torrent"));
+    }
+
+    #[test]
+    fn prompt_dialogs() {
+        let mut app = app(60);
+        let id = app.order[0].clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+
+        let _ = app.update(key(Named::F2));
+        assert!(matches!(&app.dialog, Some(Dialog::Prompt { kind: PromptKind::Rename, .. })));
+        let _ = app.update(Message::DialogValue("改過的名字".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.torrents[&id].name, "改過的名字");
+
+        let _ = app.update(Message::Do(Action::NewCategory));
+        let _ = app.update(Message::DialogValue("測試分類".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.torrents[&id].category, "測試分類");
+        assert!(app.counts.categories.iter().any(|(c, n)| c == "測試分類" && *n == 1));
+
+        let _ = app.update(Message::Do(Action::AddTag));
+        let _ = app.update(Message::DialogValue("甲， 乙,丙".into()));
+        let _ = app.update(Message::DialogSubmit);
+        for tag in ["甲", "乙", "丙"] {
+            assert!(app.torrents[&id].tags.contains(tag));
+        }
+
+        let _ = app.update(Message::Do(Action::LimitDownload));
+        let _ = app.update(Message::DialogValue("abc".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some() && app.notice.is_some(), "不是數字時要提示並保留對話框");
+        let _ = app.update(Message::DialogValue("512".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.torrents[&id].download_limit, 512 * 1024);
+    }
+
+    #[test]
+    fn details_follow_selection_and_tab() {
+        let mut app = app(60);
+        assert!(app.current().is_none());
+        assert!(app.detail.id.is_none());
+
+        let id = app.order.iter().find(|id| app.torrents[*id].state == TorrentState::Downloading).unwrap().clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+        assert_eq!(app.detail.id, Some(id.clone()));
+        assert!(app.detail.details.is_some());
+        assert!(app.detail.files.is_empty(), "不是目前分頁的資料不用取");
+
+        let _ = app.update(Message::TabSelected(DetailTab::Content));
+        assert!(!app.detail.files.is_empty());
+        let _ = app.update(Message::TabSelected(DetailTab::Peers));
+        assert_eq!(app.detail.peers.len() as u32, app.torrents[&id].seeds_connected + app.torrents[&id].leechers_connected);
+    }
+
+    #[test]
+    fn column_visibility_and_resize() {
+        let mut app = app(5);
+        let _ = app.update(Message::ToggleColumn(Column::Tracker));
+        assert_eq!(app.visible_columns().count(), 15);
+        let _ = app.update(Message::ToggleColumn(Column::Name));
+        assert!(app.columns.iter().any(|c| c.column == Column::Name && c.visible), "名稱欄不能隱藏");
+
+        let before = app.columns.iter().find(|c| c.column == Column::Size).unwrap().width;
+        let _ = app.update(Message::ColumnResizeStart(Column::Size));
+        let _ = app.update(Message::PointerMoved(Point::new(500.0, 0.0)));
+        let _ = app.update(Message::PointerMoved(Point::new(540.0, 0.0)));
+        assert_eq!(app.columns.iter().find(|c| c.column == Column::Size).unwrap().width, before + 40.0);
+        let _ = app.update(Message::PointerMoved(Point::new(0.0, 0.0)));
+        assert_eq!(app.columns.iter().find(|c| c.column == Column::Size).unwrap().width, size::COLUMN_MIN_WIDTH);
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.resizing.is_none());
+    }
+
+    #[test]
+    fn theme_preference() {
+        let mut app = app(5);
+        assert!(app.is_dark(), "偵測不到系統主題時預設深色");
+        let _ = app.update(Message::SystemTheme(iced::theme::Mode::Light));
+        assert!(!app.is_dark());
+        let _ = app.update(Message::SetTheme(ThemePref::Dark));
+        assert!(app.is_dark());
+        assert!(app.tokens().is_dark);
+        let _ = app.update(Message::SetTheme(ThemePref::Light));
+        assert!(!app.is_dark());
+    }
+
+    #[test]
+    fn reduce_motion_disables_fades() {
+        let mut app = app(60);
+        let id = app.order.iter().find(|id| app.torrents[*id].state == TorrentState::Downloading).unwrap().clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+        let _ = app.update(Message::Do(Action::Stop));
+        assert!(app.flash.contains_key(&id), "狀態群組改變時要有淡入");
+        assert!(app.fade(&id) < 1.0);
+
+        let _ = app.update(Message::SetReduceMotion(true));
+        assert!(app.flash.is_empty());
+        assert_eq!(app.fade(&id), 1.0);
+        let _ = app.update(Message::Do(Action::Start));
+        assert!(app.flash.is_empty(), "開啟「減少動態效果」後不再產生動畫");
+    }
+
+    #[test]
+    fn only_visible_rows_are_rendered() {
+        assert_eq!(visible_range(0.0, 280.0, 5_000), 0..17);
+        let range = visible_range(28_000.0, 280.0, 5_000);
+        assert_eq!(range, 994..1_017);
+        assert!(range.len() < 30, "5000 筆也只畫看得見的那幾列");
+        assert_eq!(visible_range(0.0, 800.0, 3), 0..3);
+        assert_eq!(visible_range(999_999.0, 800.0, 3), 3..3);
+        assert_eq!(visible_range(-5.0, 0.0, 0), 0..0);
+
+        let mut app = app(5_000);
+        assert!(app.visible_rows().len() < 60);
+        let _ = app.update(key(Named::End));
+        assert_eq!(app.cursor, Some(app.order[4_999].clone()));
+    }
+
+    #[test]
+    fn scroll_target_keeps_cursor_visible() {
+        assert_eq!(scroll_target(0, 0.0, 280.0), None);
+        assert_eq!(scroll_target(9, 0.0, 280.0), None);
+        assert_eq!(scroll_target(10, 0.0, 280.0), Some(28.0));
+        assert_eq!(scroll_target(2, 280.0, 280.0), Some(56.0));
+    }
+
+    #[test]
+    fn speed_history_is_bounded() {
+        let mut app = app(10);
+        for _ in 0..(size::SPEED_HISTORY_SECS + 50) {
+            app.push_speed_sample();
+        }
+        assert_eq!(app.speed_history.len(), size::SPEED_HISTORY_SECS);
+    }
+}
