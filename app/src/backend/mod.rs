@@ -17,7 +17,9 @@
  * Rust 介面設計：qbt-rs 作者，2026。
  */
 
+pub mod engine;
 pub mod mock;
+pub mod store;
 
 use std::fmt;
 
@@ -41,6 +43,8 @@ pub struct Delta {
     pub session: SessionStats,
     /// 分類或標籤清單是否有變動（有變動時 GUI 再去重新讀取）。
     pub labels_changed: bool,
+    /// 上次輪詢之後，非同步執行的指令發生的錯誤（例如新增失敗）。GUI 顯示最後一筆。
+    pub errors: Vec<BackendError>,
 }
 
 /// 新增 torrent 的來源。

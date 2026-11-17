@@ -1,0 +1,389 @@
+// qbt-rs — App 層的 metadata（SQLite）
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// librqbit 只管下載本身；qBittorrent 有、librqbit 沒有的「使用者資料」由這裡保存：
+//   - 每個 torrent：顯示名稱（重新命名）、分類、標籤、新增／完成時間、累計啟用／做種時間
+//   - 分類與標籤清單（含沒有任何 torrent 的）
+//   - 設定（監聽埠、全域與替代速率限制等），用 key-value 存
+// 以 info hash（40 字元小寫十六進位）當鍵，和引擎內部的編號無關，重新啟動後仍對得上。
+//
+// 寫入都是即時的小交易（使用者操作才寫），只有啟用時間是由後端定期批次寫回。
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::str::FromStr;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::BackendError;
+
+/// 目前的資料庫結構版本（`PRAGMA user_version`）。
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS torrents (
+    info_hash     TEXT PRIMARY KEY,
+    name_override TEXT,
+    category      TEXT NOT NULL DEFAULT '',
+    added_on      INTEGER,
+    completed_on  INTEGER,
+    active_secs   INTEGER NOT NULL DEFAULT 0,
+    seeding_secs  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS torrent_tags (
+    info_hash TEXT NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
+    tag       TEXT NOT NULL,
+    PRIMARY KEY (info_hash, tag)
+);
+CREATE TABLE IF NOT EXISTS categories (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS tags (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
+/// 一個 torrent 的 App 層資料。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TorrentMeta {
+    /// 使用者重新命名後的顯示名稱；`None` 表示用 torrent 本身的名稱。
+    pub name_override: Option<String>,
+    /// 分類；空字串表示未分類。
+    pub category: String,
+    pub tags: BTreeSet<String>,
+    /// 新增時間（Unix 秒）。
+    pub added_on: Option<i64>,
+    /// 第一次下載完成的時間（Unix 秒）。
+    pub completed_on: Option<i64>,
+    /// 累計啟用（未停止）秒數，跨重新啟動累加。
+    pub active_secs: u64,
+    /// 累計做種秒數。
+    pub seeding_secs: u64,
+}
+
+/// SQLite 檔。
+pub struct MetadataStore {
+    conn: Connection,
+}
+
+fn db_error(error: rusqlite::Error) -> BackendError {
+    BackendError::new("無法讀寫 qbt-rs 的資料庫", "請確認資料夾可以寫入、磁碟還有空間，再重新啟動 qbt-rs")
+        .with_detail(error.to_string())
+}
+
+type Result<T> = std::result::Result<T, BackendError>;
+
+impl MetadataStore {
+    /// 開啟（或建立）資料庫檔。
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                BackendError::new(
+                    format!("無法建立資料夾「{}」", parent.display()),
+                    "請確認有寫入權限，或用 --data-dir 指定其他資料夾",
+                )
+                .with_detail(e.to_string())
+            })?;
+        }
+        let conn = Connection::open(path).map_err(db_error)?;
+        Self::init(conn)
+    }
+
+    /// 只在記憶體裡的資料庫（測試用）。
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory().map_err(db_error)?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(db_error)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(db_error)?;
+        if version > SCHEMA_VERSION {
+            return Err(BackendError::new(
+                "資料庫是較新版本的 qbt-rs 建立的",
+                "請改用新版的 qbt-rs，或用 --data-dir 指定其他資料夾",
+            ));
+        }
+        conn.execute_batch(SCHEMA).map_err(db_error)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(db_error)?;
+        Ok(MetadataStore { conn })
+    }
+
+    // ───────────────────────────── torrent ─────────────────────────────
+
+    /// 讀出所有 torrent 的資料。
+    pub fn load_all(&self) -> Result<HashMap<String, TorrentMeta>> {
+        let mut out: HashMap<String, TorrentMeta> = HashMap::new();
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs
+                 FROM torrents",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    TorrentMeta {
+                        name_override: r.get(1)?,
+                        category: r.get(2)?,
+                        tags: BTreeSet::new(),
+                        added_on: r.get(3)?,
+                        completed_on: r.get(4)?,
+                        active_secs: r.get::<_, i64>(5)?.max(0) as u64,
+                        seeding_secs: r.get::<_, i64>(6)?.max(0) as u64,
+                    },
+                ))
+            })
+            .map_err(db_error)?;
+        for row in rows {
+            let (hash, meta) = row.map_err(db_error)?;
+            out.insert(hash, meta);
+        }
+        let mut stmt = self.conn.prepare("SELECT info_hash, tag FROM torrent_tags").map_err(db_error)?;
+        let tags = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_error)?;
+        for row in tags {
+            let (hash, tag) = row.map_err(db_error)?;
+            if let Some(meta) = out.get_mut(&hash) {
+                meta.tags.insert(tag);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 寫入（新增或覆蓋）一個 torrent 的全部資料。分類與標籤會順便加進清單。
+    pub fn save(&mut self, info_hash: &str, meta: &TorrentMeta) -> Result<()> {
+        let tx = self.conn.transaction().map_err(db_error)?;
+        tx.execute(
+            "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(info_hash) DO UPDATE SET
+                name_override = excluded.name_override, category = excluded.category,
+                added_on = excluded.added_on, completed_on = excluded.completed_on,
+                active_secs = excluded.active_secs, seeding_secs = excluded.seeding_secs",
+            params![
+                info_hash,
+                meta.name_override,
+                meta.category,
+                meta.added_on,
+                meta.completed_on,
+                meta.active_secs as i64,
+                meta.seeding_secs as i64
+            ],
+        )
+        .map_err(db_error)?;
+        tx.execute("DELETE FROM torrent_tags WHERE info_hash = ?1", params![info_hash]).map_err(db_error)?;
+        for tag in &meta.tags {
+            tx.execute("INSERT INTO torrent_tags (info_hash, tag) VALUES (?1, ?2)", params![info_hash, tag])
+                .map_err(db_error)?;
+            tx.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", params![tag]).map_err(db_error)?;
+        }
+        if !meta.category.is_empty() {
+            for category in with_parents(&meta.category) {
+                tx.execute("INSERT OR IGNORE INTO categories (name) VALUES (?1)", params![category])
+                    .map_err(db_error)?;
+            }
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    /// 只更新累計時間（後端定期批次寫回用，不動其他欄位）。
+    pub fn save_times(&mut self, times: &[(String, u64, u64)]) -> Result<()> {
+        let tx = self.conn.transaction().map_err(db_error)?;
+        for (hash, active, seeding) in times {
+            tx.execute(
+                "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3 WHERE info_hash = ?1",
+                params![hash, *active as i64, *seeding as i64],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    pub fn remove(&mut self, info_hash: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM torrents WHERE info_hash = ?1", params![info_hash]).map_err(db_error)?;
+        Ok(())
+    }
+
+    // ───────────────────────────── 分類與標籤 ─────────────────────────────
+
+    pub fn categories(&self) -> Result<Vec<String>> {
+        self.names("SELECT name FROM categories ORDER BY name")
+    }
+
+    pub fn tags(&self) -> Result<Vec<String>> {
+        self.names("SELECT name FROM tags ORDER BY name")
+    }
+
+    fn names(&self, sql: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(sql).map_err(db_error)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)
+    }
+
+    /// 新增分類（「父/子」會一併建立父分類，同 qBittorrent）。
+    pub fn create_category(&mut self, name: &str) -> Result<()> {
+        for category in with_parents(name) {
+            self.conn.execute("INSERT OR IGNORE INTO categories (name) VALUES (?1)", params![category]).map_err(db_error)?;
+        }
+        Ok(())
+    }
+
+    /// 移除分類與它的子分類；屬於這些分類的 torrent 改成未分類（同 qBittorrent 的 removeCategory）。
+    pub fn remove_category(&mut self, name: &str) -> Result<()> {
+        let prefix = format!("{name}/%");
+        let tx = self.conn.transaction().map_err(db_error)?;
+        tx.execute("DELETE FROM categories WHERE name = ?1 OR name LIKE ?2", params![name, prefix]).map_err(db_error)?;
+        tx.execute("UPDATE torrents SET category = '' WHERE category = ?1 OR category LIKE ?2", params![name, prefix])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
+
+    pub fn create_tag(&mut self, name: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", params![name]).map_err(db_error)?;
+        Ok(())
+    }
+
+    /// 移除標籤，並從所有 torrent 上拿掉。
+    pub fn remove_tag(&mut self, name: &str) -> Result<()> {
+        let tx = self.conn.transaction().map_err(db_error)?;
+        tx.execute("DELETE FROM tags WHERE name = ?1", params![name]).map_err(db_error)?;
+        tx.execute("DELETE FROM torrent_tags WHERE tag = ?1", params![name]).map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
+
+    // ───────────────────────────── 設定 ─────────────────────────────
+
+    /// 讀一個設定值；沒有或格式不對時回傳 `None`。
+    pub fn setting<T: FromStr>(&self, key: &str) -> Option<T> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: impl ToString) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value.to_string()],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+}
+
+/// 「影片/電影/經典」→ ["影片", "影片/電影", "影片/電影/經典"]。空的段落略過。
+pub fn with_parents(category: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for part in category.split('/').map(str::trim).filter(|p| !p.is_empty()) {
+        if !current.is_empty() {
+            current.push('/');
+        }
+        current.push_str(part);
+        out.push(current.clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn meta() -> TorrentMeta {
+        TorrentMeta {
+            name_override: Some("改過的名字".into()),
+            category: "影片/電影".into(),
+            tags: ["甲".to_string(), "乙".to_string()].into(),
+            added_on: Some(1_763_000_000),
+            completed_on: None,
+            active_secs: 42,
+            seeding_secs: 0,
+        }
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.save(HASH, &meta()).unwrap();
+        let all = store.load_all().unwrap();
+        assert_eq!(all.get(HASH), Some(&meta()));
+        // 分類（含父分類）與標籤自動加進清單。
+        assert_eq!(store.categories().unwrap(), vec!["影片", "影片/電影"]);
+        assert_eq!(store.tags().unwrap(), vec!["乙", "甲"]);
+
+        // 覆蓋寫入：標籤要整組換掉，不是累加。
+        let mut changed = meta();
+        changed.tags = ["丙".to_string()].into();
+        changed.category.clear();
+        store.save(HASH, &changed).unwrap();
+        assert_eq!(store.load_all().unwrap()[HASH], changed);
+    }
+
+    #[test]
+    fn times_and_removal() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.save(HASH, &meta()).unwrap();
+        store.save_times(&[(HASH.to_string(), 100, 30)]).unwrap();
+        let loaded = &store.load_all().unwrap()[HASH];
+        assert_eq!((loaded.active_secs, loaded.seeding_secs), (100, 30));
+        assert_eq!(loaded.category, "影片/電影", "只更新時間，不動其他欄位");
+
+        store.remove(HASH).unwrap();
+        assert!(store.load_all().unwrap().is_empty());
+        // 標籤清單保留（qBittorrent 移除 torrent 不會刪掉標籤）。
+        assert_eq!(store.tags().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn removing_a_category_uncategorizes_its_torrents_and_children() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.save(HASH, &meta()).unwrap();
+        store.create_category("影片短片").unwrap();
+        store.remove_category("影片").unwrap();
+        assert_eq!(store.categories().unwrap(), vec!["影片短片"], "只刪「影片」與「影片/…」，不刪名稱開頭相同的其他分類");
+        assert_eq!(store.load_all().unwrap()[HASH].category, "");
+    }
+
+    #[test]
+    fn removing_a_tag_strips_it_from_torrents() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.save(HASH, &meta()).unwrap();
+        store.remove_tag("甲").unwrap();
+        assert_eq!(store.tags().unwrap(), vec!["乙"]);
+        assert_eq!(store.load_all().unwrap()[HASH].tags, ["乙".to_string()].into());
+    }
+
+    #[test]
+    fn settings_are_typed() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        assert_eq!(store.setting::<u16>("listen_port"), None);
+        store.set_setting("listen_port", 51413).unwrap();
+        assert_eq!(store.setting::<u16>("listen_port"), Some(51413));
+        store.set_setting("listen_port", "不是數字").unwrap();
+        assert_eq!(store.setting::<u16>("listen_port"), None, "格式不對就當作沒有設定");
+    }
+
+    #[test]
+    fn data_survives_reopening_the_file() {
+        let dir = std::env::temp_dir().join(format!("qbt-rs-store-test-{}", std::process::id()));
+        let path = dir.join("nested").join("qbt-rs.sqlite");
+        {
+            let mut store = MetadataStore::open(&path).unwrap();
+            store.save(HASH, &meta()).unwrap();
+        }
+        let store = MetadataStore::open(&path).unwrap();
+        assert_eq!(store.load_all().unwrap()[HASH], meta());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parent_categories() {
+        assert_eq!(with_parents("a/b/c"), vec!["a", "a/b", "a/b/c"]);
+        assert_eq!(with_parents(" a // b "), vec!["a", "a/b"]);
+        assert!(with_parents("").is_empty());
+    }
+}

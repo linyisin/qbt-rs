@@ -9,9 +9,13 @@ publish = false
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
-iced_aw = { version = "0.14", default-features = false, features = ["menu", "context_menu", "tabs"] }
+iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# BT 引擎：自己的 rqbit fork（git submodule）。用 rustls，不依賴系統的 OpenSSL（Windows 上比較好建置）。
+librqbit = { path = "../rqbit/crates/librqbit", default-features = false, features = ["rust-tls"] }
+# App 層的 metadata（分類、標籤、時間戳、設定）。bundled：SQLite 直接編進執行檔，不依賴系統函式庫。
+rusqlite = { version = "0.43", features = ["bundled"] }
 # 除錯用的截圖（--screenshot）存成 PNG。
 png = "0.17"

@@ -60,6 +60,8 @@ qbt-rs/
 - librqbit 是 tokio async，iced 要開 `tokio` feature，讓兩邊共用同一個 runtime。
 - iced 對版本很敏感；iced_aw、表格元件的版本要跟 iced 0.14 對齊。
 - 大量 torrent 時，每秒的 Tick 只更新有變動的資料，列表只畫看得見的列。
+- librqbit 9.1 開啟 JSON persistence 時，同時新增兩個 torrent 會配到同一個編號（第二個變成 `AlreadyManaged`）；fork 的 `qbt-rs` 分支已修正，升級或同步上游時要確認修正還在。
+- iced 0.14 在 tokio runtime 裡呼叫 `boot`／`update`：可以用 `Handle::current()` 取得 runtime，但不能在裡面 `block_on`（會 panic），librqbit 的 async 呼叫一律 `spawn`。
 
 ## iced 版面對應
 選單列 `iced_aw::MenuBar`／側欄篩選／torrent 列表（iced_table 或 iced_table2）＋右鍵 `iced_aw::ContextMenu`／詳細面板 `iced_aw::Tabs`（一般、Tracker、使用者、內容、速度）／上下分隔 `pane_grid`／速度圖 `canvas`／狀態列。

@@ -21,6 +21,7 @@ use iced::widget::{operation, pane_grid, scrollable, Id};
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
 
+use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, Revision, TorrentBackend};
 use crate::format::UnitSystem;
@@ -135,6 +136,8 @@ impl Default for Settings {
 /// 啟動參數。
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// 用哪個後端。預設（`Options::default()`，單元測試用）是假資料；命令列預設是 librqbit。
+    pub backend: BackendChoice,
     pub mock_count: usize,
     pub seed: u64,
     pub theme: ThemePref,
@@ -144,10 +147,21 @@ pub struct Options {
     pub select: Option<usize>,
     pub tab: DetailTab,
     pub window_size: Size,
+    /// 啟動後要加入的 .torrent 檔或磁力連結（命令列參數）。
+    pub add: Vec<String>,
     /// 除錯用：啟動時開啟這個選單（截圖檢查用）。
     pub menu: Option<MenuId>,
     /// 除錯用：啟動時開啟這個對話框（截圖檢查用）。
     pub dialog: Option<StartDialog>,
+}
+
+/// 要用的後端。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendChoice {
+    /// 假資料（`--backend mock`），介面開發與截圖用。
+    Mock,
+    /// 真正的 BT 引擎。
+    Librqbit(EngineConfig),
 }
 
 /// `--dialog` 可以指定的對話框。
@@ -162,6 +176,7 @@ pub enum StartDialog {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            backend: BackendChoice::Mock,
             mock_count: crate::backend::mock::DEFAULT_COUNT,
             seed: 20_261_117,
             theme: ThemePref::System,
@@ -169,6 +184,7 @@ impl Default for Options {
             select: None,
             tab: DetailTab::General,
             window_size: Size::new(1280.0, 800.0),
+            add: Vec::new(),
             menu: None,
             dialog: None,
         }
@@ -434,11 +450,16 @@ pub struct App {
     now: Instant,
 
     screenshot: Option<PathBuf>,
+    /// `--select`：真正的引擎啟動需要一點時間，等清單有資料再選取。
+    startup_select: Option<usize>,
 }
 
 impl App {
     pub fn boot(options: Options) -> (App, Task<Message>) {
-        let backend: Arc<dyn TorrentBackend> = Arc::new(MockBackend::new(options.seed, options.mock_count));
+        let backend: Arc<dyn TorrentBackend> = match &options.backend {
+            BackendChoice::Mock => Arc::new(MockBackend::new(options.seed, options.mock_count)),
+            BackendChoice::Librqbit(config) => Arc::new(LibrqbitBackend::start(config.clone())),
+        };
 
         let (mut panes, table_pane) = pane_grid::State::new(PaneKind::Table);
         if let Some((_, split)) = panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details) {
@@ -485,15 +506,27 @@ impl App {
             flash: HashMap::new(),
             now: Instant::now(),
             screenshot: options.screenshot,
+            startup_select: options.select,
         };
+
+        for source in &options.add {
+            let source = source.trim();
+            let lower = source.to_lowercase();
+            let is_link = lower.starts_with("magnet:") || lower.starts_with("http://") || lower.starts_with("https://");
+            let request = AddRequest {
+                source: if is_link { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
+                save_path: String::new(),
+                category: String::new(),
+                tags: Vec::new(),
+                stopped: false,
+            };
+            if let Err(error) = app.backend.execute(Command::Add(request)) {
+                app.report(&error);
+            }
+        }
 
         app.refresh();
         app.push_speed_sample();
-        if let Some(index) = options.select {
-            if let Some(id) = app.order.get(index).cloned() {
-                app.select_only(id);
-            }
-        }
 
         if let Some(root) = options.menu {
             app.open_menu_with_keyboard(root);
@@ -879,6 +912,9 @@ impl App {
         }
         self.revision = delta.revision;
         self.session = delta.session;
+        if let Some(error) = delta.errors.last() {
+            self.report(error);
+        }
 
         if first || delta.labels_changed {
             self.categories = self.backend.categories();
@@ -887,6 +923,12 @@ impl App {
         if first || changed || delta.labels_changed {
             self.recount();
             self.rebuild_order();
+        }
+        if let Some(index) = self.startup_select {
+            if let Some(id) = self.order.get(index).cloned() {
+                self.startup_select = None;
+                self.select_only(id);
+            }
         }
         self.refresh_details();
     }
