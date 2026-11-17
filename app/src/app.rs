@@ -23,7 +23,7 @@ use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme}
 
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
-use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, Revision, TorrentBackend};
+use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, QueueSettings, Revision, TorrentBackend};
 use crate::format::UnitSystem;
 use crate::model::{
     Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
@@ -249,6 +249,43 @@ pub struct AddForm {
     pub start: bool,
 }
 
+/// 設定頁裡佇列區塊的輸入內容（數字先存成文字，送出時才檢查）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueForm {
+    pub enabled: bool,
+    pub max_downloads: String,
+    pub max_uploads: String,
+    pub max_active: String,
+}
+
+/// 佇列的三個上限。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueLimit {
+    Downloads,
+    Uploads,
+    Active,
+}
+
+/// 設定對話框的內容。主題、單位、動態效果按了就套用；佇列要按「完成」才送出。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsForm {
+    /// 後端沒有佇列時是 `None`（不顯示佇列區塊）。
+    pub queue: Option<QueueForm>,
+}
+
+/// 上限的文字：不限制寫成 -1（同 qBittorrent）。
+fn limit_text(limit: Option<u32>) -> String {
+    limit.map(|v| v.to_string()).unwrap_or_else(|| "-1".to_string())
+}
+
+/// 解析上限：空白、-1、∞ 表示不限制。
+pub fn parse_limit(text: &str) -> Option<Option<u32>> {
+    match text.trim() {
+        "" | "-1" | "∞" => Some(None),
+        other => other.parse::<u32>().ok().map(Some),
+    }
+}
+
 /// 目前開啟的對話框。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
@@ -256,7 +293,7 @@ pub enum Dialog {
     AddFile(AddForm),
     ConfirmRemove { ids: Vec<TorrentId>, delete_files: bool },
     Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
-    Settings,
+    Settings(SettingsForm),
     About,
 }
 
@@ -331,6 +368,8 @@ pub enum Message {
     DialogStart(bool),
     DialogDeleteFiles(bool),
     DialogValue(String),
+    SettingsQueueEnabled(bool),
+    SettingsQueueLimit(QueueLimit, String),
     DialogSubmit,
 
     SetTheme(ThemePref),
@@ -538,7 +577,7 @@ impl App {
                     let ids = app.selected_ids();
                     (!ids.is_empty()).then_some(Dialog::ConfirmRemove { ids, delete_files: true })
                 }
-                StartDialog::Settings => Some(Dialog::Settings),
+                StartDialog::Settings => Some(app.new_settings_dialog()),
                 StartDialog::About => Some(Dialog::About),
             };
             app.dialog = dialog;
@@ -806,6 +845,21 @@ impl App {
             Message::DialogValue(text) => {
                 if let Some(Dialog::Prompt { value, .. }) = &mut self.dialog {
                     *value = text;
+                }
+            }
+            Message::SettingsQueueEnabled(enabled) => {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                    form.enabled = enabled;
+                }
+            }
+            Message::SettingsQueueLimit(which, text) => {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                    let slot = match which {
+                        QueueLimit::Downloads => &mut form.max_downloads,
+                        QueueLimit::Uploads => &mut form.max_uploads,
+                        QueueLimit::Active => &mut form.max_active,
+                    };
+                    *slot = text;
                 }
             }
             Message::DialogSubmit => self.submit_dialog(),
@@ -1216,7 +1270,7 @@ impl App {
                     ("-", true, false, _) => return self.perform(Action::QueueDown),
                     ("+" | "=", true, true, _) => return self.perform(Action::QueueTop),
                     ("-" | "_", true, true, _) => return self.perform(Action::QueueBottom),
-                    ("o", false, false, true) => return self.open_dialog(Dialog::Settings),
+                    ("o", false, false, true) => return self.open_dialog(self.new_settings_dialog()),
                     (m, false, false, true) if MenuId::ALL.iter().any(|id| id.mnemonic() == m) => {
                         let root = MenuId::ALL.into_iter().find(|id| id.mnemonic() == m).unwrap_or(MenuId::File);
                         self.open_menu_with_keyboard(root);
@@ -1470,6 +1524,18 @@ impl App {
         }
     }
 
+    /// 設定對話框：佇列的欄位用後端目前的設定預先填好。
+    pub fn new_settings_dialog(&self) -> Dialog {
+        Dialog::Settings(SettingsForm {
+            queue: self.backend.queue_settings().map(|q| QueueForm {
+                enabled: q.enabled,
+                max_downloads: limit_text(q.max_downloads),
+                max_uploads: limit_text(q.max_uploads),
+                max_active: limit_text(q.max_active),
+            }),
+        })
+    }
+
     pub fn new_add_dialog(&self, link: bool) -> Dialog {
         let form = AddForm {
             source: String::new(),
@@ -1517,7 +1583,31 @@ impl App {
                 self.backend.execute(Command::Remove { ids: ids.clone(), delete_files: *delete_files })
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
-            Dialog::Settings | Dialog::About => Ok(()),
+            Dialog::Settings(form) => match &form.queue {
+                None => Ok(()),
+                Some(queue) => {
+                    let parsed = (
+                        parse_limit(&queue.max_downloads),
+                        parse_limit(&queue.max_uploads),
+                        parse_limit(&queue.max_active),
+                    );
+                    match parsed {
+                        (Some(max_downloads), Some(max_uploads), Some(max_active)) => {
+                            self.backend.execute(Command::SetQueueSettings(QueueSettings {
+                                enabled: queue.enabled,
+                                max_downloads,
+                                max_uploads,
+                                max_active,
+                            }))
+                        }
+                        _ => Err(BackendError::new(
+                            "佇列上限必須是整數",
+                            "請輸入 0 以上的數字，-1 表示不限制",
+                        )),
+                    }
+                }
+            },
+            Dialog::About => Ok(()),
         };
         match result {
             Ok(()) => self.refresh(),
@@ -1719,6 +1809,36 @@ mod tests {
             })
             .collect();
         assert_eq!(enabled, vec!["全選"]);
+    }
+
+    #[test]
+    fn settings_dialog_submits_queue_settings() {
+        let mut app = app(10);
+        let _ = app.update(alt("o"));
+        let Some(Dialog::Settings(form)) = app.dialog.clone() else { panic!("Alt+O 開啟設定") };
+        let queue = form.queue.expect("假資料後端有佇列");
+        assert_eq!(queue.max_downloads, "3");
+
+        let _ = app.update(Message::SettingsQueueLimit(QueueLimit::Downloads, "abc".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some() && app.notice.is_some(), "不是數字時要提示並保留對話框");
+
+        let _ = app.update(Message::SettingsQueueLimit(QueueLimit::Downloads, "8".into()));
+        let _ = app.update(Message::SettingsQueueLimit(QueueLimit::Active, "-1".into()));
+        let _ = app.update(Message::SettingsQueueEnabled(false));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let saved = app.backend.queue_settings().unwrap();
+        assert_eq!(saved, QueueSettings { enabled: false, max_downloads: Some(8), max_uploads: Some(3), max_active: None });
+    }
+
+    #[test]
+    fn limits_parse_like_qbittorrent() {
+        assert_eq!(parse_limit("5"), Some(Some(5)));
+        assert_eq!(parse_limit(" -1 "), Some(None));
+        assert_eq!(parse_limit(""), Some(None));
+        assert_eq!(parse_limit("-2"), None);
+        assert_eq!(parse_limit("x"), None);
     }
 
     #[test]
