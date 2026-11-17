@@ -1,0 +1,29 @@
+// qbt-rs — 資料模型（與 GUI、引擎都無關的純資料與規則）
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pub mod column;
+pub mod filter;
+pub mod status_group;
+pub mod torrent;
+pub mod torrent_state;
+
+pub use column::{natural_cmp, Align, Column, SortSpec};
+pub use filter::{tracker_host_of, StatusFilter, TorrentFilter};
+pub use status_group::{status_text, StatusGroup, StatusIcon};
+pub use torrent::{
+    AnnounceStatus, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats,
+    TorrentDetails, TorrentId, TorrentSnapshot, TrackerEndpoint, TrackerEntry, TrackerState,
+    MAX_RATIO,
+};
+pub use torrent_state::{derive_state, StateInputs, TorrentState};
+
+/// 單元測試共用的輔助函式。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{TorrentId, TorrentSnapshot, TorrentState};
+
+    /// 建立一筆只有 id 與狀態、其餘皆為預設值的快照。
+    pub fn snapshot(id: &str, state: TorrentState) -> TorrentSnapshot {
+        TorrentSnapshot::new(TorrentId::from(id), id, state)
+    }
+}

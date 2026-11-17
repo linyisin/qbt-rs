@@ -1,0 +1,16 @@
+# 建置輸出
+/target/
+**/target/
+
+# 參考原始碼（淺層 clone，不納入版本控制，不要修改）
+/ref/
+
+# 編輯器與系統檔
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+
+# 本機設定
+.claude/settings.local.json

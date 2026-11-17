@@ -1,0 +1,231 @@
+/*
+ * qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * `TorrentBackend`：GUI 存取引擎的唯一介面。
+ * 方法取自 qBittorrent 兩個抽象介面中 GUI 實際用到的子集：
+ *   src/base/bittorrent/torrent.h  （Torrent：start/stop/forceRecheck/setCategory/addTag…）
+ *   src/base/bittorrent/session.h  （Session：addTorrent/removeTorrent/categories/tags/
+ *                                    globalDownloadSpeedLimit/increaseTorrentsQueuePos…）
+ *
+ * 原始檔版權聲明：
+ *   Bittorrent Client using Qt and libtorrent.
+ *   Copyright (C) 2015-2026  Vladimir Golovnev <glassez@yandex.ru>
+ *   Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
+ *   授權：GPL-2.0-or-later（附 OpenSSL 連結例外）
+ *
+ * Rust 介面設計：qbt-rs 作者，2026。
+ */
+
+pub mod mock;
+
+use std::fmt;
+
+use crate::model::{
+    DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
+};
+
+/// 後端的版本號：每次資料有變動就遞增。GUI 記住上次看到的版本，
+/// 下一次 [`TorrentBackend::poll`] 只會拿到之後有變動的 torrent（每秒 Tick 只更新有變動的資料）。
+pub type Revision = u64;
+
+/// 一次輪詢的結果。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Delta {
+    /// 這次輪詢之後的版本號，下次輪詢帶回來。
+    pub revision: Revision,
+    /// 新增或內容有變動的 torrent（完整快照）。
+    pub changed: Vec<TorrentSnapshot>,
+    /// 已移除的 torrent。
+    pub removed: Vec<TorrentId>,
+    pub session: SessionStats,
+    /// 分類或標籤清單是否有變動（有變動時 GUI 再去重新讀取）。
+    pub labels_changed: bool,
+}
+
+/// 新增 torrent 的來源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddSource {
+    /// 磁力連結或 .torrent 的網址。
+    Url(String),
+    /// 本機的 .torrent 檔路徑。
+    File(String),
+}
+
+/// 新增 torrent 的參數（對應 `AddTorrentParams` 的常用欄位）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddRequest {
+    pub source: AddSource,
+    /// 儲存路徑；空字串表示用預設路徑。
+    pub save_path: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    /// 加入後不要自動開始。
+    pub stopped: bool,
+}
+
+/// GUI 對後端下的指令。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Start(Vec<TorrentId>),
+    Stop(Vec<TorrentId>),
+    /// 強制開始（不受佇列限制）。
+    ForceStart(Vec<TorrentId>),
+    Remove { ids: Vec<TorrentId>, delete_files: bool },
+    /// 強制重新檢查。
+    Recheck(Vec<TorrentId>),
+    /// 強制重新宣告。
+    Reannounce(Vec<TorrentId>),
+    Rename { id: TorrentId, name: String },
+    /// 設定分類；空字串表示取消分類。
+    SetCategory { ids: Vec<TorrentId>, category: String },
+    AddTags { ids: Vec<TorrentId>, tags: Vec<String> },
+    RemoveTags { ids: Vec<TorrentId>, tags: Vec<String> },
+    /// 搬移儲存位置。
+    Move { ids: Vec<TorrentId>, save_path: String },
+    /// 個別下載限速（bytes/s）；0 表示不限。
+    SetDownloadLimit { ids: Vec<TorrentId>, limit: u64 },
+    /// 個別上傳限速（bytes/s）；0 表示不限。
+    SetUploadLimit { ids: Vec<TorrentId>, limit: u64 },
+    SetFilePriority { id: TorrentId, files: Vec<usize>, priority: DownloadPriority },
+    QueueTop(Vec<TorrentId>),
+    QueueUp(Vec<TorrentId>),
+    QueueDown(Vec<TorrentId>),
+    QueueBottom(Vec<TorrentId>),
+    Add(AddRequest),
+    CreateCategory(String),
+    RemoveCategory(String),
+    CreateTag(String),
+    RemoveTag(String),
+    /// 全域下載限速（bytes/s）；0 表示不限。
+    SetGlobalDownloadLimit(u64),
+    /// 全域上傳限速（bytes/s）；0 表示不限。
+    SetGlobalUploadLimit(u64),
+    /// 切換替代速度限制。
+    SetAltSpeed(bool),
+}
+
+/// 後端錯誤。訊息一律寫成「發生什麼事＋怎麼處理」，不直接顯示錯誤代碼或 Rust 的錯誤字串
+/// （CLAUDE.md §8）；原始錯誤放在 `detail`，只寫進記錄。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendError {
+    /// 發生什麼事。
+    pub what: String,
+    /// 怎麼處理。
+    pub how: String,
+    /// 原始錯誤（除錯用，不顯示給使用者）。
+    pub detail: Option<String>,
+}
+
+impl BackendError {
+    pub fn new(what: impl Into<String>, how: impl Into<String>) -> Self {
+        BackendError { what: what.into(), how: how.into(), detail: None }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// 顯示給使用者的完整訊息。
+    pub fn message(&self) -> String {
+        format!("{}，{}", self.what, self.how)
+    }
+
+    /// 這個後端還不支援某項功能。
+    pub fn unsupported(feature: &str) -> Self {
+        BackendError::new(
+            format!("目前的引擎還不支援「{feature}」"),
+            "這項功能會在之後的版本提供",
+        )
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+/// 後端支援哪些功能。GUI 依此停用不支援的操作，而不是讓使用者按了才看到錯誤。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub force_start: bool,
+    pub recheck: bool,
+    pub queue: bool,
+    pub file_priority: bool,
+    pub move_storage: bool,
+    pub per_torrent_limits: bool,
+    pub reannounce: bool,
+    pub alt_speed: bool,
+}
+
+impl Capabilities {
+    pub const ALL: Capabilities = Capabilities {
+        force_start: true,
+        recheck: true,
+        queue: true,
+        file_priority: true,
+        move_storage: true,
+        per_torrent_limits: true,
+        reannounce: true,
+        alt_speed: true,
+    };
+}
+
+/// GUI 存取引擎的介面。
+///
+/// 方法都是同步、不阻塞的：讀取類回傳後端快取好的資料，指令類把工作交給後端自己的
+/// 非同步執行環境（真實引擎用 tokio）後立刻返回，結果在之後的 [`poll`](Self::poll) 反映出來。
+pub trait TorrentBackend: Send + Sync {
+    /// 後端名稱（顯示在「關於」）。
+    fn name(&self) -> &'static str;
+
+    fn capabilities(&self) -> Capabilities;
+
+    /// 取得 `since` 之後有變動的資料。`since` 為 0 時回傳全部 torrent。
+    fn poll(&self, since: Revision) -> Delta;
+
+    /// 「一般」分頁的補充資料。
+    fn details(&self, id: &TorrentId) -> Option<TorrentDetails>;
+
+    /// 「使用者」分頁。
+    fn peers(&self, id: &TorrentId) -> Vec<PeerInfo>;
+
+    /// 「內容」分頁。
+    fn files(&self, id: &TorrentId) -> Vec<FileEntry>;
+
+    /// 所有分類（含沒有任何 torrent 的）。
+    fn categories(&self) -> Vec<String>;
+
+    /// 所有標籤（含沒有任何 torrent 的）。
+    fn tags(&self) -> Vec<String>;
+
+    /// 預設儲存路徑。
+    fn default_save_path(&self) -> String;
+
+    /// 執行指令。
+    fn execute(&self, command: Command) -> Result<(), BackendError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_message_says_what_happened_and_what_to_do() {
+        let e = BackendError::new("找不到下載資料夾", "請在設定中重新選擇路徑")
+            .with_detail("os error 3");
+        assert_eq!(e.message(), "找不到下載資料夾，請在設定中重新選擇路徑");
+        assert_eq!(e.to_string(), e.message());
+        assert!(!e.message().contains("os error"), "原始錯誤字串不顯示給使用者");
+    }
+
+    #[test]
+    fn unsupported_error_names_the_feature() {
+        let e = BackendError::unsupported("搬移儲存位置");
+        assert!(e.message().contains("搬移儲存位置"));
+    }
+}

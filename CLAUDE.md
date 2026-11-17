@@ -1,0 +1,165 @@
+# 專案：qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
+
+## 回覆規則
+- 一律用繁體中文回覆，禁用簡體中文。
+- 回答要有依據（原始碼、規格、文件）；沒有依據的部分要明講是推測，推測要合乎邏輯。
+- 每完成一個步驟都要 `cargo build` 和 `cargo test` 通過才算完成。
+
+## 目標
+做一個介面與功能對齊 qBittorrent 的原生桌面 BT 客戶端：
+- GUI：iced 0.14（Elm 架構）
+- 引擎：自己 fork 的 librqbit（rqbit），並逐步補上 qBittorrent / libtorrent 有、librqbit 沒有的功能
+- 授權：GPL-3.0-or-later
+
+## 目錄結構
+```
+qbt-rs/
+├── CLAUDE.md
+├── app/                 # iced 應用程式（本專案主體）
+├── rqbit/               # git submodule：我的 rqbit fork（保留 upstream remote）
+└── ref/                 # 參考原始碼，淺層 clone，加進 .gitignore，不要修改
+    ├── qBittorrent/     # https://github.com/qbittorrent/qBittorrent
+    └── libtorrent/      # https://github.com/arvidn/libtorrent
+```
+- app 用 path 依賴指向 `../rqbit/crates/librqbit`。
+- rqbit 本身是一個 Cargo workspace，不要把它納入外層 workspace（若外層有 workspace，要 `exclude` 掉 `rqbit` 和 `ref`）。
+
+## 三份藍圖與授權
+| 來源 | 授權 | 用途 |
+|---|---|---|
+| qBittorrent | 原始碼 GPLv2+（含 OpenSSL 例外） | 介面與應用層行為的規格 |
+| libtorrent | BSD 類 | 引擎缺少功能的參考實作 |
+| librqbit | Apache-2.0 | 引擎骨架（fork） |
+
+- 參考 qBittorrent 改寫的檔案，檔頭要保留原作者版權聲明。
+- 修改 rqbit 的檔案，要加上修改說明（Apache-2.0 第 4 條）。
+- 參考 libtorrent 的實作，要保留它的版權聲明。
+
+## qBittorrent 原始碼重點（2026-11-17 版）
+- GUI 透過兩個抽象介面存取引擎：`src/base/bittorrent/torrent.h`（128 個純虛擬方法，GUI 用到 110 個）、`session.h`（321 個）。Rust 這邊的 `TorrentBackend` trait 就照這兩個介面的子集定義。
+- 狀態：`torrent.h` 的 `enum class TorrentState`（19 種）。
+- 列表欄位：`src/gui/transferlistmodel.h` 的 `enum Column`（38 欄）。
+- 側欄篩選邏輯：`src/base/torrentfilter.{h,cpp}`。
+- 介面版面：`src/gui/**/*.ui`（Qt Designer XML，共 37 個）。
+- 可以對照翻譯的引擎無關模組：`base/rss`、`base/search`、`base/net`、`base/utils`。
+- `base/bittorrent` 跟 libtorrent 綁很深（1,275 處 `lt::`），不能直接翻，要對著 librqbit 重寫。
+- 搜尋外掛 `src/searchengine/nova3` 是 Python，直接呼叫，不用翻。
+
+## librqbit 9 現況（2026-11-03 原始碼查證）
+- 有：DHT、PEX、LSD（BEP 14）、UDP tracker、私有 torrent、IPv6、IP 黑名單（`blocklist_url`）、uTP（實驗性，壅塞控制用 CUBIC 而非 LEDBAT）、UPnP、SOCKS、全域限速（`Limits::set_upload_bps` / `set_download_bps`）。
+- 狀態只有 `TorrentStatsState::{Initializing, Live, Paused, Error}`，qBittorrent 的 19 種要在 App 層推算。
+- `PeerStats` 只有 counters、state、conn_kind、client_name，沒有每個 peer 的進度。
+- 檔案只有 `included: bool`，沒有優先度。
+- Tracker 只存 URL，沒有狀態；scrape 沒實作。
+- 沒有：加密連線（MSE/PE）、純 BT v2（只處理 hybrid 的 v1 相容層）、web seed、佇列、強制重新檢查、搬移儲存位置、超級做種、NAT-PMP、Fast extension。
+- 公開路徑：`librqbit::{TorrentStats, TorrentStatsState}`；`LiveStats.download_speed.mbps`。
+
+## 地雷
+- `SessionOptions::default()` 的 `listen` 是 `None`：會關掉外來連線和做種，一定要自己設定。
+- v8 到 v9 的 API 有重新整理過，不要照抄 v8 時代的範例。
+- librqbit 是 tokio async，iced 要開 `tokio` feature，讓兩邊共用同一個 runtime。
+- iced 對版本很敏感；iced_aw、表格元件的版本要跟 iced 0.14 對齊。
+- 大量 torrent 時，每秒的 Tick 只更新有變動的資料，列表只畫看得見的列。
+
+## iced 版面對應
+選單列 `iced_aw::MenuBar`／側欄篩選／torrent 列表（iced_table 或 iced_table2）＋右鍵 `iced_aw::ContextMenu`／詳細面板 `iced_aw::Tabs`（一般、Tracker、使用者、內容、速度）／上下分隔 `pane_grid`／速度圖 `canvas`／狀態列。
+
+## UI/UX 設計：使用 ui-ux-pro-max skill
+凡是改到介面外觀或互動的工作（配色、字體、間距、狀態顏色、圖示、深淺色主題、無障礙、速度圖），都要先用 ui-ux-pro-max skill 查詢，再寫 iced 程式碼。
+
+使用規則：
+- 版面結構以 qBittorrent 為準（側欄＋表格＋詳細分頁＋狀態列）；skill 只負責視覺與 UX 細節，不能改掉這個結構。
+- 這個 skill 的 22 個 stack 裡沒有 iced／Rust，**不要用 `--stack`**，也不要套用任何 Web 框架的寫法。要參考桌面平台的慣例時，最接近的是 `avalonia`、`wpf`、`winui`，只取概念。
+- 本專案是**桌面、滑鼠鍵盤操作、資訊密度高**的工具。skill 裡偏向手機或網頁的規則（觸控目標 44px、mobile-first 斷點、viewport meta、landing page 區塊）一律不適用。
+- `--design-system` 只取 STYLE（Data-Dense Dashboard）、COLORS、TYPOGRAPHY；PATTERN 欄位常會給出 landing page 結構，忽略它。
+- 查到的顏色和字級要轉成 iced 的 `Theme` / `Palette` 和自訂 style 函式，集中放在 `app/src/theme.rs`，元件裡不要直接寫死色碼。
+- 每次做完介面改動，都要用 `--domain ux` 查無障礙相關規則做檢查（對比 4.5:1、鍵盤操作、可見的焦點框、不只靠顏色傳達狀態）。
+- 中文字型要確認 iced 能正確顯示繁體中文（CJK 字型 fallback）。
+
+建議查詢：
+- `"desktop data-dense torrent client" --design-system -p "qbt-rs"`
+- `"status color semantic success warning error" --domain color`
+- `"data table dense readable" --domain ux`
+- `"realtime line chart throughput" --domain chart`
+- `"keyboard navigation focus visible" --domain ux`
+
+## 視覺風格規則
+定位：現代化的資訊密集型桌面工具。版面骨架照 qBittorrent，視覺上要乾淨、有層次。這一節是專案的設計規範；ui-ux-pro-max 查到的結果跟這裡衝突時，以這一節為準。所有數值都集中定義在 `app/src/theme.rs`，元件裡不得寫死色碼或尺寸。
+
+### 1. 狀態：顏色＋圖示＋文字，三者都要
+依據 WCAG 1.4.1，不能只靠顏色傳達狀態。同一套對照要套用在狀態欄文字、進度條、側欄篩選、詳細面板。
+
+| qBittorrent `TorrentState` | 顯示文字 | 語意色 token | 圖示 |
+|---|---|---|---|
+| Downloading、ForcedDownloading、DownloadingMetadata、ForcedDownloadingMetadata | 下載中 | `status.downloading`（藍，與 accent 同色系） | 下載箭頭 ↓ |
+| Uploading、ForcedUploading | 做種中 | `status.seeding`（綠） | 上傳箭頭 ↑ |
+| StalledDownloading、StalledUploading | 停滯 | `status.stalled`（琥珀） | 時鐘 |
+| StoppedDownloading、StoppedUploading | 暫停 | `status.paused`（中性灰） | 暫停 ⏸ |
+| QueuedDownloading、QueuedUploading | 佇列中 | `status.queued`（淺灰） | 沙漏 |
+| CheckingDownloading、CheckingUploading、CheckingResumeData、Moving | 檢查中／搬移中 | `status.checking`（紫） | 旋轉箭頭 ↻ |
+| Error、MissingFiles | 錯誤／檔案遺失 | `status.error`（紅） | 警告三角 ⚠ |
+| 已完成但未做種（暫停中且 finished） | 已完成 | `status.completed`（綠，比 seeding 淡） | 勾號 ✓ |
+
+- 速度相關一律固定：下載＝`status.downloading` 色，上傳＝`status.seeding` 色。狀態列的 ↓↑ 數字、速度圖的兩條線、詳細面板裡的速度欄位，都用這兩個顏色。
+- 圖示統一用同一套 outline 風格的圖示集（建議 Lucide 或 Tabler，SVG 嵌入）；不得使用 emoji 當圖示。
+- 狀態文字在淡色底上要用同色系最深的那一階，不要用純黑或一般灰。
+
+### 2. 顏色
+- 介面以灰階為主，只有**一個強調色**（accent，藍色系），只用在：選取列底色、焦點框、主要按鈕、連結。
+- 狀態色只用在狀態相關的地方，不可拿來當裝飾。
+- 用背景深淺區分區塊（側欄、列表、詳細面板、狀態列各一個層級），少畫框線；需要分隔時用 1px 的淡色線（依據：格式塔鄰近原則、Tufte 資料墨水比）。
+- 對比度：文字對背景 ≥ 4.5:1（WCAG 1.4.3）；圖示、進度條、焦點框等非文字元素 ≥ 3:1（WCAG 1.4.11）。深淺兩套主題都要驗證，並寫成單元測試（用相對亮度公式計算 `theme.rs` 裡每一組前景／背景）。
+
+### 3. 深色與淺色主題
+- 兩套主題都要做，預設跟隨系統；設定頁可手動切換。若 iced 0.14 無法偵測系統主題，先預設深色並留下 TODO（未查證，要實際確認）。
+- 深色主題：底色用深灰（約 #121212～#1E1E1E），不要純黑；狀態色和強調色要降低飽和度、提高亮度，避免在暗底上刺眼（依據：Material Design 深色主題指引）。
+- 層級：深色主題越上層越亮；淺色主題越上層越白。
+- 兩套主題用同一組語意 token 名稱，只換值。
+
+### 4. 字型
+- 內嵌 **Noto Sans TC**（思源黑體，SIL OFL 授權）作為介面字型，不依賴系統字型；授權檔一併放進 `app/assets/fonts/`。
+- 數字欄位需要等寬數字：若 Noto Sans TC 的 tabular figures 在 iced 中無法啟用，數字欄改用等寬字型（例如 JetBrains Mono 或 Noto Sans Mono，同為 OFL）。
+- 字重只用兩種：Regular（400）與 Medium（500）。
+
+### 5. 字級與尺寸（經驗值，實際看效果再微調，但要改就改 `theme.rs` 一處）
+| 用途 | 數值 |
+|---|---|
+| 內文、對話框、設定頁 | 14px |
+| 表格內容、側欄項目 | 13px |
+| 表頭、次要資訊、狀態列 | 12px |
+| 最小字級 | 11px（不得更小） |
+| 表格列高 | 28px |
+| 表頭高度 | 26px |
+| 工具列按鈕 | 28×28px |
+| 進度條（列內，位於名稱下方） | 高 4px、圓角 2px |
+| 間距單位 | 4px 的倍數（4／8／12／16／24） |
+| 圓角 | 控制項 6px，對話框 10px |
+
+- 這是滑鼠鍵盤操作的桌面工具，不採用手機的 44px 觸控目標（依據：Fitts 定律，滑鼠指向誤差遠小於手指）。
+- 名稱過長用省略號截斷，滑鼠停留時以 tooltip 顯示全名。
+
+### 6. 數字與單位
+- 數字一律靠右對齊，使用等寬數字，避免速度跳動時文字左右抖動。
+- 單位用二進位（KiB、MiB、GiB），在設定頁提供切換成十進位（KB、MB、GB）的選項；同一欄內單位規則一致。
+- 速度顯示到小數一位（例如 `12.4 MiB/s`），0 速度顯示 `0 B/s`；無資料顯示 `—`，不要顯示 0 或空白。
+- 剩餘時間用最大的兩個單位（例如 `2h 41m`、`3m 12s`），無限顯示 `∞`。
+
+### 7. 動畫限制
+- 只在狀態改變時做 150～200ms 的淡入淡出（例如下載完成轉為做種、新加入的 torrent 出現）。
+- 進度條數值直接更新，不做補間或流光效果；不得有常駐循環動畫（例外：「檢查中」的圖示可以緩慢旋轉，但同時旋轉的數量要有上限，或改用靜態圖示）。
+- 提供「減少動態效果」的設定，開啟後所有過場動畫改為立即切換。
+
+### 8. 互動與無障礙
+- 每個可聚焦元件都要有清楚可見的焦點框（accent 色，2px）。
+- 全部主要操作都能用鍵盤完成，快捷鍵沿用 qBittorrent 的習慣（以 `src/gui` 原始碼中的 shortcut 定義為準，翻譯前先查）。
+- 選取列：accent 色的淡底色；滑鼠移過：更淡一階的中性底色。兩者不能只差在色相，亮度也要有差。
+- 純圖示按鈕必須有 tooltip 文字。
+- 錯誤訊息寫「發生什麼事＋怎麼處理」，例如「找不到下載資料夾，請在設定中重新選擇路徑」，不要直接顯示錯誤代碼或 Rust 的錯誤字串。
+
+## 里程碑
+1. 建立目錄結構、submodule、ref clone、授權檔。
+2. 資料模型：把 `TorrentState`、`Column`、`torrentfilter` 翻成 Rust，附單元測試。
+3. `TorrentBackend` trait 和 `MockBackend`（假資料），搭出完整的 qBittorrent 版面；先用 ui-ux-pro-max 產出設計系統，寫進 `theme.rs`。
+4. `LibrqbitBackend`，加上 App 層的 metadata 存放（分類、標籤、時間戳，用 SQLite）。
+5. 在 rqbit fork 補功能，順序：強制重新檢查 → 佇列 → 檔案優先度 → 搬移儲存位置 → Tracker 狀態 / scrape → MSE/PE → web seed → BT v2。
+6. RSS（對照 `base/rss`）、搜尋（呼叫 nova3）。

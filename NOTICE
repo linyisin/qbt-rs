@@ -1,0 +1,28 @@
+qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
+本專案以 GPL-3.0-or-later 授權釋出，全文見 LICENSE。
+
+本專案參考或使用了下列第三方作品：
+
+1. qBittorrent — https://github.com/qbittorrent/qBittorrent
+   授權：GPL-2.0-or-later（附 OpenSSL 連結例外）
+   用途：介面與應用層行為的規格。app/ 之中參考 qBittorrent 原始碼改寫的檔案，
+   檔頭保留原作者的版權聲明。
+
+2. libtorrent (rasterbar) — https://github.com/arvidn/libtorrent
+   授權：BSD 3-Clause
+   用途：引擎缺少功能的參考實作。參考其實作的檔案保留它的版權聲明。
+
+3. rqbit / librqbit — https://github.com/ikatson/rqbit
+   授權：Apache-2.0
+   用途：BT 引擎骨架，以 git submodule（rqbit/）方式引入 fork。
+   依 Apache-2.0 第 4 條，fork 中修改過的檔案都加上修改說明。
+
+4. Noto Sans TC（思源黑體）— https://github.com/notofonts/noto-cjk
+   授權：SIL Open Font License 1.1（授權檔在 app/assets/fonts/）
+   用途：內嵌的介面字型。
+
+5. Lucide 圖示 — https://github.com/lucide-icons/lucide
+   授權：ISC（授權檔在 app/assets/icons/）
+   用途：介面圖示（SVG 內嵌）。
+
+Rust crate 相依套件的授權以各 crate 的 Cargo 中繼資料為準。

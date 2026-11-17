@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["app"]
+# rqbit 自己是一個 Cargo workspace；ref 只是參考原始碼。兩者都不納入外層 workspace。
+exclude = ["rqbit", "ref"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

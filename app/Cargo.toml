@@ -1,0 +1,15 @@
+[package]
+name = "qbt-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Rust + iced 的 qBittorrent 風格 BT 客戶端"
+publish = false
+
+[dependencies]
+iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
+iced_aw = { version = "0.14", default-features = false, features = ["menu", "context_menu", "tabs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# 只用來把 Unix 時間轉成本地時間顯示。
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
