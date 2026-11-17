@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::BackendError;
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -48,6 +48,9 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE torrents ADD COLUMN queue_position INTEGER;
      ALTER TABLE torrents ADD COLUMN user_stopped INTEGER;
      ALTER TABLE torrents ADD COLUMN forced INTEGER NOT NULL DEFAULT 0;",
+    // 第 3 版：檔案下載優先度（librqbit 不保存，由這裡記住、重新啟動後再設定一次）。
+    // 以逗號分隔的數字，索引是檔案編號；NULL 表示全部「一般」。
+    "ALTER TABLE torrents ADD COLUMN file_priorities TEXT;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -72,6 +75,21 @@ pub struct TorrentMeta {
     pub user_stopped: Option<bool>,
     /// 使用者按了「強制開始」。
     pub forced: bool,
+    /// 每個檔案的下載優先度（0 不下載、1 一般、6 高、7 最高，同 libtorrent）；`None` 表示全部一般。
+    pub file_priorities: Option<Vec<u8>>,
+}
+
+/// 優先度存成「1,7,6」；格式不對的整筆當作沒有設定。
+fn encode_priorities(priorities: &Option<Vec<u8>>) -> Option<String> {
+    priorities.as_ref().map(|p| p.iter().map(u8::to_string).collect::<Vec<_>>().join(","))
+}
+
+fn decode_priorities(text: Option<String>) -> Option<Vec<u8>> {
+    let text = text?;
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    text.split(',').map(|p| p.trim().parse::<u8>().ok()).collect()
 }
 
 /// SQLite 檔。
@@ -139,7 +157,7 @@ impl MetadataStore {
             .conn
             .prepare(
                 "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
-                        queue_position, user_stopped, forced
+                        queue_position, user_stopped, forced, file_priorities
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -158,6 +176,7 @@ impl MetadataStore {
                         queue_position: r.get::<_, Option<i64>>(7)?.map(|p| p.max(0) as u32),
                         user_stopped: r.get::<_, Option<bool>>(8)?,
                         forced: r.get(9)?,
+                        file_priorities: decode_priorities(r.get(10)?),
                     },
                 ))
             })
@@ -182,14 +201,14 @@ impl MetadataStore {
         let tx = self.conn.transaction().map_err(db_error)?;
         tx.execute(
             "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
-                                   queue_position, user_stopped, forced)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                   queue_position, user_stopped, forced, file_priorities)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
                 active_secs = excluded.active_secs, seeding_secs = excluded.seeding_secs,
                 queue_position = excluded.queue_position, user_stopped = excluded.user_stopped,
-                forced = excluded.forced",
+                forced = excluded.forced, file_priorities = excluded.file_priorities",
             params![
                 info_hash,
                 meta.name_override,
@@ -200,7 +219,8 @@ impl MetadataStore {
                 meta.seeding_secs as i64,
                 meta.queue_position.map(i64::from),
                 meta.user_stopped,
-                meta.forced
+                meta.forced,
+                encode_priorities(&meta.file_priorities)
             ],
         )
         .map_err(db_error)?;
@@ -353,6 +373,7 @@ mod tests {
             queue_position: Some(3),
             user_stopped: Some(false),
             forced: true,
+            file_priorities: Some(vec![1, 7, 0, 6]),
         }
     }
 
@@ -452,7 +473,7 @@ mod tests {
         let old = store.load_all().unwrap()[HASH].clone();
         assert_eq!(old.category, "舊分類", "升級不能弄丟原本的資料");
         assert_eq!(old.user_stopped, None, "舊資料還不知道是不是使用者停止的");
-        assert_eq!((old.queue_position, old.forced), (None, false));
+        assert_eq!((old.queue_position, old.forced, old.file_priorities.clone()), (None, false, None));
         store.save_queue_positions(&[(HASH.to_string(), Some(7))]).unwrap();
         assert_eq!(store.load_all().unwrap()[HASH].queue_position, Some(7));
         let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -461,6 +482,14 @@ mod tests {
         // 再開一次：已經是新版，不能重複執行 ALTER TABLE。
         assert!(MetadataStore::open(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn priorities_encoding() {
+        assert_eq!(encode_priorities(&Some(vec![1, 7, 0])), Some("1,7,0".into()));
+        assert_eq!(decode_priorities(Some("1,7,0".into())), Some(vec![1, 7, 0]));
+        assert_eq!(decode_priorities(None), None);
+        assert_eq!(decode_priorities(Some("1,x".into())), None, "格式不對就當作沒有設定");
     }
 
     #[test]
