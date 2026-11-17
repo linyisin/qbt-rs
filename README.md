@@ -72,13 +72,15 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
   - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試（里程碑 4 完成時），其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
   - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
-  - librqbit 沒有、目前在介面上停用的功能：搬移儲存位置、個別 torrent 限速、強制重新宣告。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
+  - librqbit 沒有、目前在介面上停用的功能：個別 torrent 限速、強制重新宣告。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
   - 還沒做：真的連上網路下載一個公開 torrent 的測試（需要網路，這次刻意只做離線測試）。
 - [ ] **里程碑 5**（進行中）：在 rqbit fork 補功能，順序見 CLAUDE.md。
   - [x] 強制重新檢查：fork 新增 `Session::recheck()`（`torrent_state/mod.rs` 的 `reset_for_recheck`，清掉續傳的分塊紀錄後重新雜湊全部檔案；執行中的檢查完繼續，停止的檢查完維持停止，同 qBittorrent）。fork 的測試 `tests/e2e_recheck.rs`；qbt-rs 的整合測試弄壞一個分塊後重新檢查、修好後再檢查。
   - [x] 佇列與強制開始：依你的決定做在 qbt-rs 後端（`backend/queue.rs`，理由寫在 CLAUDE.md），不改 fork。規則照 qBittorrent `sessionimpl.cpp` 與 libtorrent `settings_pack.hpp`：預設關閉、3／3／5、-1 不限制、強制開始不佔名額、下載中的先分配名額。使用者的「停止」和佇列造成的暫停分開記錄（列表分別顯示「暫停」與「佇列中」），佇列位置、停止、強制開始都存在 SQLite（資料庫升到第 2 版，舊資料自動升級）。設定頁新增佇列區塊。簡化：做種的依加入時間排先後（libtorrent 用 seed rank），還沒有「不計算慢速 torrent」。
   - [x] 檔案優先度：librqbit 原本把檔案下載順序寫死成「依檔名」（上游留了 TODO）。fork 把順序改成可設定：`file_info::file_download_order()`（優先度高的先、同優先度維持檔名順序）、`ManagedTorrent::set_file_priorities()`（執行中立即生效，停止再開始後自動套回）、`Session::update_file_priorities()`。「不下載」仍用原本的 `only_files`。數值同 libtorrent／qBittorrent：0 不下載、1 一般、6 高、7 最高。librqbit 不保存優先度，所以 qbt-rs 存在 SQLite（資料庫第 3 版），啟動後再設定一次。fork 測試：排序函式、分塊挑選順序、`tests/e2e_file_priority.rs`；qbt-rs 整合測試涵蓋設定、只下載選取的檔案、重新啟動後恢復。
-  - [ ] 搬移儲存位置、Tracker 狀態／scrape、MSE/PE、web seed、BT v2。
+  - [x] 搬移儲存位置：fork 新增 `Session::move_storage()`。停止 torrent、關閉檔案後搬移（跨磁碟改用複製再刪除；目的地已有同名檔案時一個都不搬；中途失敗會把已搬的搬回去），搬完用續傳資料抽查後恢復原本的執行／停止狀態；多檔案 torrent 的內容資料夾跟著搬，搬空的舊資料夾會刪掉。搬移中 `is_moving()` 為真，列表顯示「搬移中」，開始／停止會被拒絕。`output_folder` 改成可變（`ManagedTorrent::output_folder()` 回傳 `PathBuf`），新增 `save_path()`（qBittorrent 的儲存路徑，不含內容資料夾）。fork 測試 `tests/e2e_move_storage.rs`。
+  - [x] 修正里程碑 4 的問題：新增對話框一定會填「儲存到」，舊版把它當 librqbit 的 `output_folder`，多檔案 torrent 會直接散在下載資料夾裡。fork 新增 `AddTorrentOptions::save_path`（保留以 torrent 命名的子資料夾，同 qBittorrent 的「原始」內容配置），qbt-rs 改用它。
+  - [ ] Tracker 狀態／scrape、MSE/PE、web seed、BT v2。
 - [ ] **里程碑 6**：RSS、搜尋。
 
 ### 已查證、和原始計畫不同的地方
