@@ -20,11 +20,49 @@
 pub mod engine;
 pub mod mock;
 pub mod queue;
+pub mod rate;
 pub mod store;
 
 use std::fmt;
 
 pub use queue::QueueSettings;
+
+/// 和 peer 連線用的協定，對應 qBittorrent「連線 → 對等連線協定」。
+///
+/// 預設只用 TCP，和 qBittorrent 的預設（TCP 和 μTP）不同：librqbit 的 uTP 還是實驗性的，
+/// 上游 rqbit 的預設也只開 TCP（listen.rs：「once uTP is stable upgrade default to both」），
+/// 而且還沒有 uTP 該用的 LEDBAT 壅塞控制（librqbit-utp 0.7.0 的 TODO）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeerProtocol {
+    #[default]
+    TcpOnly,
+    TcpAndUtp,
+}
+
+impl PeerProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            PeerProtocol::TcpOnly => "只用 TCP",
+            PeerProtocol::TcpAndUtp => "TCP 和 μTP",
+        }
+    }
+
+    /// 存進資料庫的值。
+    pub fn key(self) -> &'static str {
+        match self {
+            PeerProtocol::TcpOnly => "tcp",
+            PeerProtocol::TcpAndUtp => "tcp_utp",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<PeerProtocol> {
+        match key {
+            "tcp" => Some(PeerProtocol::TcpOnly),
+            "tcp_utp" => Some(PeerProtocol::TcpAndUtp),
+            _ => None,
+        }
+    }
+}
 
 use crate::model::{
     DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
@@ -112,6 +150,8 @@ pub enum Command {
     SetAltSpeed(bool),
     /// 佇列設定。
     SetQueueSettings(QueueSettings),
+    /// 和 peer 連線用的協定（重新啟動後生效）。
+    SetPeerProtocol(PeerProtocol),
 }
 
 /// 後端錯誤。訊息一律寫成「發生什麼事＋怎麼處理」，不直接顯示錯誤代碼或 Rust 的錯誤字串
@@ -217,6 +257,11 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 佇列設定；後端沒有佇列時回傳 `None`（設定頁就不顯示佇列的區塊）。
     fn queue_settings(&self) -> Option<QueueSettings> {
+        None
+    }
+
+    /// 和 peer 連線用的協定（儲存的設定值）；後端不能選時回傳 `None`。
+    fn peer_protocol(&self) -> Option<PeerProtocol> {
         None
     }
 

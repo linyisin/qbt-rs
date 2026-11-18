@@ -18,7 +18,7 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, QueueSettings};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, PeerProtocol, QueueSettings};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -191,6 +191,7 @@ struct Inner {
     last_step: Option<Instant>,
     /// 佇列設定：只保存、顯示在設定頁，不影響假資料的模擬（假資料本身就有「佇列中」的 torrent）。
     queue: QueueSettings,
+    peer_protocol: PeerProtocol,
 }
 
 /// 假資料後端。
@@ -312,6 +313,7 @@ impl Inner {
     fn generate(seed: u64, count: usize) -> Inner {
         let mut inner = Inner {
             queue: QueueSettings { enabled: true, ..QueueSettings::default() },
+            peer_protocol: PeerProtocol::default(),
             rng: Rng::new(seed),
             revision: 1,
             torrents: Vec::with_capacity(count),
@@ -1017,6 +1019,10 @@ impl TorrentBackend for MockBackend {
         Some(self.lock().queue)
     }
 
+    fn peer_protocol(&self) -> Option<PeerProtocol> {
+        Some(self.lock().peer_protocol)
+    }
+
     fn execute(&self, command: Command) -> Result<(), BackendError> {
         let mut inner = self.lock();
         match command {
@@ -1160,6 +1166,7 @@ impl TorrentBackend for MockBackend {
                 inner.session.upload_limit = limit;
             }
             Command::SetQueueSettings(settings) => inner.queue = settings,
+            Command::SetPeerProtocol(protocol) => inner.peer_protocol = protocol,
             Command::SetAltSpeed(enabled) => {
                 inner.revision += 1;
                 inner.session.alt_speed_enabled = enabled;

@@ -35,8 +35,11 @@ use librqbit::{
 };
 
 use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
+use super::rate::Rates;
 use super::store::{MetadataStore, TorrentMeta};
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend};
+use super::{
+    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, PeerProtocol, Revision, TorrentBackend,
+};
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
     derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, StateInputs, TorrentDetails,
@@ -54,7 +57,6 @@ const TIMES_FLUSH_EVERY: Duration = Duration::from_secs(30);
 const MAX_TICK: Duration = Duration::from_secs(5);
 /// qBittorrent 的替代速率預設值：上下傳各 10 KiB/s。
 const DEFAULT_ALT_LIMIT: u64 = 10 * 1024;
-const MIB: f64 = 1024.0 * 1024.0;
 
 /// 啟動設定。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +163,12 @@ pub fn priority_from_level(level: u8) -> DownloadPriority {
         7.. => DownloadPriority::Maximum,
         _ => DownloadPriority::Normal,
     }
+}
+
+/// librqbit 刪除 torrent 時會先把狀態取出（`take()`），這一瞬間讀狀態會得到「broken None state」。
+/// torrent 下一次輪詢就不見了，不是真的錯誤：不記錄、也不在列表上顯示成錯誤。
+pub fn is_transient_engine_error(raw: &str) -> bool {
+    raw.contains("broken \"None\" state")
 }
 
 /// 引擎的錯誤字串轉成「發生什麼事＋怎麼處理」（CLAUDE.md §8）；原始字串只寫進記錄。
@@ -274,6 +282,11 @@ struct State {
     pending_ops: HashSet<String>,
     /// 已經把資料庫裡的檔案優先度設定給引擎的 torrent（librqbit 不保存優先度，啟動後要設定一次）。
     priorities_applied: HashSet<String>,
+    /// 每個 torrent 與整個 session 的平滑速率（見 `rate.rs`：librqbit 自己的只平均 0.5 秒）。
+    rates: HashMap<String, Rates>,
+    session_rates: Rates,
+    /// 儲存的連線協定（下次啟動才生效；這次執行用的是啟動時讀到的值）。
+    peer_protocol: PeerProtocol,
 }
 
 impl State {
@@ -492,6 +505,11 @@ impl LibrqbitBackend {
         };
         let stored_port = store.as_ref().and_then(|s| s.setting::<u16>("listen_port"));
         let queue = load_queue_settings(store.as_ref());
+        let peer_protocol = store
+            .as_ref()
+            .and_then(|s| s.setting::<String>("peer_protocol"))
+            .and_then(|k| PeerProtocol::from_key(&k))
+            .unwrap_or_default();
 
         let mut state = State {
             store,
@@ -513,6 +531,9 @@ impl LibrqbitBackend {
             queue,
             pending_ops: HashSet::new(),
             priorities_applied: HashSet::new(),
+            rates: HashMap::new(),
+            session_rates: Rates::default(),
+            peer_protocol,
         };
         state.reload_labels();
 
@@ -531,7 +552,7 @@ impl LibrqbitBackend {
 
         let task = Arc::clone(&shared);
         shared.runtime.spawn(async move {
-            match create_session(&task.config, port).await {
+            match create_session(&task.config, port, peer_protocol).await {
                 Ok(session) => {
                     let api = Api::new(Arc::clone(&session), None);
                     if task.engine.set(Engine { session, api }).is_ok() {
@@ -630,7 +651,7 @@ impl LibrqbitBackend {
                 }
                 state.save_meta(&hash);
             }
-            if let Some(raw) = &stats.error {
+            if let Some(raw) = stats.error.as_ref().filter(|e| !is_transient_engine_error(e)) {
                 if state.logged_errors.insert((hash.clone(), raw.clone())) {
                     eprintln!("torrent {hash} 的引擎錯誤：{raw}");
                 }
@@ -694,7 +715,20 @@ impl LibrqbitBackend {
             });
         }
 
-        // ── 4. 快照（只有內容真的改變的才換新的版本號） ──
+        // ── 4. 平滑速率：每秒取一次累計位元組數（libtorrent 的算法，見 rate.rs） ──
+        for (hash, _, stats) in &items {
+            let rates = state.rates.entry(hash.clone()).or_default();
+            match (&stats.state, &stats.live) {
+                (TorrentStatsState::Live, Some(live)) => {
+                    rates.sample(live.snapshot.fetched_bytes, live.snapshot.uploaded_bytes, now)
+                }
+                _ => rates.reset(),
+            }
+        }
+        let counters = engine.session.stats_snapshot().counters;
+        state.session_rates.sample(counters.fetched_bytes, counters.uploaded_bytes, now);
+
+        // ── 5. 快照（只有內容真的改變的才換新的版本號） ──
         let mut seen = HashSet::with_capacity(items.len());
         for (hash, handle, stats) in &items {
             seen.insert(hash.clone());
@@ -703,7 +737,8 @@ impl LibrqbitBackend {
             let queued = !should_run.contains(hash)
                 && !meta.user_stopped.unwrap_or(false)
                 && !matches!(stats.state, TorrentStatsState::Error);
-            let snapshot = build_snapshot(handle, stats, &meta, info.as_ref(), queued);
+            let rates = state.rates.get(hash).map(Rates::get).unwrap_or((0, 0));
+            let snapshot = build_snapshot(handle, stats, &meta, info.as_ref(), queued, rates);
             let changed = state.snapshots.get(hash).map(|(old, _)| old != &snapshot).unwrap_or(true);
             if changed {
                 let revision = state.bump();
@@ -716,6 +751,7 @@ impl LibrqbitBackend {
             state.snapshots.remove(&hash);
             state.info.remove(&hash);
             state.priorities_applied.remove(&hash);
+            state.rates.remove(&hash);
             state.peer_counters.retain(|(h, _), _| h != &hash);
             let revision = state.bump();
             state.removed.push((revision, TorrentId(hash)));
@@ -795,8 +831,7 @@ impl LibrqbitBackend {
         };
         if let Some(engine) = self.shared.engine.get() {
             let snapshot = engine.session.stats_snapshot();
-            stats.download_rate = (snapshot.download_speed.mbps * MIB) as u64;
-            stats.upload_rate = (snapshot.upload_speed.mbps * MIB) as u64;
+            (stats.download_rate, stats.upload_rate) = state.session_rates.get();
             stats.session_downloaded = snapshot.counters.fetched_bytes;
             stats.session_uploaded = snapshot.counters.uploaded_bytes;
             stats.dht_nodes = engine.session.get_dht().map(|dht| {
@@ -925,7 +960,16 @@ fn save_queue_settings(store: &mut MetadataStore, settings: &QueueSettings) -> R
 }
 
 /// 建立 librqbit 的 session。
-async fn create_session(config: &EngineConfig, port: u16) -> Result<Arc<Session>, BackendError> {
+/// 連線協定 → librqbit 的監聽模式。librqbit 只有在有 uTP 監聽 socket 時才會主動用 uTP 連線，
+/// 所以「只用 TCP」時連出去也只用 TCP。
+pub fn listener_mode(protocol: PeerProtocol) -> ListenerMode {
+    match protocol {
+        PeerProtocol::TcpOnly => ListenerMode::TcpOnly,
+        PeerProtocol::TcpAndUtp => ListenerMode::TcpAndUtp,
+    }
+}
+
+async fn create_session(config: &EngineConfig, port: u16, protocol: PeerProtocol) -> Result<Arc<Session>, BackendError> {
     let folder_error = |path: &std::path::Path, e: std::io::Error| {
         BackendError::new(
             format!("無法建立資料夾「{}」", path.display()),
@@ -950,7 +994,7 @@ async fn create_session(config: &EngineConfig, port: u16) -> Result<Arc<Session>
         persistence: Some(SessionPersistenceConfig::Json { folder: Some(session_dir) }),
         // 注意：預設的 listen 是 None，會關掉外來連線與做種（CLAUDE.md「地雷」）。
         listen: Some(ListenerOptions {
-            mode: ListenerMode::TcpAndUtp,
+            mode: listener_mode(protocol),
             listen_addr: SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], port)),
             enable_upnp_port_forwarding: config.upnp,
             ..ListenerOptions::default()
@@ -1029,6 +1073,8 @@ fn build_snapshot(
     meta: &TorrentMeta,
     info: Option<&StaticInfo>,
     queued: bool,
+    // 平滑過的 (下載, 上傳) bytes/s。
+    rates: (u64, u64),
 ) -> TorrentSnapshot {
     let hash = handle.info_hash().as_string();
     let has_metadata = handle.metadata.load().is_some();
@@ -1039,15 +1085,14 @@ fn build_snapshot(
         .or_else(|| handle.name())
         .unwrap_or_else(|| hash.clone());
 
-    let (download_rate, upload_rate, live_peers, live_seeders, fetched) = match &stats.live {
+    let (download_rate, upload_rate) = rates;
+    let (live_peers, live_seeders, fetched) = match &stats.live {
         Some(live) => (
-            (live.download_speed.mbps * MIB) as u64,
-            (live.upload_speed.mbps * MIB) as u64,
             live.snapshot.peer_stats.live,
             live.snapshot.peer_stats.live_seeders,
             live.snapshot.fetched_bytes,
         ),
-        None => (0, 0, 0, 0, 0),
+        None => (0, 0, 0),
     };
     // 「停止」看使用者的意圖；引擎因為佇列而暫停的不算停止，而是「佇列中」。
     let engine_paused = matches!(stats.state, TorrentStatsState::Paused | TorrentStatsState::Initializing { paused: true });
@@ -1058,7 +1103,8 @@ fn build_snapshot(
     let state = derive_state(&StateInputs {
         // 搬移中 librqbit 的狀態是暫時的錯誤狀態，要先判斷搬移（derive_state 裡搬移優先於錯誤）。
         moving: handle.is_moving(),
-        has_error: matches!(stats.state, TorrentStatsState::Error),
+        has_error: matches!(stats.state, TorrentStatsState::Error)
+            && !stats.error.as_deref().is_some_and(is_transient_engine_error),
         has_metadata,
         stopped,
         queued,
@@ -1073,7 +1119,7 @@ fn build_snapshot(
 
     let mut t = TorrentSnapshot::new(TorrentId(hash.clone()), name, state);
     t.stopped = stopped;
-    t.error_message = if handle.is_moving() {
+    t.error_message = if handle.is_moving() || stats.error.as_deref().is_some_and(is_transient_engine_error) {
         String::new()
     } else {
         stats.error.as_deref().map(friendly_engine_error).unwrap_or_default()
@@ -1320,6 +1366,10 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().queue)
     }
 
+    fn peer_protocol(&self) -> Option<PeerProtocol> {
+        Some(self.shared.lock().peer_protocol)
+    }
+
     fn tags(&self) -> Vec<String> {
         self.shared.lock().tags.clone()
     }
@@ -1455,6 +1505,12 @@ impl TorrentBackend for LibrqbitBackend {
                 self.shared.apply_limits(limits);
                 Ok(())
             }
+            Command::SetPeerProtocol(protocol) => {
+                let mut state = self.shared.lock();
+                state.peer_protocol = protocol;
+                state.persist(|store| store.set_setting("peer_protocol", protocol.key()));
+                Ok(())
+            }
             Command::SetAltSpeed(enabled) => {
                 let mut state = self.shared.lock();
                 state.limits.alt_enabled = enabled;
@@ -1565,6 +1621,23 @@ mod tests {
             assert!(message.contains('請'), "{message}");
             assert!(!message.contains("os error"), "不直接顯示原始錯誤：{message}");
         }
+    }
+
+    #[test]
+    fn protocol_maps_to_listener_mode_and_round_trips() {
+        assert!(matches!(listener_mode(PeerProtocol::TcpOnly), ListenerMode::TcpOnly));
+        assert!(matches!(listener_mode(PeerProtocol::TcpAndUtp), ListenerMode::TcpAndUtp));
+        for p in [PeerProtocol::TcpOnly, PeerProtocol::TcpAndUtp] {
+            assert_eq!(PeerProtocol::from_key(p.key()), Some(p));
+        }
+        assert_eq!(PeerProtocol::from_key("??"), None);
+        assert_eq!(PeerProtocol::default(), PeerProtocol::TcpOnly);
+    }
+
+    #[test]
+    fn transient_none_state_is_not_an_error() {
+        assert!(is_transient_engine_error("bug: torrent in broken \"None\" state"));
+        assert!(!is_transient_engine_error("No space left on device"));
     }
 
     #[test]
@@ -2014,6 +2087,10 @@ mod tests {
         };
         check(&backend, "優先度設進引擎");
 
+        // 連線協定：預設只用 TCP；改成 TCP 和 μTP，下次啟動才生效（下面重新啟動時檢查）。
+        assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpOnly));
+        backend.execute(Command::SetPeerProtocol(PeerProtocol::TcpAndUtp)).unwrap();
+
         // 「至少要下載一個檔案」。
         assert!(backend
             .execute(Command::SetFilePriority { id: id.clone(), files: vec![one, two], priority: DownloadPriority::Ignored })
@@ -2029,6 +2106,7 @@ mod tests {
         let backend = LibrqbitBackend::start(config(random_port()));
         wait_for("引擎重新啟動", 20, || backend.is_ready().then_some(()));
         check(&backend, "重新啟動後優先度還在");
+        assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
 
         drop(backend);
         drop(guard);

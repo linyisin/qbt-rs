@@ -23,7 +23,9 @@ use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme}
 
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
-use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, QueueSettings, Revision, TorrentBackend};
+use crate::backend::{
+    AddRequest, AddSource, BackendError, Capabilities, Command, PeerProtocol, QueueSettings, Revision, TorrentBackend,
+};
 use crate::format::UnitSystem;
 use crate::model::{
     Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
@@ -271,6 +273,8 @@ pub enum QueueLimit {
 pub struct SettingsForm {
     /// 後端沒有佇列時是 `None`（不顯示佇列區塊）。
     pub queue: Option<QueueForm>,
+    /// 和 peer 連線用的協定；後端不能選時是 `None`。
+    pub peer_protocol: Option<PeerProtocol>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -370,6 +374,7 @@ pub enum Message {
     DialogValue(String),
     SettingsQueueEnabled(bool),
     SettingsQueueLimit(QueueLimit, String),
+    SettingsPeerProtocol(PeerProtocol),
     DialogSubmit,
 
     SetTheme(ThemePref),
@@ -848,18 +853,23 @@ impl App {
                 }
             }
             Message::SettingsQueueEnabled(enabled) => {
-                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form), .. })) = &mut self.dialog {
                     form.enabled = enabled;
                 }
             }
             Message::SettingsQueueLimit(which, text) => {
-                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form), .. })) = &mut self.dialog {
                     let slot = match which {
                         QueueLimit::Downloads => &mut form.max_downloads,
                         QueueLimit::Uploads => &mut form.max_uploads,
                         QueueLimit::Active => &mut form.max_active,
                     };
                     *slot = text;
+                }
+            }
+            Message::SettingsPeerProtocol(protocol) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.peer_protocol = Some(protocol);
                 }
             }
             Message::DialogSubmit => self.submit_dialog(),
@@ -1533,6 +1543,7 @@ impl App {
                 max_uploads: limit_text(q.max_uploads),
                 max_active: limit_text(q.max_active),
             }),
+            peer_protocol: self.backend.peer_protocol(),
         })
     }
 
@@ -1583,7 +1594,14 @@ impl App {
                 self.backend.execute(Command::Remove { ids: ids.clone(), delete_files: *delete_files })
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
-            Dialog::Settings(form) => match &form.queue {
+            Dialog::Settings(form) => {
+                let protocol = match form.peer_protocol {
+                    Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
+                        self.backend.execute(Command::SetPeerProtocol(protocol))
+                    }
+                    _ => Ok(()),
+                };
+                protocol.and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -1606,7 +1624,8 @@ impl App {
                         )),
                     }
                 }
-            },
+                })
+            }
             Dialog::About => Ok(()),
         };
         match result {
@@ -1830,6 +1849,18 @@ mod tests {
         assert!(app.dialog.is_none());
         let saved = app.backend.queue_settings().unwrap();
         assert_eq!(saved, QueueSettings { enabled: false, max_downloads: Some(8), max_uploads: Some(3), max_active: None });
+    }
+
+    #[test]
+    fn settings_dialog_saves_peer_protocol() {
+        let mut app = app(10);
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "預設只用 TCP");
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsPeerProtocol(PeerProtocol::TcpAndUtp));
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "按「完成」才送出");
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp));
     }
 
     #[test]

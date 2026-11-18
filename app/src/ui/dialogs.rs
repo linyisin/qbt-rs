@@ -8,6 +8,7 @@ use iced::widget::{button, checkbox, column, container, row, space, text_input, 
 use iced::{Alignment, Element, Length};
 
 use crate::app::{AddForm, App, Dialog, Message, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
+use crate::backend::PeerProtocol;
 use crate::format::UnitSystem;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
@@ -222,7 +223,26 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .spacing(size::SPACE_2),
         );
     }
-    content = content.push(note("連線、速度、BitTorrent 等其他引擎設定之後提供。"));
+    if let Some(protocol) = form.peer_protocol {
+        // 對照 qBittorrent 的「選項 → 連線 → 對等連線協定」。
+        content = content.push(labeled(
+            "和 peer 連線用的協定",
+            column![
+                segment(vec![
+                    (PeerProtocol::TcpOnly.label(), protocol == PeerProtocol::TcpOnly, Message::SettingsPeerProtocol(PeerProtocol::TcpOnly)),
+                    (
+                        PeerProtocol::TcpAndUtp.label(),
+                        protocol == PeerProtocol::TcpAndUtp,
+                        Message::SettingsPeerProtocol(PeerProtocol::TcpAndUtp),
+                    ),
+                ]),
+                note("目前引擎的 μTP 還是實驗性的，可能讓速率不穩，所以預設只用 TCP。變更後要重新啟動 qbt-rs 才會生效。"),
+            ]
+            .spacing(size::SPACE_1)
+            .into(),
+        ));
+    }
+    content = content.push(note("速度、BitTorrent 等其他引擎設定之後提供。"));
 
     frame(
         "設定",
