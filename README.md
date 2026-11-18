@@ -81,7 +81,8 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] 搬移儲存位置：fork 新增 `Session::move_storage()`。停止 torrent、關閉檔案後搬移（跨磁碟改用複製再刪除；目的地已有同名檔案時一個都不搬；中途失敗會把已搬的搬回去），搬完用續傳資料抽查後恢復原本的執行／停止狀態；多檔案 torrent 的內容資料夾跟著搬，搬空的舊資料夾會刪掉。搬移中 `is_moving()` 為真，列表顯示「搬移中」，開始／停止會被拒絕。`output_folder` 改成可變（`ManagedTorrent::output_folder()` 回傳 `PathBuf`），新增 `save_path()`（qBittorrent 的儲存路徑，不含內容資料夾）。fork 測試 `tests/e2e_move_storage.rs`。
   - [x] 修正里程碑 4 的問題：新增對話框一定會填「儲存到」，舊版把它當 librqbit 的 `output_folder`，多檔案 torrent 會直接散在下載資料夾裡。fork 新增 `AddTorrentOptions::save_path`（保留以 torrent 命名的子資料夾，同 qBittorrent 的「原始」內容配置），qbt-rs 改用它。
   - [x] Tracker 狀態與 scrape：fork 的 `tracker_comms` 新增 `TrackerStatuses`，每次宣告前後記錄狀態（更新中／運作中／Tracker 錯誤／沒有運作）、tracker 的訊息、種子／下載者／回傳的使用者數、下次宣告時間與最短間隔；宣告成功後每 30 分鐘最多 scrape 一次（HTTP 依 BEP 48、UDP 依 BEP 15 action 2，原本 UDP scrape 被註解掉、HTTP 沒有），取得「已下載次數」。librqbit 每個 torrent 保存一份（`ManagedTorrent::tracker_statuses()`）。qbt-rs 的 Tracker 分頁顯示這些資料，列表括號裡的 swarm 數量取各 tracker 的最大值；tracker 自己的訊息照原文顯示（同 qBittorrent），連不上時改成中文說明。測試用本機的假 HTTP／UDP tracker，不連外部網路。
-  - [ ] MSE/PE、web seed、BT v2。
+  - [x] 協定加密（MSE/PE）：fork 新增 `mse.rs`，依 Vuze wiki 的 Message Stream Encryption 規格實作 768-bit Diffie-Hellman、RC4（丟棄前 1024 bytes）、雙方的交握（含 padding 後的同步點搜尋），以及加解密的讀寫層。`ConnectionOptions::encryption`（`EncryptionPolicy`：Disabled／Enabled／Required，librqbit 預設維持 Disabled）。連出去：Enabled 先試加密、失敗就重新以明文連線（同 libtorrent 的 pe_enabled），Required 失敗就放棄；連進來：看前 20 bytes 是不是明文的 BT 交握，不是就走加密交握，用 HASH('req2', info hash) 找出對應的 torrent。雙方都提供時選 RC4（整條連線加密）。qbt-rs 的設定頁新增「協定加密」：允許加密（預設，同 qBittorrent）／要求加密／停用加密，重新啟動後生效。測試：RC4 標準測試向量、DH 雙方算出同一把金鑰、完整交握與 100 KB 雙向傳輸、三種政策組合；fork 的 `tests/e2e_encryption.rs` 用兩個真的 session 傳檔（雙方要求加密、明文退回、要求加密時拒絕明文）；qbt-rs 的整合測試從要求加密的做種端下載（改成停用加密時確實下載不了）。
+  - [ ] web seed、BT v2。
 - [ ] **里程碑 6**：RSS、搜尋。
 
 ### 已查證、和原始計畫不同的地方

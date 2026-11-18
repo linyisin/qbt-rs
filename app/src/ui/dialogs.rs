@@ -8,7 +8,7 @@ use iced::widget::{button, checkbox, column, container, row, space, text_input, 
 use iced::{Alignment, Element, Length};
 
 use crate::app::{AddForm, App, Dialog, Message, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
-use crate::backend::PeerProtocol;
+use crate::backend::{EncryptionMode, PeerProtocol};
 use crate::format::UnitSystem;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
@@ -237,6 +237,23 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
                     ),
                 ]),
                 note("目前引擎的 μTP 還是實驗性的，可能讓速率不穩，所以預設只用 TCP。變更後要重新啟動 qbt-rs 才會生效。"),
+            ]
+            .spacing(size::SPACE_1)
+            .into(),
+        ));
+    }
+    if let Some(mode) = form.encryption {
+        // 對照 qBittorrent 的「選項 → BitTorrent → 加密模式」。
+        content = content.push(labeled(
+            "協定加密",
+            column![
+                segment(
+                    EncryptionMode::ALL
+                        .into_iter()
+                        .map(|m| (m.label(), mode == m, Message::SettingsEncryption(m)))
+                        .collect()
+                ),
+                note("「允許加密」會先試加密連線，對方不支援就改用一般連線；「要求加密」只和支援加密的使用者連線，可以找到的使用者會比較少。變更後要重新啟動 qbt-rs 才會生效。"),
             ]
             .spacing(size::SPACE_1)
             .into(),

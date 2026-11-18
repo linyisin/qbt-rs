@@ -27,6 +27,42 @@ use std::fmt;
 
 pub use queue::QueueSettings;
 
+/// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncryptionMode {
+    /// 連出去先試加密，對方不支援就改用明文；連進來的兩種都接受。
+    #[default]
+    Allow,
+    /// 只接受加密連線。
+    Require,
+    /// 只用明文。
+    Disable,
+}
+
+impl EncryptionMode {
+    pub const ALL: [EncryptionMode; 3] = [EncryptionMode::Allow, EncryptionMode::Require, EncryptionMode::Disable];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EncryptionMode::Allow => "允許加密",
+            EncryptionMode::Require => "要求加密",
+            EncryptionMode::Disable => "停用加密",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            EncryptionMode::Allow => "allow",
+            EncryptionMode::Require => "require",
+            EncryptionMode::Disable => "disable",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<EncryptionMode> {
+        EncryptionMode::ALL.into_iter().find(|m| m.key() == key)
+    }
+}
+
 /// 和 peer 連線用的協定，對應 qBittorrent「連線 → 對等連線協定」。
 ///
 /// 預設只用 TCP，和 qBittorrent 的預設（TCP 和 μTP）不同：librqbit 的 uTP 還是實驗性的，
@@ -152,6 +188,8 @@ pub enum Command {
     SetQueueSettings(QueueSettings),
     /// 和 peer 連線用的協定（重新啟動後生效）。
     SetPeerProtocol(PeerProtocol),
+    /// 協定加密模式（重新啟動後生效）。
+    SetEncryption(EncryptionMode),
 }
 
 /// 後端錯誤。訊息一律寫成「發生什麼事＋怎麼處理」，不直接顯示錯誤代碼或 Rust 的錯誤字串
@@ -262,6 +300,11 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 和 peer 連線用的協定（儲存的設定值）；後端不能選時回傳 `None`。
     fn peer_protocol(&self) -> Option<PeerProtocol> {
+        None
+    }
+
+    /// 協定加密模式（儲存的設定值）；後端不能選時回傳 `None`。
+    fn encryption(&self) -> Option<EncryptionMode> {
         None
     }
 

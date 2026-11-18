@@ -24,7 +24,8 @@ use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme}
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{
-    AddRequest, AddSource, BackendError, Capabilities, Command, PeerProtocol, QueueSettings, Revision, TorrentBackend,
+    AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
+    TorrentBackend,
 };
 use crate::format::UnitSystem;
 use crate::model::{
@@ -275,6 +276,8 @@ pub struct SettingsForm {
     pub queue: Option<QueueForm>,
     /// 和 peer 連線用的協定；後端不能選時是 `None`。
     pub peer_protocol: Option<PeerProtocol>,
+    /// 加密模式；後端不能選時是 `None`。
+    pub encryption: Option<EncryptionMode>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -375,6 +378,7 @@ pub enum Message {
     SettingsQueueEnabled(bool),
     SettingsQueueLimit(QueueLimit, String),
     SettingsPeerProtocol(PeerProtocol),
+    SettingsEncryption(EncryptionMode),
     DialogSubmit,
 
     SetTheme(ThemePref),
@@ -870,6 +874,11 @@ impl App {
             Message::SettingsPeerProtocol(protocol) => {
                 if let Some(Dialog::Settings(form)) = &mut self.dialog {
                     form.peer_protocol = Some(protocol);
+                }
+            }
+            Message::SettingsEncryption(mode) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.encryption = Some(mode);
                 }
             }
             Message::DialogSubmit => self.submit_dialog(),
@@ -1544,6 +1553,7 @@ impl App {
                 max_active: limit_text(q.max_active),
             }),
             peer_protocol: self.backend.peer_protocol(),
+            encryption: self.backend.encryption(),
         })
     }
 
@@ -1601,7 +1611,13 @@ impl App {
                     }
                     _ => Ok(()),
                 };
-                protocol.and_then(|()| match &form.queue {
+                let encryption = match form.encryption {
+                    Some(mode) if Some(mode) != self.backend.encryption() => {
+                        self.backend.execute(Command::SetEncryption(mode))
+                    }
+                    _ => Ok(()),
+                };
+                protocol.and(encryption).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -1861,6 +1877,11 @@ mod tests {
         let _ = app.update(Message::DialogSubmit);
         assert!(app.dialog.is_none());
         assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp));
+
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsEncryption(EncryptionMode::Require));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.backend.encryption(), Some(EncryptionMode::Require));
     }
 
     #[test]

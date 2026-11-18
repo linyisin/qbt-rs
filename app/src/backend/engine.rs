@@ -38,7 +38,8 @@ use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
 use super::rate::Rates;
 use super::store::{MetadataStore, TorrentMeta};
 use super::{
-    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, PeerProtocol, Revision, TorrentBackend,
+    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, Revision,
+    TorrentBackend,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
@@ -287,6 +288,8 @@ struct State {
     session_rates: Rates,
     /// 儲存的連線協定（下次啟動才生效；這次執行用的是啟動時讀到的值）。
     peer_protocol: PeerProtocol,
+    /// 儲存的加密模式（同上，下次啟動才生效）。
+    encryption: EncryptionMode,
 }
 
 impl State {
@@ -510,6 +513,11 @@ impl LibrqbitBackend {
             .and_then(|s| s.setting::<String>("peer_protocol"))
             .and_then(|k| PeerProtocol::from_key(&k))
             .unwrap_or_default();
+        let encryption = store
+            .as_ref()
+            .and_then(|s| s.setting::<String>("encryption"))
+            .and_then(|k| EncryptionMode::from_key(&k))
+            .unwrap_or_default();
 
         let mut state = State {
             store,
@@ -534,6 +542,7 @@ impl LibrqbitBackend {
             rates: HashMap::new(),
             session_rates: Rates::default(),
             peer_protocol,
+            encryption,
         };
         state.reload_labels();
 
@@ -552,7 +561,7 @@ impl LibrqbitBackend {
 
         let task = Arc::clone(&shared);
         shared.runtime.spawn(async move {
-            match create_session(&task.config, port, peer_protocol).await {
+            match create_session(&task.config, port, peer_protocol, encryption).await {
                 Ok(session) => {
                     let api = Api::new(Arc::clone(&session), None);
                     if task.engine.set(Engine { session, api }).is_ok() {
@@ -969,7 +978,21 @@ pub fn listener_mode(protocol: PeerProtocol) -> ListenerMode {
     }
 }
 
-async fn create_session(config: &EngineConfig, port: u16, protocol: PeerProtocol) -> Result<Arc<Session>, BackendError> {
+/// 加密模式 → librqbit（fork 補上的 MSE/PE）的加密政策。
+pub fn encryption_policy(mode: EncryptionMode) -> librqbit::EncryptionPolicy {
+    match mode {
+        EncryptionMode::Allow => librqbit::EncryptionPolicy::Enabled,
+        EncryptionMode::Require => librqbit::EncryptionPolicy::Required,
+        EncryptionMode::Disable => librqbit::EncryptionPolicy::Disabled,
+    }
+}
+
+async fn create_session(
+    config: &EngineConfig,
+    port: u16,
+    protocol: PeerProtocol,
+    encryption: EncryptionMode,
+) -> Result<Arc<Session>, BackendError> {
     let folder_error = |path: &std::path::Path, e: std::io::Error| {
         BackendError::new(
             format!("無法建立資料夾「{}」", path.display()),
@@ -1000,6 +1023,10 @@ async fn create_session(config: &EngineConfig, port: u16, protocol: PeerProtocol
             ..ListenerOptions::default()
         }),
         disable_local_service_discovery: !config.lsd,
+        connect: Some(librqbit::ConnectionOptions {
+            encryption: encryption_policy(encryption),
+            ..librqbit::ConnectionOptions::default()
+        }),
         client_name_and_version: Some(format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))),
         ..SessionOptions::default()
     };
@@ -1370,6 +1397,10 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().peer_protocol)
     }
 
+    fn encryption(&self) -> Option<EncryptionMode> {
+        Some(self.shared.lock().encryption)
+    }
+
     fn tags(&self) -> Vec<String> {
         self.shared.lock().tags.clone()
     }
@@ -1511,6 +1542,12 @@ impl TorrentBackend for LibrqbitBackend {
                 state.persist(|store| store.set_setting("peer_protocol", protocol.key()));
                 Ok(())
             }
+            Command::SetEncryption(mode) => {
+                let mut state = self.shared.lock();
+                state.encryption = mode;
+                state.persist(|store| store.set_setting("encryption", mode.key()));
+                Ok(())
+            }
             Command::SetAltSpeed(enabled) => {
                 let mut state = self.shared.lock();
                 state.limits.alt_enabled = enabled;
@@ -1632,6 +1669,17 @@ mod tests {
         }
         assert_eq!(PeerProtocol::from_key("??"), None);
         assert_eq!(PeerProtocol::default(), PeerProtocol::TcpOnly);
+    }
+
+    #[test]
+    fn encryption_modes_map_to_librqbit() {
+        use librqbit::EncryptionPolicy as P;
+        assert_eq!(encryption_policy(EncryptionMode::Allow), P::Enabled);
+        assert_eq!(encryption_policy(EncryptionMode::Require), P::Required);
+        assert_eq!(encryption_policy(EncryptionMode::Disable), P::Disabled);
+        for m in EncryptionMode::ALL {
+            assert_eq!(EncryptionMode::from_key(m.key()), Some(m));
+        }
     }
 
     #[test]
@@ -2090,6 +2138,8 @@ mod tests {
         // 連線協定：預設只用 TCP；改成 TCP 和 μTP，下次啟動才生效（下面重新啟動時檢查）。
         assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpOnly));
         backend.execute(Command::SetPeerProtocol(PeerProtocol::TcpAndUtp)).unwrap();
+        assert_eq!(backend.encryption(), Some(EncryptionMode::Allow), "預設同 qBittorrent：允許加密");
+        backend.execute(Command::SetEncryption(EncryptionMode::Require)).unwrap();
 
         // 「至少要下載一個檔案」。
         assert!(backend
@@ -2107,6 +2157,7 @@ mod tests {
         wait_for("引擎重新啟動", 20, || backend.is_ready().then_some(()));
         check(&backend, "重新啟動後優先度還在");
         assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
+        assert_eq!(backend.encryption(), Some(EncryptionMode::Require), "加密模式的設定也要保存");
 
         drop(backend);
         drop(guard);
@@ -2299,6 +2350,124 @@ mod tests {
 
         drop(backend);
         drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 協定加密（fork 補上的 MSE/PE）：qbt-rs 設成「要求加密」，從一個也要求加密的 librqbit 做種端下載。
+    /// 雙方都不接受明文，下載得完就表示設定真的傳進了引擎，資料也真的走加密連線。
+    /// 做種端的位址由本機的假 tracker 提供（不連外部網路）。
+    #[test]
+    fn required_encryption_downloads_from_encrypted_seeder() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = TempDir::new("engine-encryption");
+        let seed_dir = root.0.join("seed");
+        let download_dir = root.0.join("dl");
+        let data_dir = root.0.join("data");
+        std::fs::create_dir_all(&seed_dir).unwrap();
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let file = seed_dir.join("加密.bin");
+        let content: Vec<u8> = (0..200 * 1024u32).map(|i| (i.wrapping_mul(2_246_822_519) >> 9) as u8).collect();
+        std::fs::write(&file, &content).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let tracker = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let tracker_url = format!("http://127.0.0.1:{}/announce", tracker.local_addr().unwrap().port());
+
+        let (torrent_bytes, seeder) = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec![tracker_url.clone()],
+                piece_length: Some(16 * 1024),
+            };
+            let bytes = librqbit::create_torrent(&file, options, &spawner).await.unwrap().as_bytes().unwrap();
+            let seeder = Session::new_with_opts(
+                seed_dir.clone(),
+                SessionOptions {
+                    dht: None,
+                    persistence: None,
+                    listen: Some(ListenerOptions {
+                        mode: ListenerMode::TcpOnly,
+                        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                        ..ListenerOptions::default()
+                    }),
+                    connect: Some(librqbit::ConnectionOptions {
+                        encryption: librqbit::EncryptionPolicy::Required,
+                        ..librqbit::ConnectionOptions::default()
+                    }),
+                    disable_local_service_discovery: true,
+                    disable_trackers: true,
+                    ..SessionOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+            let handle = seeder
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes.clone()),
+                    Some(AddTorrentOptions { overwrite: true, disable_trackers: true, ..AddTorrentOptions::default() }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap();
+            handle.wait_until_completed().await.unwrap();
+            (bytes, seeder)
+        });
+        let seeder_port = seeder.listen_addr().unwrap().port();
+
+        // 假 tracker：回傳做種端的位址（compact 格式：4 bytes IP + 2 bytes 埠）。
+        rt.spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = tracker.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let mut body = b"d8:intervali1800e5:peers6:".to_vec();
+                    body.extend_from_slice(&[127, 0, 0, 1]);
+                    body.extend_from_slice(&seeder_port.to_be_bytes());
+                    body.push(b'e');
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                });
+            }
+        });
+
+        // 和使用者在設定頁選「要求加密」一樣：先寫進資料庫，啟動時讀取。
+        MetadataStore::open(&data_dir.join("qbt-rs.sqlite")).unwrap().set_setting("encryption", "require").unwrap();
+        let torrent_path = root.0.join("加密.torrent");
+        std::fs::write(&torrent_path, &torrent_bytes).unwrap();
+
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir,
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        assert_eq!(backend.encryption(), Some(EncryptionMode::Require));
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+            }))
+            .unwrap();
+        wait_for("經由加密連線下載完成", 60, || {
+            backend.poll(0).changed.into_iter().find(|t| t.progress >= 1.0 && t.total_downloaded > 0)
+        });
+        assert_eq!(std::fs::read(download_dir.join("加密.bin")).unwrap(), content, "下載的內容要完全一樣");
+
+        drop(backend);
+        drop(guard);
+        rt.block_on(seeder.stop());
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 }
