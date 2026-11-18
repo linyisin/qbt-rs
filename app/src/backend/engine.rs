@@ -38,8 +38,8 @@ use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
 use super::rate::Rates;
 use super::store::{MetadataStore, TorrentMeta};
 use super::{
-    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, Revision,
-    TorrentBackend,
+    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
+    PreviewFuture, Revision, TorrentBackend, TorrentPreview,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
@@ -165,6 +165,31 @@ pub fn priority_from_level(level: u8) -> DownloadPriority {
         _ => DownloadPriority::Normal,
     }
 }
+
+/// 新增來源 → librqbit 的 `AddTorrent`（連結格式不對或讀不到檔案時回報）。
+fn add_torrent_source(source: &AddSource) -> Result<AddTorrent<'static>, BackendError> {
+    match source {
+        AddSource::Url(url) => {
+            let url = url.trim();
+            let lower = url.to_lowercase();
+            let valid = lower.starts_with("magnet:") || lower.starts_with("http://") || lower.starts_with("https://");
+            if !valid {
+                return Err(BackendError::new(
+                    "這不是有效的磁力連結或網址",
+                    "請確認連結以 magnet: 或 http(s):// 開頭",
+                ));
+            }
+            Ok(AddTorrent::from_url(url.to_string()))
+        }
+        AddSource::File(path) => AddTorrent::from_local_filename(path.trim()).map_err(|e| {
+            BackendError::new(format!("讀不到檔案「{}」", path.trim()), "請確認路徑正確，而且是 .torrent 檔")
+                .with_detail(format!("{e:#}"))
+        }),
+    }
+}
+
+/// 預覽最多等多久（磁力連結要先從 DHT／tracker 找到 peer 才拿得到 metadata）。
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// librqbit 刪除 torrent 時會先把狀態取出（`take()`），這一瞬間讀狀態會得到「broken None state」。
 /// torrent 下一次輪詢就不見了，不是真的錯誤：不記錄、也不在列表上顯示成錯誤。
@@ -384,24 +409,10 @@ impl Shared {
             self.lock().pending_adds.push(request);
             return Ok(());
         };
-        let add = match &request.source {
-            AddSource::Url(url) => {
-                let url = url.trim();
-                let lower = url.to_lowercase();
-                let valid = lower.starts_with("magnet:") || lower.starts_with("http://") || lower.starts_with("https://");
-                if !valid {
-                    return Err(BackendError::new(
-                        "這不是有效的磁力連結或網址",
-                        "請確認連結以 magnet: 或 http(s):// 開頭",
-                    ));
-                }
-                AddTorrent::from_url(url.to_string())
-            }
-            AddSource::File(path) => AddTorrent::from_local_filename(path.trim()).map_err(|e| {
-                BackendError::new(format!("讀不到檔案「{}」", path.trim()), "請確認路徑正確，而且是 .torrent 檔")
-                    .with_detail(format!("{e:#}"))
-            })?,
-        };
+        let add = add_torrent_source(&request.source)?;
+        if request.only_files.as_ref().is_some_and(Vec::is_empty) {
+            return Err(BackendError::new("沒有勾選任何檔案", "請至少勾選一個要下載的檔案"));
+        }
         // 使用者選的「儲存到」是 qBittorrent 的 save path：多檔案的 torrent 仍要放在以 torrent 命名的
         // 子資料夾裡，所以用 fork 的 `save_path` 而不是 `output_folder`（後者會把檔案直接散在資料夾裡）。
         // 和預設下載資料夾相同時不傳，交給 librqbit 的預設行為。
@@ -410,6 +421,7 @@ impl Shared {
         let options = AddTorrentOptions {
             paused: request.stopped,
             save_path,
+            only_files: request.only_files.clone(),
             // 同 qBittorrent：資料夾裡已經有的檔案先檢查，能用的部分就不必重新下載。
             overwrite: true,
             ..AddTorrentOptions::default()
@@ -1393,6 +1405,53 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().queue)
     }
 
+    fn preview(&self, source: AddSource) -> PreviewFuture {
+        let session = self.shared.engine.get().map(|e| Arc::clone(&e.session));
+        Box::pin(async move {
+            let session = session.ok_or_else(not_ready)?;
+            let add = add_torrent_source(&source)?;
+            // list_only：librqbit 只取得 metadata、不加入 torrent。
+            let options = AddTorrentOptions { list_only: true, ..AddTorrentOptions::default() };
+            let response = tokio::time::timeout(PREVIEW_TIMEOUT, session.add_torrent(add, Some(options)))
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        "等了很久還是拿不到這個 torrent 的檔案清單",
+                        "可能目前沒有人分享，請稍後再試；也可以直接按「新增」下載全部檔案",
+                    )
+                })?
+                .map_err(|e| {
+                    BackendError::new("無法讀取這個 torrent 的檔案清單", "請確認連結或檔案正確、網路連線正常")
+                        .with_detail(format!("{e:#}"))
+                })?;
+            match response {
+                // librqbit 的 list_only 先於「已經在清單裡」的檢查，所以要自己查（同 qBittorrent 在新增
+                // 對話框就提示）。
+                AddTorrentResponse::ListOnly(list) if session.get(TorrentIdOrHash::Hash(list.info_hash)).is_some() => {
+                    Err(BackendError::new("這個 torrent 已經在清單裡了", "不需要再新增一次"))
+                }
+                AddTorrentResponse::ListOnly(list) => {
+                    let name = list.info.name().map(|n| n.into_owned()).unwrap_or_else(|| list.info_hash.as_string());
+                    let files = list
+                        .info
+                        .iter_file_details()
+                        .enumerate()
+                        .filter(|(_, fd)| !fd.attrs().padding)
+                        .map(|(index, fd)| PreviewFile { index, path: fd.filename.to_vec().join("/"), size: fd.len })
+                        .collect();
+                    Ok(TorrentPreview { name, files })
+                }
+                AddTorrentResponse::AlreadyManaged(..) => {
+                    Err(BackendError::new("這個 torrent 已經在清單裡了", "不需要再新增一次"))
+                }
+                AddTorrentResponse::Added(..) => Err(BackendError::new(
+                    "讀取檔案清單時意外加入了這個 torrent",
+                    "請到清單裡確認，需要的話把它移除",
+                )),
+            }
+        })
+    }
+
     fn peer_protocol(&self) -> Option<PeerProtocol> {
         Some(self.shared.lock().peer_protocol)
     }
@@ -1777,6 +1836,7 @@ mod tests {
             category: String::new(),
             tags: vec![],
             stopped: false,
+            only_files: None,
         }));
         assert!(bad.unwrap_err().message().contains('請'));
 
@@ -1787,6 +1847,7 @@ mod tests {
                 category: "測試/引擎".into(),
                 tags: vec!["整合測試".into()],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
 
@@ -1923,6 +1984,7 @@ mod tests {
                     category: String::new(),
                     tags: vec![],
                     stopped: false,
+                    only_files: None,
                 }))
                 .unwrap();
         }
@@ -1999,6 +2061,7 @@ mod tests {
                     category: String::new(),
                     tags: vec![],
                     stopped: false,
+                    only_files: None,
                 }))
                 .unwrap();
             let id = wait_for("加入", 20, || {
@@ -2096,10 +2159,18 @@ mod tests {
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
         let files = wait_for("檔案清單", 20, || Some(backend.files(&id)).filter(|f| f.len() == 3));
+
+        // 新增前預覽：本機 .torrent 檔不用等網路。已經在清單裡的要說明，不能重複加入。
+        drop(guard);
+        let preview = rt.block_on(backend.preview(AddSource::File(torrent_path.display().to_string())));
+        let guard = rt.enter();
+        let error = preview.unwrap_err();
+        assert!(error.what.contains("已經在清單裡"), "{error:?}");
         let index = |name: &str| files.iter().find(|f| f.path.ends_with(name)).unwrap().index;
         let (one, two, three) = (index("一.bin"), index("二.bin"), index("三.bin"));
 
@@ -2204,6 +2275,7 @@ mod tests {
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
         let seeding = wait_for("找到現有的檔案並做種", 30, || {
@@ -2326,6 +2398,7 @@ mod tests {
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
 
@@ -2458,6 +2531,7 @@ mod tests {
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
         wait_for("經由加密連線下載完成", 60, || {
@@ -2468,6 +2542,67 @@ mod tests {
         drop(backend);
         drop(guard);
         rt.block_on(seeder.stop());
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 新增前選檔案：預覽 .torrent 的檔案清單（不會加入），再只勾兩個檔案新增。
+    #[test]
+    fn preview_and_add_only_selected_files() {
+        let root = TempDir::new("engine-preview");
+        let source = root.0.join("source").join("合輯");
+        std::fs::create_dir_all(&source).unwrap();
+        for (i, name) in ["甲.bin", "乙.bin", "丙.bin"].iter().enumerate() {
+            std::fs::write(source.join(name), vec![i as u8 + 1; 40 * 1024]).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16 * 1024) };
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("合輯.torrent");
+        std::fs::write(&torrent_path, &bytes).unwrap();
+
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("dl"),
+            data_dir: root.0.join("data"),
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        drop(guard);
+        let preview = rt.block_on(backend.preview(AddSource::File(torrent_path.display().to_string()))).unwrap();
+        let guard = rt.enter();
+        assert_eq!(preview.name, "合輯");
+        assert_eq!(preview.files.len(), 3);
+        assert_eq!(preview.total_size(), 3 * 40 * 1024);
+        assert!(backend.poll(0).changed.is_empty(), "預覽不能把 torrent 加進清單");
+
+        let index = |name: &str| preview.files.iter().find(|f| f.path.ends_with(name)).unwrap().index;
+        let keep = vec![index("甲.bin"), index("丙.bin")];
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: Some(keep.clone()),
+            }))
+            .unwrap();
+        let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
+        let (_, handle) = wait_for("引擎有這個 torrent", 20, || backend.handle(&id).ok());
+        let only: HashSet<usize> = wait_for("only_files", 20, || handle.only_files()).into_iter().collect();
+        assert_eq!(only, keep.iter().copied().collect());
+        let files = wait_for("檔案清單", 20, || Some(backend.files(&id)).filter(|f| f.len() == 3));
+        let skipped = files.iter().find(|f| f.path.ends_with("乙.bin")).unwrap();
+        assert_eq!(skipped.priority, DownloadPriority::Ignored);
+
+        drop(backend);
+        drop(guard);
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 }

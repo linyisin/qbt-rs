@@ -18,7 +18,7 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, QueueSettings};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -814,36 +814,10 @@ impl Inner {
     }
 
     fn add(&mut self, request: AddRequest) -> Result<(), BackendError> {
-        let (name, is_magnet) = match &request.source {
-            AddSource::Url(url) => {
-                let url = url.trim();
-                if url.is_empty() {
-                    return Err(BackendError::new("沒有輸入連結", "請貼上磁力連結或 .torrent 檔的網址"));
-                }
-                let is_magnet = url.starts_with("magnet:");
-                if !is_magnet && !url.starts_with("http://") && !url.starts_with("https://") {
-                    return Err(BackendError::new(
-                        "這不是有效的連結",
-                        "請確認是以 magnet:、http:// 或 https:// 開頭",
-                    ));
-                }
-                let name = url
-                    .split(['?', '&'])
-                    .find_map(|part| part.strip_prefix("dn="))
-                    .map(|dn| dn.replace('+', " "))
-                    .filter(|dn| !dn.is_empty())
-                    .unwrap_or_else(|| url.chars().take(60).collect());
-                (name, is_magnet)
-            }
-            AddSource::File(path) => {
-                let path = path.trim();
-                if !path.to_ascii_lowercase().ends_with(".torrent") {
-                    return Err(BackendError::new("這不是 .torrent 檔", "請選擇副檔名為 .torrent 的檔案"));
-                }
-                let stem = path.rsplit(['\\', '/']).next().unwrap_or(path);
-                (stem.trim_end_matches(".torrent").to_string(), false)
-            }
-        };
+        let (name, is_magnet) = source_name(&request.source)?;
+        if request.only_files.as_ref().is_some_and(Vec::is_empty) {
+            return Err(BackendError::new("沒有勾選任何檔案", "請至少勾選一個要下載的檔案"));
+        }
 
         self.revision += 1;
         let index = self.torrents.len();
@@ -863,6 +837,27 @@ impl Inner {
         torrent.snap.active_time_secs = 0;
         torrent.snap.seeding_time_secs = 0;
         torrent.snap.stopped = request.stopped;
+        // 新增前選了檔案：檔案清單換成預覽時看到的那一份，沒勾的設成「不下載」。
+        if let Some(selected) = &request.only_files {
+            let preview = preview_files(&torrent.snap.name);
+            torrent.snap.total_size = preview.iter().map(|f| f.size).sum();
+            torrent.snap.wanted_size = preview.iter().filter(|f| selected.contains(&f.index)).map(|f| f.size).sum();
+            torrent.files = preview
+                .into_iter()
+                .map(|f| {
+                    let wanted = selected.contains(&f.index);
+                    FileEntry {
+                        index: f.index,
+                        path: f.path,
+                        size: f.size,
+                        progress: 0.0,
+                        priority: if wanted { DownloadPriority::Normal } else { DownloadPriority::Ignored },
+                        remaining: if wanted { f.size } else { 0 },
+                        availability: None,
+                    }
+                })
+                .collect();
+        }
         torrent.metadata_secs = Some(if is_magnet { 6 } else { 0 });
         torrent.changed_at = self.revision;
         if !torrent.snap.category.is_empty() && self.categories.insert(torrent.snap.category.clone()) {
@@ -880,6 +875,60 @@ impl Inner {
         self.update_session();
         Ok(())
     }
+}
+
+/// 新增來源 → (顯示名稱, 是不是磁力連結)。格式不對時回報「發生什麼事＋怎麼處理」。
+fn source_name(source: &AddSource) -> Result<(String, bool), BackendError> {
+    match source {
+        AddSource::Url(url) => {
+            let url = url.trim();
+            if url.is_empty() {
+                return Err(BackendError::new("沒有輸入連結", "請貼上磁力連結或 .torrent 檔的網址"));
+            }
+            let is_magnet = url.starts_with("magnet:");
+            if !is_magnet && !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(BackendError::new("這不是有效的連結", "請確認是以 magnet:、http:// 或 https:// 開頭"));
+            }
+            let name = url
+                .split(['?', '&'])
+                .find_map(|part| part.strip_prefix("dn="))
+                .map(|dn| dn.replace('+', " "))
+                .filter(|dn| !dn.is_empty())
+                .unwrap_or_else(|| url.chars().take(60).collect());
+            Ok((name, is_magnet))
+        }
+        AddSource::File(path) => {
+            let path = path.trim();
+            if !path.to_ascii_lowercase().ends_with(".torrent") {
+                return Err(BackendError::new("這不是 .torrent 檔", "請選擇副檔名為 .torrent 的檔案"));
+            }
+            let stem = path.rsplit(['\\', '/']).next().unwrap_or(path);
+            Ok((stem.trim_end_matches(".torrent").to_string(), false))
+        }
+    }
+}
+
+/// 假資料的預覽檔案清單：由名稱決定（同一個名稱每次都一樣），新增時沿用同一份。
+pub fn preview_files(name: &str) -> Vec<PreviewFile> {
+    let seed = name.bytes().fold(1469598103934665603u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+    let entries = [
+        ("正片/第 01 集.mkv", 900),
+        ("正片/第 02 集.mkv", 870),
+        ("正片/第 03 集.mkv", 910),
+        ("字幕/繁體中文.srt", 1),
+        ("附加內容/幕後花絮.mp4", 320),
+        ("附加內容/海報.jpg", 2),
+        ("說明.txt", 0),
+    ];
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (path, mib))| PreviewFile {
+            index,
+            path: format!("{name}/{path}"),
+            size: (*mib as u64 * MIB + (seed >> (index * 7)) % (MIB / 2)).max(1024),
+        })
+        .collect()
 }
 
 /// 由種子產生固定的假 peer 清單。
@@ -1015,6 +1064,12 @@ impl TorrentBackend for MockBackend {
 
     fn default_save_path(&self) -> String {
         SAVE_ROOT.to_string()
+    }
+
+    fn preview(&self, source: AddSource) -> PreviewFuture {
+        // 假資料：馬上回傳（真正的引擎遇到磁力連結要先從網路取得 metadata）。
+        let result = source_name(&source).map(|(name, _)| TorrentPreview { files: preview_files(&name), name });
+        Box::pin(async move { result })
     }
 
     fn queue_settings(&self) -> Option<QueueSettings> {
@@ -1409,6 +1464,7 @@ mod tests {
                 category: "書籍".into(),
                 tags: vec![],
                 stopped: false,
+                only_files: None,
             }))
             .unwrap();
         let added = all(&backend).into_iter().find(|t| t.name == "測試 檔案").expect("應該新增了一筆");
@@ -1426,7 +1482,7 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false };
+        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false , only_files: None};
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());

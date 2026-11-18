@@ -143,7 +143,35 @@ pub struct AddRequest {
     pub tags: Vec<String>,
     /// 加入後不要自動開始。
     pub stopped: bool,
+    /// 只下載這些檔案（`preview` 回傳的檔案編號）；`None` 表示全部下載。
+    pub only_files: Option<Vec<usize>>,
 }
+
+/// 新增前預覽的一個檔案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewFile {
+    /// 檔案編號（新增時 `AddRequest::only_files` 用）。
+    pub index: usize,
+    /// torrent 內的相對路徑，以 `/` 分隔。
+    pub path: String,
+    pub size: u64,
+}
+
+/// 新增前預覽的 torrent 內容（新增對話框的檔案清單，對應 qBittorrent 的「新增 torrent」對話框）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TorrentPreview {
+    pub name: String,
+    pub files: Vec<PreviewFile>,
+}
+
+impl TorrentPreview {
+    pub fn total_size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// `preview` 的結果：GUI 用 `Task::perform` 在背景執行，不會卡住畫面。
+pub type PreviewFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<TorrentPreview, BackendError>> + Send>>;
 
 /// GUI 對後端下的指令。
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +320,13 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 預設儲存路徑。
     fn default_save_path(&self) -> String;
+
+    /// 取得 torrent 的檔案清單但不加入（新增對話框讓使用者先選要下載哪些檔案）。
+    /// 磁力連結要先從網路取得 metadata，可能要一段時間。
+    fn preview(&self, source: AddSource) -> PreviewFuture {
+        let _ = source;
+        Box::pin(async { Err(BackendError::unsupported("新增前選擇檔案")) })
+    }
 
     /// 佇列設定；後端沒有佇列時回傳 `None`（設定頁就不顯示佇列的區塊）。
     fn queue_settings(&self) -> Option<QueueSettings> {

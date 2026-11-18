@@ -4,22 +4,26 @@
 // 所有對話框都可以用 Esc 或「取消」關閉，Enter 送出。
 // 錯誤訊息不在對話框裡另外顯示：送出失敗時 App 保留對話框與輸入內容，訊息出現在狀態列上方的訊息列。
 
-use iced::widget::{button, checkbox, column, container, row, space, text_input, Column as Col, Row};
+use std::collections::BTreeSet;
+
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text_input, Column as Col, Row};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{AddForm, App, Dialog, Message, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
-use crate::backend::{EncryptionMode, PeerProtocol};
-use crate::format::UnitSystem;
+use crate::app::{AddForm, App, Dialog, Message, PreviewState, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
+use crate::backend::{EncryptionMode, PeerProtocol, TorrentPreview};
+use crate::format::{self, UnitSystem};
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
-use super::widgets::{body, heading, icon_button, note, primary_button, secondary_button, small};
+use super::widgets::{
+    body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, small_number, tip,
+};
 
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
     match dialog {
-        Dialog::AddLink(form) => add(form, true),
-        Dialog::AddFile(form) => add(form, false),
+        Dialog::AddLink(form) => add(form, true, app.settings.units),
+        Dialog::AddFile(form) => add(form, false, app.settings.units),
         Dialog::ConfirmRemove { ids, delete_files } => {
             let names: Vec<&str> = ids.iter().filter_map(|id| app.torrent(id)).map(|t| t.name.as_str()).collect();
             confirm_remove(names, *delete_files)
@@ -38,6 +42,16 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
 
 /// 對話框外框：標題列（標題＋關閉按鈕）、內容、右下角按鈕列。
 fn frame<'a>(title: &'a str, content: Element<'a, Message>, buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    frame_sized(title, content, buttons, size::DIALOG_WIDTH)
+}
+
+/// 同 `frame`，但可以指定寬度（新增對話框要放檔案清單，比較寬）。
+fn frame_sized<'a>(
+    title: &'a str,
+    content: Element<'a, Message>,
+    buttons: Vec<Element<'a, Message>>,
+    width: f32,
+) -> Element<'a, Message> {
     let header = row![heading(title).width(Length::Fill), icon_button(Icon::Close, "關閉（Esc）", Some(Message::CloseDialog))]
         .align_y(Alignment::Center);
     let actions = Row::with_children(buttons).spacing(size::SPACE_2);
@@ -45,7 +59,7 @@ fn frame<'a>(title: &'a str, content: Element<'a, Message>, buttons: Vec<Element
         column![header, content, row![space().width(Length::Fill), actions]]
             .spacing(size::SPACE_4),
     )
-    .width(Length::Fixed(size::DIALOG_WIDTH))
+    .width(Length::Fixed(width))
     .padding(size::SPACE_6)
     .style(theme::dialog)
     .into()
@@ -84,20 +98,44 @@ fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) ->
 
 // ───────────────────────────── 新增 torrent ─────────────────────────────
 
-fn add(form: &AddForm, link: bool) -> Element<'_, Message> {
+/// 新增對話框的寬度：要放檔案清單（路徑＋大小）。
+const ADD_DIALOG_WIDTH: f32 = 640.0;
+/// 檔案清單最多佔多高，超過就捲動。
+const FILE_LIST_MAX_HEIGHT: f32 = 240.0;
+
+fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
     let (title, source_name, placeholder) = if link {
         ("新增 torrent 連結", "磁力連結或 .torrent 網址", "magnet:?xt=urn:btih:…")
     } else {
         // 原生的檔案選擇視窗之後再加（需要另外的 crate），目前先輸入路徑。
         ("新增 torrent 檔案", ".torrent 檔案的路徑", "/home/使用者/下載/example.torrent")
     };
-    let can_submit = !form.source.trim().is_empty();
-    frame(
+    let has_source = !form.source.trim().is_empty();
+    let nothing_selected = matches!(&form.preview, PreviewState::Ready { selected, .. } if selected.is_empty());
+    let can_submit = has_source && !nothing_selected && form.preview != PreviewState::Loading;
+
+    // 來源欄按 Enter 是讀取檔案清單（同 qBittorrent 先看內容再決定），按「新增」才加入。
+    let source = text_input(placeholder, &form.source)
+        .id(DIALOG_INPUT_ID)
+        .on_input(Message::DialogSource)
+        .on_submit(Message::AddLoadFiles)
+        .font(theme::FONT_UI)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+
+    frame_sized(
         title,
         column![
-            labeled(source_name, input(placeholder, &form.source, Message::DialogSource, true)),
-            labeled("儲存到", input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false)),
-            labeled("分類", input("不分類", &form.category, Message::DialogCategory, false)),
+            labeled(source_name, source.into()),
+            files_section(form, has_source, units),
+            row![
+                container(labeled("儲存到", input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false)))
+                    .width(Length::FillPortion(3)),
+                container(labeled("分類", input("不分類", &form.category, Message::DialogCategory, false)))
+                    .width(Length::FillPortion(2)),
+            ]
+            .spacing(size::SPACE_3),
             check("加入後立即開始", form.start, Message::DialogStart),
         ]
         .spacing(size::SPACE_3)
@@ -106,7 +144,100 @@ fn add(form: &AddForm, link: bool) -> Element<'_, Message> {
             secondary_button("取消", Some(Message::CloseDialog)),
             primary_button("新增", can_submit.then_some(Message::DialogSubmit)),
         ],
+        ADD_DIALOG_WIDTH,
     )
+}
+
+/// 「要下載的檔案」區塊：依讀取狀態顯示按鈕、讀取中、錯誤或勾選清單。
+fn files_section(form: &AddForm, has_source: bool, units: UnitSystem) -> Element<'_, Message> {
+    let body: Element<'_, Message> = match &form.preview {
+        PreviewState::NotLoaded => column![
+            row![secondary_button("讀取檔案清單", has_source.then_some(Message::AddLoadFiles))],
+            note("讀取後可以勾選要下載哪些檔案；不讀取的話會下載全部檔案。在上面的欄位按 Enter 也會讀取。"),
+        ]
+        .spacing(size::SPACE_1)
+        .into(),
+        PreviewState::Loading => row![
+            icon(Icon::Hourglass, size::ICON_SMALL, IconTone::Secondary),
+            note("正在讀取檔案清單…磁力連結要先從網路取得 torrent 的資訊，可能要一點時間。"),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center)
+        .into(),
+        PreviewState::Failed(message) => column![
+            row![
+                icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                small(message.as_str()).style(theme::status_text(StatusGroup::Error)),
+            ]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center),
+            row![secondary_button("重試", Some(Message::AddLoadFiles))],
+        ]
+        .spacing(size::SPACE_2)
+        .into(),
+        PreviewState::Ready { preview, selected } => file_list(preview, selected, units),
+    };
+    labeled("要下載的檔案", body)
+}
+
+fn file_list<'a>(preview: &'a TorrentPreview, selected: &'a BTreeSet<usize>, units: UnitSystem) -> Element<'a, Message> {
+    let chosen: u64 = preview.files.iter().filter(|f| selected.contains(&f.index)).map(|f| f.size).sum();
+    let summary = format!(
+        "已勾選 {}／{} 個檔案，共 {}／{}",
+        selected.len(),
+        preview.files.len(),
+        format::format_size(Some(chosen), units),
+        format::format_size(Some(preview.total_size()), units),
+    );
+    let all = selected.len() == preview.files.len();
+    // 一個都沒勾時用錯誤色提醒（「新增」按鈕也會停用）。
+    let summary = small(summary).width(Length::Fill);
+    let summary =
+        if selected.is_empty() { summary.style(theme::status_text(StatusGroup::Error)) } else { summary.style(theme::text_secondary) };
+    let header = row![
+        summary,
+        secondary_button("全選", (!all).then_some(Message::AddSelectAll(true))),
+        secondary_button("全不選", (!selected.is_empty()).then_some(Message::AddSelectAll(false))),
+    ]
+    .spacing(size::SPACE_2)
+    .align_y(Alignment::Center);
+
+    // 路徑欄可用寬度：對話框寬度扣掉內距、核取方塊、大小欄與捲軸。
+    let path_width = ADD_DIALOG_WIDTH - size::SPACE_6 * 2.0 - size::ICON - size::SPACE_2 * 3.0 - 96.0 - size::SCROLLBAR;
+    let mut rows: Col<'a, Message> = column![].spacing(2.0);
+    for file in &preview.files {
+        let index = file.index;
+        let (shown, cut) = ellipsize(&file.path, path_width, size::TEXT_TABLE, false);
+        let name: Element<'a, Message> = if cut {
+            tip(label(shown.into_owned()), file.path.as_str(), iced::widget::tooltip::Position::FollowCursor)
+        } else {
+            label(shown.into_owned()).into()
+        };
+        rows = rows.push(
+            row![
+                checkbox(selected.contains(&index))
+                    .on_toggle(move |_| Message::AddToggleFile(index))
+                    .size(size::ICON_SMALL)
+                    .style(theme::check),
+                container(name).width(Length::Fill),
+                container(small_number(format::format_size(Some(file.size), units))).width(Length::Fixed(96.0)).align_x(Alignment::End),
+            ]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center)
+            .height(Length::Fixed(size::ROW_HEIGHT - 4.0)),
+        );
+    }
+    let list = container(
+        scrollable(container(rows).padding([size::SPACE_1, size::SPACE_2]))
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
+            ))
+            .style(theme::scrollbar),
+    )
+    .max_height(FILE_LIST_MAX_HEIGHT)
+    .style(theme::surface(theme::Surface::List));
+
+    column![header, list].spacing(size::SPACE_2).into()
 }
 
 // ───────────────────────────── 確認移除 ─────────────────────────────

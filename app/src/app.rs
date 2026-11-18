@@ -25,7 +25,7 @@ use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{
     AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
-    TorrentBackend,
+    TorrentBackend, TorrentPreview,
 };
 use crate::format::UnitSystem;
 use crate::model::{
@@ -250,6 +250,23 @@ pub struct AddForm {
     pub save_path: String,
     pub category: String,
     pub start: bool,
+    /// 檔案清單（讀取之後才能選要下載哪些檔案；沒讀取就下載全部）。
+    pub preview: PreviewState,
+    /// 每次讀取加一；結果回來時比對，來源改過之後的舊結果就丟掉。
+    pub preview_request: u64,
+}
+
+/// 新增對話框裡的檔案清單。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PreviewState {
+    /// 還沒讀取：新增時下載全部檔案。
+    #[default]
+    NotLoaded,
+    Loading,
+    /// 讀到了；`selected` 是勾選的檔案編號。
+    Ready { preview: TorrentPreview, selected: BTreeSet<usize> },
+    /// 讀取失敗的說明（「發生什麼事＋怎麼處理」）。
+    Failed(String),
 }
 
 /// 設定頁裡佇列區塊的輸入內容（數字先存成文字，送出時才檢查）。
@@ -375,6 +392,12 @@ pub enum Message {
     DialogStart(bool),
     DialogDeleteFiles(bool),
     DialogValue(String),
+    /// 讀取新增對話框裡那個來源的檔案清單。
+    AddLoadFiles,
+    AddPreviewLoaded(u64, Result<TorrentPreview, BackendError>),
+    AddToggleFile(usize),
+    /// 全選（true）或全不選（false）。
+    AddSelectAll(bool),
     SettingsQueueEnabled(bool),
     SettingsQueueLimit(QueueLimit, String),
     SettingsPeerProtocol(PeerProtocol),
@@ -567,6 +590,7 @@ impl App {
                 category: String::new(),
                 tags: Vec::new(),
                 stopped: false,
+                only_files: None,
             };
             if let Err(error) = app.backend.execute(Command::Add(request)) {
                 app.report(&error);
@@ -581,7 +605,14 @@ impl App {
         }
         if let Some(start) = options.dialog {
             let dialog = match start {
-                StartDialog::AddLink => Some(app.new_add_dialog(true)),
+                StartDialog::AddLink => {
+                    // 截圖檢查用：填一個範例磁力連結，開啟後自動讀取檔案清單。
+                    let mut dialog = app.new_add_dialog(true);
+                    if let Dialog::AddLink(form) = &mut dialog {
+                        form.source = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=範例影集".into();
+                    }
+                    Some(dialog)
+                }
                 StartDialog::Remove => {
                     let ids = app.selected_ids();
                     (!ids.is_empty()).then_some(Dialog::ConfirmRemove { ids, delete_files: true })
@@ -593,6 +624,9 @@ impl App {
         }
 
         let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
+        if options.dialog == Some(StartDialog::AddLink) {
+            tasks.push(app.update(Message::AddLoadFiles));
+        }
         if app.screenshot.is_some() {
             tasks.push(Task::perform(
                 async { tokio::time::sleep(Duration::from_millis(2500)).await },
@@ -828,7 +862,58 @@ impl App {
             Message::CloseDialog => self.dialog = None,
             Message::DialogSource(text) => {
                 if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if form.source != text {
+                        // 來源改了，之前讀到的檔案清單不再適用。
+                        form.preview = PreviewState::NotLoaded;
+                        form.preview_request += 1;
+                    }
                     form.source = text;
+                }
+            }
+            Message::AddLoadFiles => {
+                if let Some(dialog @ (Dialog::AddLink(_) | Dialog::AddFile(_))) = &mut self.dialog {
+                    let link = matches!(dialog, Dialog::AddLink(_));
+                    let (Dialog::AddLink(form) | Dialog::AddFile(form)) = dialog else { unreachable!() };
+                    let source = form.source.trim().to_string();
+                    if source.is_empty() || form.preview == PreviewState::Loading {
+                        return Task::none();
+                    }
+                    form.preview = PreviewState::Loading;
+                    form.preview_request += 1;
+                    let request = form.preview_request;
+                    let source = if link { AddSource::Url(source) } else { AddSource::File(source) };
+                    return Task::perform(self.backend.preview(source), move |result| {
+                        Message::AddPreviewLoaded(request, result)
+                    });
+                }
+            }
+            Message::AddPreviewLoaded(request, result) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if form.preview_request == request {
+                        form.preview = match result {
+                            Ok(preview) => {
+                                let selected = preview.files.iter().map(|f| f.index).collect();
+                                PreviewState::Ready { preview, selected }
+                            }
+                            Err(error) => PreviewState::Failed(error.message()),
+                        };
+                    }
+                }
+            }
+            Message::AddToggleFile(index) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if let PreviewState::Ready { selected, .. } = &mut form.preview {
+                        if !selected.remove(&index) {
+                            selected.insert(index);
+                        }
+                    }
+                }
+            }
+            Message::AddSelectAll(all) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if let PreviewState::Ready { preview, selected } = &mut form.preview {
+                        *selected = if all { preview.files.iter().map(|f| f.index).collect() } else { BTreeSet::new() };
+                    }
                 }
             }
             Message::DialogSavePath(text) => {
@@ -1563,6 +1648,7 @@ impl App {
             save_path: self.backend.default_save_path(),
             category: self.filter.category.clone().unwrap_or_default(),
             start: true,
+            ..AddForm::default()
         };
         if link {
             Dialog::AddLink(form)
@@ -1592,12 +1678,20 @@ impl App {
                 } else {
                     AddSource::File(form.source.clone())
                 };
+                // 讀了檔案清單就只下載勾選的；全部都勾等於不限制。
+                let only_files = match &form.preview {
+                    PreviewState::Ready { preview, selected } if selected.len() < preview.files.len() => {
+                        Some(selected.iter().copied().collect())
+                    }
+                    _ => None,
+                };
                 self.backend.execute(Command::Add(AddRequest {
                     source,
                     save_path: form.save_path.clone(),
                     category: form.category.trim().to_string(),
                     tags: Vec::new(),
                     stopped: !form.start,
+                    only_files,
                 }))
             }
             Dialog::ConfirmRemove { ids, delete_files } => {
@@ -1891,6 +1985,75 @@ mod tests {
         assert_eq!(parse_limit(""), Some(None));
         assert_eq!(parse_limit("-2"), None);
         assert_eq!(parse_limit("x"), None);
+    }
+
+    /// 執行 `preview` 的 future（假資料後端馬上就有結果），模擬 Task::perform 回來的訊息。
+    fn load_preview(app: &mut App) -> u64 {
+        let _ = app.update(Message::AddLoadFiles);
+        let (request, source) = match &app.dialog {
+            Some(Dialog::AddLink(form)) => {
+                assert_eq!(form.preview, PreviewState::Loading);
+                (form.preview_request, AddSource::Url(form.source.clone()))
+            }
+            other => panic!("要是新增連結對話框：{other:?}"),
+        };
+        let result = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(app.backend.preview(source));
+        let _ = app.update(Message::AddPreviewLoaded(request, result));
+        request
+    }
+
+    #[test]
+    fn choose_files_before_adding() {
+        let mut app = app(10);
+        let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=影集".into()));
+        load_preview(&mut app);
+        let Some(Dialog::AddLink(AddForm { preview: PreviewState::Ready { preview, selected }, .. })) = app.dialog.clone()
+        else {
+            panic!("要讀到檔案清單");
+        };
+        assert_eq!(selected.len(), preview.files.len(), "預設全部勾選");
+
+        // 不要花絮和海報（編號 4、5）。
+        let _ = app.update(Message::AddToggleFile(4));
+        let _ = app.update(Message::AddToggleFile(5));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "新增成功後關閉對話框：{:?}", app.notice);
+        let added = app.torrents.values().find(|t| t.name == "影集").expect("要加進清單").id.clone();
+        let files = app.backend.files(&added);
+        assert_eq!(files.len(), preview.files.len());
+        for f in &files {
+            let expected = if f.index == 4 || f.index == 5 { DownloadPriority::Ignored } else { DownloadPriority::Normal };
+            assert_eq!(f.priority, expected, "{}", f.path);
+        }
+    }
+
+    #[test]
+    fn stale_previews_and_empty_selection() {
+        let mut app = app(10);
+        let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=甲".into()));
+        let _ = app.update(Message::AddLoadFiles);
+        let old = match &app.dialog {
+            Some(Dialog::AddLink(form)) => form.preview_request,
+            _ => unreachable!(),
+        };
+        // 讀取中改了來源：舊的結果回來時要丟掉。
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:def&dn=乙".into()));
+        let stale = TorrentPreview { name: "甲".into(), files: vec![] };
+        let _ = app.update(Message::AddPreviewLoaded(old, Ok(stale)));
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(form)) if form.preview == PreviewState::NotLoaded));
+
+        // 全不選再按新增：說明原因、保留對話框。
+        load_preview(&mut app);
+        let _ = app.update(Message::AddSelectAll(false));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some());
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("請")), "{:?}", app.notice);
+        // 全選回來就能新增，而且是「全部下載」（不帶 only_files）。
+        let _ = app.update(Message::AddSelectAll(true));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
     }
 
     #[test]
