@@ -1003,7 +1003,7 @@ mod tests {
     #[test]
     fn dark_theme_is_dark_gray_not_black() {
         let [r, g, b, _] = DARK.bg_base.into_rgba8();
-        assert!(r >= 0x12 && r <= 0x1E && r == g && g == b, "深色底色要在 #121212–#1E1E1E 之間");
+        assert!((0x12..=0x1E).contains(&r) && r == g && g == b, "深色底色要在 #121212–#1E1E1E 之間");
         assert!(DARK.is_dark && !LIGHT.is_dark);
         assert!(relative_luminance(DARK.text_primary) < 1.0, "深色主題的文字不用純白");
     }

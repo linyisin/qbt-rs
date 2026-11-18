@@ -13,7 +13,7 @@
 // 佇列（含強制開始）在 App 層實作（`queue.rs`）：librqbit 只負責暫停與執行，誰該執行由這裡決定。
 //
 // 目前做不到、在 `Capabilities` 標成不支援的功能（里程碑 5 會在 fork 裡補）：
-//   個別 torrent 限速、強制重新宣告、Tracker 狀態（librqbit 只存網址）。
+//   個別 torrent 限速、強制重新宣告。
 //
 // 檔案優先度：「不下載」用 librqbit 的 only_files；一般／高／最高用 fork 新增的
 // `update_file_priorities`（決定先下載哪些檔案）。librqbit 不保存優先度，所以存在資料庫，
@@ -40,7 +40,7 @@ use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, R
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
     derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, StateInputs, TorrentDetails,
-    TorrentId, TorrentSnapshot, TrackerEntry, MAX_RATIO,
+    TorrentId, TorrentSnapshot, TrackerEntry, TrackerState, MAX_RATIO,
 };
 
 /// librqbit 的 `ManagedTorrentHandle`（沒有對外匯出，型別本身就是這個）。
@@ -993,6 +993,35 @@ fn static_info(handle: &Handle) -> Option<StaticInfo> {
         .ok()
 }
 
+/// 一個 tracker 的狀態（fork 的 TrackerStatus）→ Tracker 分頁的一列。
+fn tracker_entry(url: String, status: &librqbit::TrackerStatus, now: Instant) -> TrackerEntry {
+    use librqbit::TrackerStatusState as S;
+    TrackerEntry {
+        url,
+        tier: 0,
+        updating: status.state == S::Updating,
+        state: match status.state {
+            S::NotContacted | S::Updating => TrackerState::NotContacted,
+            S::Working => TrackerState::Working,
+            S::TrackerError => TrackerState::TrackerError,
+            S::NotWorking => TrackerState::NotWorking,
+        },
+        // tracker 自己回覆的訊息（拒絕原因、警告）照原文顯示，同 qBittorrent；連不上時的錯誤是
+        // 程式內部的英文字串，改成「發生什麼事＋怎麼處理」（CLAUDE.md §8）。
+        message: match status.state {
+            S::NotWorking => "連不上這個 tracker，稍後會自動重試；如果一直這樣，請確認網路連線或改用其他 tracker".into(),
+            _ => status.message.clone().unwrap_or_default(),
+        },
+        num_peers: status.peers,
+        num_seeds: status.seeders,
+        num_leeches: status.leechers,
+        num_downloaded: status.downloaded,
+        next_announce_secs: status.next_announce.map(|t| t.saturating_duration_since(now).as_secs()),
+        min_announce_secs: status.min_interval.map(|d| d.as_secs()),
+        endpoints: Vec::new(),
+    }
+}
+
 /// 把 librqbit 的狀態翻成列表上的一列。
 fn build_snapshot(
     handle: &Handle,
@@ -1080,10 +1109,29 @@ fn build_snapshot(
     t.completed_on = meta.completed_on;
     t.created_on = info.and_then(|i| i.created_on);
 
+    // Tracker 狀態（fork 補上的）：每次宣告與 scrape 的結果。從來沒有執行過的 torrent 還沒有紀錄，
+    // 這時只列出網址、狀態是「尚未聯絡」。
+    let statuses: HashMap<String, librqbit::TrackerStatus> = handle.tracker_statuses().into_iter().collect();
     let mut urls: Vec<String> = handle.shared().trackers.iter().map(|u| u.to_string()).collect();
     urls.sort();
-    // librqbit 只記 tracker 網址，沒有狀態：一律顯示「尚未聯絡」。
-    t.trackers = urls.into_iter().map(|url| TrackerEntry { url, ..TrackerEntry::default() }).collect();
+    let now = Instant::now();
+    t.trackers = urls
+        .into_iter()
+        .map(|url| match statuses.get(&url) {
+            Some(status) => tracker_entry(url, status, now),
+            None => TrackerEntry { url, ..TrackerEntry::default() },
+        })
+        .collect();
+    // 同 qBittorrent：括號裡的整個 swarm 數量取各 tracker 回報的最大值。
+    t.seeds_total = t.trackers.iter().filter_map(|e| e.num_seeds).max();
+    t.leechers_total = t.trackers.iter().filter_map(|e| e.num_leeches).max();
+    t.current_tracker = t
+        .trackers
+        .iter()
+        .find(|e| e.state == TrackerState::Working)
+        .map(|e| e.url.clone())
+        .unwrap_or_default();
+    t.next_announce_secs = t.trackers.iter().filter_map(|e| e.next_announce_secs).min().unwrap_or(0);
 
     // librqbit 的計數是這次執行期間的量；跨重新啟動的總量要等 fork 補上。
     t.total_downloaded = fetched;
@@ -1840,7 +1888,7 @@ mod tests {
         let state_of = |id: &TorrentId| snapshot(&backend, id).map(|t| (t.state, t.queue_position));
         let expect = |what: &str, wanted: [(TorrentState, Option<u32>); 3]| {
             wait_for(what, 20, || {
-                let now: Vec<_> = ids.iter().map(|id| state_of(id)).collect();
+                let now: Vec<_> = ids.iter().map(&state_of).collect();
                 (now == wanted.iter().map(|w| Some(*w)).collect::<Vec<_>>()).then_some(())
             })
         };
@@ -1865,7 +1913,7 @@ mod tests {
             .execute(Command::SetQueueSettings(QueueSettings { enabled: false, ..QueueSettings::default() }))
             .unwrap();
         wait_for("關閉佇列", 20, || {
-            let now: Vec<_> = ids.iter().filter_map(|id| state_of(id)).map(|s| s.0).collect();
+            let now: Vec<_> = ids.iter().filter_map(&state_of).map(|s| s.0).collect();
             (now == vec![R, F, S]).then_some(())
         });
 
@@ -2069,6 +2117,107 @@ mod tests {
             })
         });
         assert_eq!(std::fs::read(third.join("合集").join("一.bin")).unwrap(), b"user", "不能覆蓋使用者的檔案");
+
+        drop(backend);
+        drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// Tracker 狀態與 scrape（fork 補上的）：本機假的 HTTP tracker，一個正常、一個拒絕。
+    /// Tracker 分頁要顯示狀態與訊息，列表括號裡的 swarm 數量來自 scrape。
+    #[test]
+    fn tracker_status_comes_from_announce_and_scrape() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = TempDir::new("engine-tracker");
+        let download_dir = root.0.join("dl");
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let file = download_dir.join("資料.bin");
+        std::fs::write(&file, vec![5u8; 48 * 1024]).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ok = format!("http://127.0.0.1:{port}/announce");
+        let fail = format!("http://127.0.0.1:{port}/fail/announce");
+
+        let torrent = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec![ok.clone(), fail.clone()],
+                piece_length: Some(16 * 1024),
+            };
+            librqbit::create_torrent(&file, options, &spawner).await.unwrap()
+        });
+        let info_hash = torrent.info_hash().0;
+        let torrent_path = root.0.join("資料.torrent");
+        std::fs::write(&torrent_path, torrent.as_bytes().unwrap()).unwrap();
+
+        // 假 tracker：/announce 成功（5 種子 3 下載者），/scrape 回 6／42／4，/fail/announce 拒絕。
+        rt.spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let body: Vec<u8> = if path.starts_with("/fail/") {
+                        b"d14:failure reason11:not allowede".to_vec()
+                    } else if path.starts_with("/scrape") {
+                        let mut b = b"d5:filesd20:".to_vec();
+                        b.extend_from_slice(&info_hash);
+                        b.extend_from_slice(b"d8:completei6e10:downloadedi42e10:incompletei4eeee");
+                        b
+                    } else {
+                        b"d8:completei5e10:incompletei3e8:intervali1800e5:peers0:e".to_vec()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                });
+            }
+        });
+
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: root.0.join("data"),
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+            }))
+            .unwrap();
+
+        let t = wait_for("tracker 回報完成", 30, || {
+            backend.poll(0).changed.into_iter().find(|t| {
+                t.trackers.len() == 2
+                    && t.trackers.iter().any(|e| e.url == ok && e.num_downloaded == Some(42))
+                    && t.trackers.iter().any(|e| e.url == fail && e.state == TrackerState::TrackerError)
+            })
+        });
+        let ok_entry = t.trackers.iter().find(|e| e.url == ok).unwrap();
+        assert_eq!(ok_entry.state, TrackerState::Working);
+        assert_eq!((ok_entry.num_seeds, ok_entry.num_leeches, ok_entry.num_peers), (Some(6), Some(4), Some(0)));
+        assert!(ok_entry.next_announce_secs.is_some_and(|s| s > 0));
+        let fail_entry = t.trackers.iter().find(|e| e.url == fail).unwrap();
+        assert_eq!(fail_entry.message, "not allowed");
+        assert_eq!((t.seeds_total, t.leechers_total), (Some(6), Some(4)), "swarm 數量取最大值");
+        assert_eq!(t.current_tracker, ok);
+        // qBittorrent 的宣告狀態旗標（AnnounceStatus）也要看得出有 tracker 回報錯誤。
+        use crate::model::torrent::AnnounceStatus;
+        assert!(AnnounceStatus::from_trackers(&t.trackers).contains(AnnounceStatus::HAS_TRACKER_ERROR));
 
         drop(backend);
         drop(_guard);
