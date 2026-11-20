@@ -39,6 +39,7 @@ cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用�
 - 資料（`qbt-rs.sqlite`、librqbit 的續傳狀態 `session/`、`dht.json`）放在 Linux `~/.local/share/qbt-rs`、Windows `%APPDATA%\qbt-rs`、macOS `~/Library/Application Support/qbt-rs`，`--data-dir` 可以改。
 - 監聽埠第一次執行時隨機挑一個並記住，`--port` 可以改。
 - 預設開啟 UPnP、DHT、LSD；`--no-upnp`、`--no-dht`、`--no-lsd` 可以關閉。
+- 在通知區域（系統匣）顯示圖示，關閉視窗時縮到通知區域、繼續在背景下載（同 qBittorrent 預設）；`--no-tray` 不顯示圖示，關閉視窗就結束。
 
 除錯用的啟動參數可以直接截圖檢查畫面，例如
 `cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`
@@ -84,6 +85,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] 協定加密（MSE/PE）：fork 新增 `mse.rs`，依 Vuze wiki 的 Message Stream Encryption 規格實作 768-bit Diffie-Hellman、RC4（丟棄前 1024 bytes）、雙方的交握（含 padding 後的同步點搜尋），以及加解密的讀寫層。`ConnectionOptions::encryption`（`EncryptionPolicy`：Disabled／Enabled／Required，librqbit 預設維持 Disabled）。連出去：Enabled 先試加密、失敗就重新以明文連線（同 libtorrent 的 pe_enabled），Required 失敗就放棄；連進來：看前 20 bytes 是不是明文的 BT 交握，不是就走加密交握，用 HASH('req2', info hash) 找出對應的 torrent。雙方都提供時選 RC4（整條連線加密）。qbt-rs 的設定頁新增「協定加密」：允許加密（預設，同 qBittorrent）／要求加密／停用加密，重新啟動後生效。測試：RC4 標準測試向量、DH 雙方算出同一把金鑰、完整交握與 100 KB 雙向傳輸、三種政策組合；fork 的 `tests/e2e_encryption.rs` 用兩個真的 session 傳檔（雙方要求加密、明文退回、要求加密時拒絕明文）；qbt-rs 的整合測試從要求加密的做種端下載（改成停用加密時確實下載不了）。
   - [ ] web seed、BT v2。
 - [x] **新增前選擇要下載的檔案**（使用者提出）：新增對話框可以先「讀取檔案清單」（或在來源欄按 Enter），列出每個檔案的路徑與大小、勾選要下載哪些，並顯示已勾選的數量與大小，同 qBittorrent 的「新增 torrent」對話框。`TorrentBackend::preview()` 回傳 future，GUI 用 `Task::perform` 在背景執行；真正的引擎用 librqbit 的 `list_only` 取得 metadata 但不加入（磁力連結最多等 90 秒），已經在清單裡的 torrent 會直接說明。新增時 `AddRequest::only_files` 傳給 librqbit 的 `only_files`；不讀取清單就下載全部。來源改了之後舊的讀取結果會被丟掉。
+- [x] **通知區域（系統匣）圖示**（使用者提出）：Linux 用 ksni（純 Rust 的 StatusNotifierItem，經 D-Bus 註冊，KDE、COSMIC、裝了 AppIndicator 擴充的 GNOME 都看得到），不需要 GTK 或 libappindicator。選單照 qBittorrent `populateDesktopIntegrationMenu`：顯示／隱藏、新增 torrent 檔案、新增 torrent 連結、替代速率限制（勾選）、全域下載／上傳速率限制、全部開始、全部停止、結束；左鍵點圖示切換視窗；tooltip 顯示下載與上傳速度（每秒更新，有變才送）。設定頁新增「關閉視窗時縮到通知區域」（qBittorrent `CloseToTray`，預設開啟）。Wayland 不能隱藏視窗，所以 App 改用 iced 的 daemon 模式：縮到通知區域＝關掉視窗，再顯示時開一個新視窗（列表、篩選、選取等狀態都保留）。沒有通知區域可用時，關閉視窗照舊結束程式。圖示（藍底＋下載箭頭）在程式裡依 `theme.rs` 的顏色畫出 16～64px 六種大小，視窗圖示也用它。其他平台還沒做（Windows 之後用 tray-icon）。
 - [ ] **里程碑 6**：RSS、搜尋。
 
 ### 已查證、和原始計畫不同的地方

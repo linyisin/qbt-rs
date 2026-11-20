@@ -10,6 +10,7 @@ mod backend;
 mod format;
 mod model;
 mod theme;
+mod tray;
 mod ui;
 
 use std::path::PathBuf;
@@ -34,6 +35,7 @@ const USAGE: &str = "\
   --no-upnp               不用 UPnP 自動在路由器上轉送連接埠
   --no-dht                關閉 DHT（不靠 tracker 尋找使用者的網路）
   --no-lsd                關閉區域網路的使用者探索（LSD）
+  --no-tray               不在通知區域（系統匣）顯示圖示；關閉視窗就結束程式
   --mock-count <數量>     假資料的 torrent 數量（會改用 mock）
   --seed <數字>           假資料的亂數種子（會改用 mock）
   --theme <system|light|dark>
@@ -59,7 +61,8 @@ fn engine_config(options: &Options) -> EngineConfig {
 
 /// 解析啟動參數。錯誤訊息寫成「發生什麼事＋怎麼處理」。
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut options = Options { backend: BackendChoice::Librqbit(EngineConfig::platform_default()), ..Options::default() };
+    let mut options =
+        Options { backend: BackendChoice::Librqbit(EngineConfig::platform_default()), tray: true, ..Options::default() };
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         if flag == "-h" || flag == "--help" {
@@ -164,6 +167,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 });
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
+            "--no-tray" => options.tray = false,
             other if other.starts_with("--") => {
                 return Err(format!("不認得選項「{other}」，請用 --help 查看可用的選項"))
             }
@@ -186,13 +190,12 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
-    let window_size = options.window_size;
-
-    let mut application = iced::application(move || App::boot(options.clone()), App::update, App::view)
+    // 用 daemon：關掉視窗時程式可以繼續在通知區域執行，之後再開新視窗（Wayland 不能隱藏視窗，
+    // 只能關掉再開）。視窗由 `App::boot` 開啟。
+    let mut application = iced::daemon(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
-        .window_size(window_size)
         .antialiasing(true)
         .default_font(theme::FONT_UI);
     for font in theme::FONT_BYTES {
@@ -215,6 +218,8 @@ mod tests {
         assert_eq!(options.theme, ThemePref::System);
         assert!(matches!(options.backend, BackendChoice::Librqbit(_)), "命令列預設用真正的引擎");
         assert!(options.screenshot.is_none());
+        assert!(options.tray, "預設在通知區域顯示圖示（同 qBittorrent）");
+        assert!(!parse(&["--no-tray"]).unwrap().unwrap().tray);
     }
 
     #[test]

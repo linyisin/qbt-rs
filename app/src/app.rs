@@ -27,12 +27,13 @@ use crate::backend::{
     AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
     TorrentBackend, TorrentPreview,
 };
-use crate::format::UnitSystem;
+use crate::format::{self, UnitSystem};
 use crate::model::{
     Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
     TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot,
 };
 use crate::theme::{self, size, Tokens};
+use crate::tray::{self, TrayEvent, TrayHandle, TrayMessage, TrayState};
 use crate::ui;
 use crate::ui::menu_bar::{self, Entry, MenuId};
 
@@ -120,6 +121,9 @@ pub struct Settings {
     pub show_sidebar: bool,
     pub show_details: bool,
     pub show_status_bar: bool,
+    /// 關閉視窗時縮到通知區域，不結束程式（qBittorrent `CloseToTray`，預設開啟）。
+    /// 沒有通知區域可用時，關閉視窗一律結束。
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -132,6 +136,7 @@ impl Default for Settings {
             show_sidebar: true,
             show_details: true,
             show_status_bar: true,
+            close_to_tray: true,
         }
     }
 }
@@ -156,6 +161,8 @@ pub struct Options {
     pub menu: Option<MenuId>,
     /// 除錯用：啟動時開啟這個對話框（截圖檢查用）。
     pub dialog: Option<StartDialog>,
+    /// 在通知區域（系統匣）顯示圖示。
+    pub tray: bool,
 }
 
 /// 要用的後端。
@@ -190,6 +197,7 @@ impl Default for Options {
             add: Vec::new(),
             menu: None,
             dialog: None,
+            tray: false,
         }
     }
 }
@@ -425,6 +433,11 @@ pub enum Message {
 
     DismissNotice,
     Exit,
+    /// 使用者按了視窗的關閉鈕。
+    WindowCloseRequested(window::Id),
+    WindowClosed(window::Id),
+    SetCloseToTray(bool),
+    Tray(TrayMessage),
     TakeScreenshot,
     ScreenshotTaken(window::Screenshot),
     Noop,
@@ -523,6 +536,15 @@ pub struct App {
     screenshot: Option<PathBuf>,
     /// `--select`：真正的引擎啟動需要一點時間，等清單有資料再選取。
     startup_select: Option<usize>,
+
+    /// 主視窗；縮到通知區域時是 `None`。
+    pub window: Option<window::Id>,
+    /// 要不要啟動通知區域圖示（`--no-tray`、截圖模式時關閉）。
+    tray_enabled: bool,
+    /// 通知區域圖示；還沒出現或無法使用時是 `None`。
+    tray: Option<TrayHandle>,
+    /// 上次送給圖示的狀態（有變才再送；`None` 表示還沒送過）。
+    tray_state: Option<TrayState>,
 }
 
 impl App {
@@ -576,8 +598,12 @@ impl App {
             notice: None,
             flash: HashMap::new(),
             now: Instant::now(),
+            tray_enabled: options.tray && options.screenshot.is_none(),
             screenshot: options.screenshot,
             startup_select: options.select,
+            window: None,
+            tray: None,
+            tray_state: None,
         };
 
         for source in &options.add {
@@ -623,7 +649,8 @@ impl App {
             app.dialog = dialog;
         }
 
-        let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
+        // daemon 不會自己開視窗：先開主視窗，後面的工作（焦點、截圖）才有對象。
+        let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme)];
         if options.dialog == Some(StartDialog::AddLink) {
             tasks.push(app.update(Message::AddLoadFiles));
         }
@@ -636,13 +663,13 @@ impl App {
         (app, Task::batch(tasks))
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, _window: window::Id) -> String {
         format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))
     }
 
     /// 目前生效的主題：設定為「跟隨系統」時用偵測到的系統明暗；
     /// 偵測不到（`Mode::None`）時預設深色。
-    pub fn theme(&self) -> Option<Theme> {
+    pub fn theme(&self, _window: window::Id) -> Option<Theme> {
         Some(if self.is_dark() { self.dark_theme.clone() } else { self.light_theme.clone() })
     }
 
@@ -652,6 +679,11 @@ impl App {
             ThemePref::Dark => true,
             ThemePref::System => self.system_mode != iced::theme::Mode::Light,
         }
+    }
+
+    /// 通知區域圖示是否已經出現。
+    pub fn tray_available(&self) -> bool {
+        self.tray.is_some()
     }
 
     pub fn tokens(&self) -> &'static Tokens {
@@ -664,7 +696,12 @@ impl App {
             keyboard::listen().map(Message::Keyboard),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+            window::close_requests().map(Message::WindowCloseRequested),
+            window::close_events().map(Message::WindowClosed),
         ];
+        if self.tray_enabled {
+            subscriptions.push(tray::subscription().map(Message::Tray));
+        }
         if self.dialog.is_some() {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
             // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。
@@ -688,7 +725,7 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         ui::root::view(self)
     }
 
@@ -751,6 +788,7 @@ impl App {
             Message::Tick => {
                 self.refresh();
                 self.push_speed_sample();
+                return self.sync_tray();
             }
             Message::Frame(now) => {
                 self.now = now;
@@ -1024,6 +1062,38 @@ impl App {
 
             Message::DismissNotice => self.notice = None,
             Message::Exit => return iced::exit(),
+            Message::WindowCloseRequested(id) => {
+                if self.tray.is_some() && self.settings.close_to_tray {
+                    return self.hide_window();
+                }
+                // 沒有通知區域可縮：同 qBittorrent，關閉視窗就結束。
+                let _ = id;
+                return iced::exit();
+            }
+            Message::WindowClosed(id) => {
+                if self.window == Some(id) {
+                    self.window = None;
+                }
+                if self.window.is_none() && self.tray.is_none() {
+                    return iced::exit();
+                }
+                return self.sync_tray();
+            }
+            Message::SetCloseToTray(enabled) => self.settings.close_to_tray = enabled,
+            Message::Tray(TrayMessage::Ready(handle)) => {
+                self.tray = Some(handle);
+                // 圖示剛出現：一定要送一次目前的狀態。
+                self.tray_state = None;
+                return self.sync_tray();
+            }
+            Message::Tray(TrayMessage::Unavailable(reason)) => {
+                eprintln!("qbt-rs：通知區域圖示無法使用（{reason}），關閉視窗會直接結束程式");
+                self.tray = None;
+                if self.window.is_none() {
+                    return iced::exit();
+                }
+            }
+            Message::Tray(TrayMessage::Event(event)) => return self.on_tray(event),
             Message::TakeScreenshot => {
                 return window::latest().and_then(window::screenshot).map(Message::ScreenshotTaken);
             }
@@ -1530,6 +1600,101 @@ impl App {
     }
 
     // ───────────────────────────── 操作 ─────────────────────────────
+
+    // ───────────────────────────── 視窗與通知區域 ─────────────────────────────
+
+    /// 主視窗的設定。關閉鈕由 App 處理（可能只是縮到通知區域）。
+    fn window_settings(&self) -> window::Settings {
+        window::Settings {
+            size: self.window_size,
+            icon: tray::window_icon(),
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        }
+    }
+
+    /// 開啟主視窗；已經開著就移到前景。
+    fn open_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.window {
+            return window::gain_focus(id);
+        }
+        let (id, open) = window::open(self.window_settings());
+        self.window = Some(id);
+        Task::batch([open.map(|_| Message::Noop), self.sync_tray()])
+    }
+
+    /// 縮到通知區域。Wayland 不能隱藏視窗，所以直接關掉，要顯示時再開一個新的（App 的狀態都還在）。
+    fn hide_window(&mut self) -> Task<Message> {
+        let Some(id) = self.window.take() else {
+            return Task::none();
+        };
+        self.menu = None;
+        self.resizing = None;
+        Task::batch([window::close(id), self.sync_tray()])
+    }
+
+    /// 把目前的速率、替代速率、視窗狀態送給通知區域圖示（有變才送）。
+    fn sync_tray(&mut self) -> Task<Message> {
+        let Some(handle) = &self.tray else {
+            return Task::none();
+        };
+        let units = self.settings.units;
+        let state = TrayState {
+            window_visible: self.window.is_some(),
+            alt_speed: self.capabilities.alt_speed.then_some(self.session.alt_speed_enabled),
+            download: format::format_speed(Some(self.session.download_rate), units),
+            upload: format::format_speed(Some(self.session.upload_rate), units),
+        };
+        if self.tray_state.as_ref() == Some(&state) {
+            return Task::none();
+        }
+        self.tray_state = Some(state.clone());
+        Task::perform(handle.clone().set_state(state), |_| Message::Noop)
+    }
+
+    fn on_tray(&mut self, event: TrayEvent) -> Task<Message> {
+        // 會開對話框的項目要先把視窗叫出來。
+        let with_window = |app: &mut App, message: Message| {
+            let show = app.open_window();
+            let then = app.update(message);
+            Task::batch([show, then])
+        };
+        let task = match event {
+            TrayEvent::ToggleWindow => {
+                if self.window.is_some() {
+                    self.hide_window()
+                } else {
+                    self.open_window()
+                }
+            }
+            TrayEvent::AddFile => {
+                let dialog = self.new_add_dialog(false);
+                with_window(self, Message::OpenDialog(dialog))
+            }
+            TrayEvent::AddLink => {
+                let dialog = self.new_add_dialog(true);
+                with_window(self, Message::OpenDialog(dialog))
+            }
+            TrayEvent::GlobalDownloadLimit => with_window(self, Message::OpenGlobalLimit { upload: false }),
+            TrayEvent::GlobalUploadLimit => with_window(self, Message::OpenGlobalLimit { upload: true }),
+            TrayEvent::ToggleAltSpeed => {
+                if self.capabilities.alt_speed {
+                    self.update(Message::ToggleAltSpeed)
+                } else {
+                    Task::none()
+                }
+            }
+            TrayEvent::StartAll | TrayEvent::StopAll => {
+                let ids: Vec<TorrentId> = self.torrents.keys().cloned().collect();
+                if !ids.is_empty() {
+                    self.run(if event == TrayEvent::StartAll { Command::Start(ids) } else { Command::Stop(ids) });
+                }
+                Task::none()
+            }
+            TrayEvent::Exit => return iced::exit(),
+        };
+        Task::batch([task, self.sync_tray()])
+    }
 
     /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
     fn run(&mut self, command: Command) {
@@ -2413,5 +2578,57 @@ mod tests {
             app.push_speed_sample();
         }
         assert_eq!(app.speed_history.len(), size::SPEED_HISTORY_SECS);
+    }
+
+    #[test]
+    fn boot_opens_the_main_window_without_tray_in_tests() {
+        let app = app(3);
+        assert!(app.window.is_some(), "daemon 模式要自己開主視窗");
+        assert!(!app.tray_enabled, "Options::default()（測試）不啟動通知區域圖示");
+        assert!(!app.tray_available());
+        assert!(app.settings.close_to_tray, "同 qBittorrent，預設關閉視窗縮到通知區域");
+    }
+
+    #[test]
+    fn tray_toggle_closes_and_reopens_the_window() {
+        let mut app = app(3);
+        let first = app.window.unwrap();
+        app.menu = Some(MenuState::new(MenuId::File));
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        assert_eq!(app.window, None, "縮到通知區域＝關掉視窗");
+        assert!(app.menu.is_none(), "關掉視窗時收起選單");
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        let second = app.window.expect("再點一次要開新視窗");
+        assert_ne!(first, second);
+        // 舊視窗的關閉事件晚到，不會把新視窗當成已關閉。
+        let _ = app.update(Message::WindowClosed(first));
+        assert_eq!(app.window, Some(second));
+    }
+
+    #[test]
+    fn tray_dialog_items_bring_the_window_back() {
+        let mut app = app(3);
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        assert!(app.window.is_none());
+        let _ = app.on_tray(TrayEvent::AddLink);
+        assert!(app.window.is_some());
+        assert!(matches!(app.dialog, Some(Dialog::AddLink(_))));
+    }
+
+    #[test]
+    fn tray_start_and_stop_all() {
+        let mut app = app(30);
+        let _ = app.on_tray(TrayEvent::StopAll);
+        assert!(app.torrents.values().all(|t| t.stopped), "全部停止");
+        let _ = app.on_tray(TrayEvent::StartAll);
+        assert!(app.torrents.values().all(|t| !t.stopped), "全部開始");
+    }
+
+    #[test]
+    fn tray_alt_speed_follows_the_session() {
+        let mut app = app(3);
+        let before = app.session.alt_speed_enabled;
+        let _ = app.on_tray(TrayEvent::ToggleAltSpeed);
+        assert_eq!(app.session.alt_speed_enabled, !before);
     }
 }

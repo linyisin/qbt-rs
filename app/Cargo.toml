@@ -20,6 +20,11 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # 除錯用的截圖（--screenshot）存成 PNG。
 png = "0.17"
 
+# 通知區域（系統匣）圖示。Linux 用 ksni：純 Rust 的 StatusNotifierItem（D-Bus；KDE、COSMIC 等桌面），
+# 不需要 GTK 或 libappindicator。
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3"
+
 [dev-dependencies]
 # 整合測試裡的假 tracker（本機 TCP 伺服器）。
 tokio = { version = "1", features = ["net", "io-util"] }

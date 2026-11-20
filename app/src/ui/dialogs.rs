@@ -324,6 +324,14 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     ]
     .spacing(size::SPACE_4);
 
+    // 對照 qBittorrent 的「選項 → 行為 → 關閉 qBittorrent 到通知區域」。
+    let mut tray = column![check("關閉視窗時縮到通知區域（程式繼續在背景下載）", s.close_to_tray, Message::SetCloseToTray)]
+        .spacing(size::SPACE_1);
+    if !app.tray_available() {
+        tray = tray.push(small("目前桌面沒有通知區域可用，關閉視窗會直接結束程式").style(theme::text_secondary));
+    }
+    content = content.push(tray);
+
     if let Some(queue) = &form.queue {
         // 對照 qBittorrent 的「選項 → BitTorrent → Torrent 佇列」。
         let limit = |name: &'a str, value: &'a str, which: QueueLimit| -> Element<'a, Message> {
