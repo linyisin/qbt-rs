@@ -17,7 +17,7 @@ use iced::widget::{
 use iced::{mouse, Alignment, Color, Element, Length, Padding};
 use iced_aw::ContextMenu;
 
-use crate::app::{Action, App, ColumnState, Message, TABLE_BODY_ID, TABLE_HEADER_ID};
+use crate::app::{App, ColumnState, Message, TABLE_BODY_ID, TABLE_HEADER_ID};
 use crate::model::{Align, Column, StatusGroup, TorrentSnapshot};
 use crate::theme::{self, size, IconTone, Surface};
 
@@ -55,7 +55,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let body = ContextMenu::new(body, move || context_menu(app)).style(theme::context_menu);
+    // 右鍵選單的內容和鍵盤開啟的版本是同一份資料（`menu_bar::entries(app, MenuId::Torrent)`）。
+    let body = ContextMenu::new(body, move || super::menu_bar::context_panel(app)).style(theme::context_menu);
 
     column![header, hline(), body].into()
 }
@@ -312,75 +313,4 @@ fn empty_state(app: &App) -> Element<'_, Message> {
     .center_x(Length::Fill)
     .center_y(Length::Fill)
     .into()
-}
-
-// ───────────────────────────── 右鍵選單 ─────────────────────────────
-
-fn menu_entry<'a>(glyph: Icon, title: &'a str, shortcut: &'a str, message: Option<Message>) -> Element<'a, Message> {
-    let tone = if message.is_some() { IconTone::Secondary } else { IconTone::Disabled };
-    button(
-        row![
-            icon(glyph, size::ICON_SMALL, tone),
-            label(title).width(Length::Fill),
-            small(shortcut).style(theme::text_secondary),
-        ]
-        .spacing(size::SPACE_2)
-        .align_y(Alignment::Center)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(size::MENU_ITEM_HEIGHT))
-    .padding([0.0, size::SPACE_2])
-    .style(theme::menu_item)
-    .on_press_maybe(message)
-    .into()
-}
-
-fn menu_separator<'a>() -> Element<'a, Message> {
-    container(hline()).padding([size::SPACE_1, 0.0]).into()
-}
-
-/// 列的右鍵選單，項目對照 qBittorrent 的 `TransferListWidget::displayListMenu()`。
-/// 後端不支援的操作直接停用。
-fn context_menu<'a>(app: &'a App) -> Element<'a, Message> {
-    let caps = app.capabilities;
-    let any = !app.selection.is_empty();
-    let on = |action: Action, enabled: bool| (any && enabled).then(|| Message::Do(action));
-    let can_start = app.selection_any(|t| t.stopped);
-    let can_stop = app.selection_any(|t| !t.stopped);
-    let has_tags = app.selection_any(|t| !t.tags.is_empty());
-    let has_category = app.selection_any(|t| !t.category.is_empty());
-    let count = app.selection.len();
-
-    let mut list: Col<'a, Message> = column![].padding(size::SPACE_1);
-    if count > 1 {
-        list = list
-            .push(container(small(format!("已選取 {count} 個 torrent")).style(theme::text_secondary)).padding([size::SPACE_1, size::SPACE_2]))
-            .push(menu_separator());
-    }
-    list = list
-        .push(menu_entry(Icon::Play, "開始", "Ctrl+S", on(Action::Start, can_start)))
-        .push(menu_entry(Icon::Pause, "停止", "Ctrl+P", on(Action::Stop, can_stop)))
-        .push(menu_entry(Icon::Zap, "強制開始", "Ctrl+M", on(Action::ForceStart, caps.force_start)))
-        .push(menu_separator())
-        .push(menu_entry(Icon::Trash, "移除…", "Delete", on(Action::Remove, true)))
-        .push(menu_separator())
-        .push(menu_entry(Icon::Move, "搬移儲存位置…", "", on(Action::Move, caps.move_storage)))
-        .push(menu_entry(Icon::Pencil, "重新命名…", "F2", on(Action::Rename, count == 1)))
-        .push(menu_entry(Icon::Folder, "設定新分類…", "", on(Action::NewCategory, true)))
-        .push(menu_entry(Icon::Close, "取消分類", "", on(Action::SetCategory(String::new()), has_category)))
-        .push(menu_entry(Icon::Tag, "新增標籤…", "", on(Action::AddTag, true)))
-        .push(menu_entry(Icon::Close, "移除所有標籤", "", on(Action::RemoveAllTags, has_tags)))
-        .push(menu_separator())
-        .push(menu_entry(Icon::ArrowDown, "限制下載速率…", "", on(Action::LimitDownload, caps.per_torrent_limits)))
-        .push(menu_entry(Icon::ArrowUp, "限制上傳速率…", "", on(Action::LimitUpload, caps.per_torrent_limits)))
-        .push(menu_separator())
-        .push(menu_entry(Icon::Refresh, "強制重新檢查", "Ctrl+R", on(Action::Recheck, caps.recheck)))
-        .push(menu_entry(Icon::Tracker, "強制重新宣告", "", on(Action::Reannounce, caps.reannounce)))
-        .push(menu_separator())
-        .push(menu_entry(Icon::Copy, "複製名稱", "", on(Action::CopyName, true)))
-        .push(menu_entry(Icon::Copy, "複製資訊雜湊值 v1", "", on(Action::CopyHash, true)))
-        .push(menu_entry(Icon::Copy, "複製儲存路徑", "", on(Action::CopySavePath, true)));
-
-    container(list).width(Length::Fixed(size::MENU_WIDTH)).style(theme::elevated).into()
 }

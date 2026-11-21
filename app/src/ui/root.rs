@@ -13,6 +13,7 @@ use crate::theme::{self, size, IconTone, Surface};
 use super::icons::{icon, Icon};
 use super::widgets::{body, hline, vline};
 use super::{details, dialogs, menu_bar, sidebar, status_bar, toolbar, torrent_table};
+use menu_bar::MenuId;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let mut layout = column![menu_bar::view(app), hline()];
@@ -79,11 +80,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
 
     // 下拉選單：選單列以下鋪一層透明的點擊區，點選單外面就關閉；選單列本身不蓋住，
-    // 滑鼠移到別的根項目時才能直接切換。
+    // 滑鼠移到別的根項目時才能直接切換。用鍵盤開啟的右鍵選單不屬於選單列，整個視窗都蓋住。
     if let Some(state) = app.menu {
+        let top = if state.root == MenuId::Torrent { 0.0 } else { size::MENU_BAR_HEIGHT };
         layers.push(
             column![
-                space().height(Length::Fixed(size::MENU_BAR_HEIGHT)),
+                space().height(Length::Fixed(top)),
                 mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
                     .on_press(Message::MenuClose)
                     .on_right_press(Message::MenuClose),

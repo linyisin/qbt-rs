@@ -608,13 +608,14 @@ pub fn menu_root_open(theme: &Theme, _status: button::Status) -> button::Style {
 }
 
 /// 鍵盤或滑鼠停在上面的選單項目（停用的項目維持停用樣式）。
+/// 選單裡目前停的項目（鍵盤上下鍵，或滑鼠移過選單列的下拉選單）。這是鍵盤操作選單時的焦點，
+/// 所以跟列表的游標列一樣用選取底色＋2px accent 焦點框（CLAUDE.md §8）；只用 `bg_hover` 的話，
+/// 跟背景的差異遠低於 WCAG 1.4.11 的 3:1，深色主題幾乎看不出來。
 pub fn menu_item_active(theme: &Theme, status: button::Status) -> button::Style {
     let t = Tokens::of(theme);
-    let border = control_border(Color::TRANSPARENT, 0.0);
     match status {
-        button::Status::Disabled => flat_button(None, t.text_disabled, border),
-        button::Status::Pressed => flat_button(Some(t.bg_selected), t.text_primary, border),
-        _ => flat_button(Some(t.bg_hover), t.text_primary, border),
+        button::Status::Disabled => flat_button(None, t.text_disabled, control_border(Color::TRANSPARENT, 0.0)),
+        _ => flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::FOCUS_RING)),
     }
 }
 

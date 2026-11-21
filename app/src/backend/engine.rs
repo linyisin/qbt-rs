@@ -188,6 +188,27 @@ fn add_torrent_source(source: &AddSource) -> Result<AddTorrent<'static>, Backend
     }
 }
 
+/// 新增 torrent 失敗時，BitTorrent v2（BEP 52）特有的原因。
+/// - 只有 btmh（v2）雜湊值的磁力連結：librqbit 需要 v1 雜湊值才能找 peer；
+/// - 純 v2 torrent 缺少 piece layers（或不正確）：沒辦法驗證下載的資料。fork 不會向 peer 要
+///   這些雜湊值（BEP 52 的 hash request），所以純 v2 的磁力連結也會走到這裡。
+fn v2_add_error(detail: &str) -> Option<BackendError> {
+    if detail.contains("didn't contain a BTv1 infohash") {
+        Some(BackendError::new(
+            "這個磁力連結只有 BitTorrent v2 的雜湊值，目前還不支援",
+            "請改用 .torrent 檔，或含有 v1 雜湊值（btih）的磁力連結",
+        ))
+    } else if detail.contains(librqbit::V2_PIECE_LAYERS_MISSING) {
+        Some(BackendError::new(
+            "這個 BitTorrent v2 torrent 缺少分塊雜湊值（piece layers），沒辦法驗證下載的資料",
+            "請改用完整的 .torrent 檔；純 v2 的磁力連結目前還不支援",
+        ))
+    } else {
+        None
+    }
+    .map(|e| e.with_detail(detail.to_string()))
+}
+
 /// 預覽最多等多久（磁力連結要先從 DHT／tracker 找到 peer 才拿得到 metadata）。
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -292,6 +313,9 @@ struct StaticInfo {
     comment: String,
     created_by: String,
     created_on: Option<i64>,
+    /// BEP 52：純 v2 torrent 沒有 v1 雜湊值（網路上用截短的 v2 雜湊值），hybrid 兩種都有。
+    v2_only: bool,
+    info_hash_v2: Option<String>,
 }
 
 /// 速率限制：一般與替代兩組，0 表示不限制。
@@ -472,6 +496,8 @@ impl Shared {
                         "連結裡沒有 tracker，而且 DHT 已關閉；請開啟 DHT（不要加 --no-dht），或改用含 tracker 的連結",
                     )
                     .with_detail(detail)
+                } else if let Some(e) = v2_add_error(&detail) {
+                    e
                 } else {
                     BackendError::new("無法新增 torrent", "請確認連結或檔案正確、網路連線正常，再試一次").with_detail(detail)
                 }
@@ -1092,6 +1118,8 @@ fn static_info(handle: &Handle) -> Option<StaticInfo> {
                 piece_count: lengths.total_pieces(),
                 piece_length: lengths.default_piece_length() as u64,
                 is_private: m.info.info().private,
+                v2_only: m.info.is_v2_only(),
+                info_hash_v2: m.info_hash_v2.map(|h| h.as_string()),
                 ..StaticInfo::default()
             };
             if let Ok(torrent) = librqbit::torrent_from_bytes(&m.torrent_bytes) {
@@ -1259,7 +1287,8 @@ fn build_snapshot(
 
     // qBittorrent 的「儲存路徑」不含多檔案 torrent 的內容資料夾。
     t.save_path = handle.save_path().display().to_string();
-    t.info_hash_v1 = Some(hash);
+    t.info_hash_v1 = (!info.is_some_and(|i| i.v2_only)).then_some(hash);
+    t.info_hash_v2 = info.and_then(|i| i.info_hash_v2.clone());
     t
 }
 
@@ -1474,8 +1503,11 @@ impl TorrentBackend for LibrqbitBackend {
                     )
                 })?
                 .map_err(|e| {
-                    BackendError::new("無法讀取這個 torrent 的檔案清單", "請確認連結或檔案正確、網路連線正常")
-                        .with_detail(format!("{e:#}"))
+                    let detail = format!("{e:#}");
+                    v2_add_error(&detail).unwrap_or_else(|| {
+                        BackendError::new("無法讀取這個 torrent 的檔案清單", "請確認連結或檔案正確、網路連線正常")
+                            .with_detail(detail)
+                    })
                 })?;
             match response {
                 // librqbit 的 list_only 先於「已經在清單裡」的檢查，所以要自己查（同 qBittorrent 在新增
@@ -2596,6 +2628,96 @@ mod tests {
         drop(guard);
         rt.block_on(seeder.stop());
         rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 一個純 BitTorrent v2（BEP 52）torrent：單一檔案、小於一個 piece，所以不需要 piece layers，
+    /// 檔案的 pieces root 就是唯一一個 piece 的雜湊值。`broken` 時把 piece 改小，檔案就比 piece
+    /// 大，卻沒有 piece layers（不完整的 torrent）。
+    fn v2_torrent(name: &str, data: &[u8], broken: bool) -> Vec<u8> {
+        use librqbit::merkle::{BLOCK_SIZE, merkle_root, num_leafs, sha256, ZERO};
+        let leaves: Vec<_> = data.chunks(BLOCK_SIZE as usize).map(sha256).collect();
+        let root = merkle_root(&leaves, num_leafs(leaves.len() as u64), ZERO);
+        let piece_length = if broken { 16 * 1024 } else { 64 * 1024 };
+        let bstr = |b: &[u8]| {
+            let mut v = format!("{}:", b.len()).into_bytes();
+            v.extend_from_slice(b);
+            v
+        };
+        let mut info = b"d9:file treed".to_vec();
+        info.extend_from_slice(&bstr(name.as_bytes()));
+        info.extend_from_slice(format!("d0:d6:lengthi{}e11:pieces root", data.len()).as_bytes());
+        info.extend_from_slice(&bstr(&root));
+        info.extend_from_slice(b"eee12:meta versioni2e4:name");
+        info.extend_from_slice(&bstr(name.as_bytes()));
+        info.extend_from_slice(format!("12:piece lengthi{piece_length}ee").as_bytes());
+        let mut torrent = b"d4:info".to_vec();
+        torrent.extend_from_slice(&info);
+        torrent.push(b'e');
+        torrent
+    }
+
+    /// 純 v2 torrent：已經在磁碟上的檔案通過 v2（SHA-256 merkle）檢查，直接是完成狀態；
+    /// 一般分頁只有 v2 雜湊值。缺少 piece layers 的 torrent 要有看得懂的錯誤。
+    #[test]
+    fn v2_only_torrent_is_checked_and_shows_its_hash() {
+        let root = TempDir::new("engine-v2");
+        let download_dir = root.0.join("dl");
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let content: Vec<u8> = (0..40_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(download_dir.join("v2 測試.bin"), &content).unwrap();
+        let torrent = v2_torrent("v2 測試.bin", &content, false);
+        let parsed = librqbit::torrent_from_bytes(&torrent).unwrap();
+        let v2_hash = parsed.info_hash_v2.unwrap().as_string();
+        let torrent_path = root.0.join("v2.torrent");
+        std::fs::write(&torrent_path, &torrent).unwrap();
+        let broken_path = root.0.join("v2-broken.torrent");
+        std::fs::write(&broken_path, v2_torrent("大檔.bin", &content, true)).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: root.0.join("data"),
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        let add = |path: &std::path::Path| {
+            backend.execute(Command::Add(AddRequest {
+                source: AddSource::File(path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: None,
+            }))
+        };
+        add(&torrent_path).unwrap();
+        let done = wait_for("v2 檢查完成", 30, || backend.poll(0).changed.into_iter().find(|t| t.progress >= 1.0));
+        assert_eq!(done.info_hash_v2.as_deref(), Some(v2_hash.as_str()));
+        assert_eq!(done.info_hash_v1, None, "純 v2 torrent 沒有 v1 雜湊值");
+        assert_eq!(done.total_downloaded, 0, "檔案本來就在，不必下載");
+
+        // 錯誤從背景工作回報，用 poll 的錯誤清單看。
+        add(&broken_path).unwrap();
+        let error = wait_for("缺少 piece layers 的錯誤", 20, || backend.poll(0).errors.into_iter().next());
+        assert!(error.what.contains("piece layers"), "{error:?}");
+        assert!(error.how.contains(".torrent"), "{error:?}");
+
+        drop(backend);
+        drop(guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn v2_add_errors_are_explained() {
+        let magnet = v2_add_error("magnet link didn't contain a BTv1 infohash").unwrap();
+        assert!(magnet.what.contains("v2"));
+        let layers = v2_add_error(&format!("{}: v2 piece_layers missing entry", librqbit::V2_PIECE_LAYERS_MISSING)).unwrap();
+        assert!(layers.what.contains("piece layers"));
+        assert!(v2_add_error("connection refused").is_none());
     }
 
     #[test]

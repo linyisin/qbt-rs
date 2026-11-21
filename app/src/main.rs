@@ -44,7 +44,7 @@ const USAGE: &str = "\
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁
-  --menu <file|edit|view|tools|help>
+  --menu <file|edit|view|tools|help|torrent>
                           啟動時開啟這個選單（除錯用）
   --dialog <add-link|remove|settings|about>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
@@ -154,7 +154,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "view" => MenuId::View,
                     "tools" => MenuId::Tools,
                     "help" => MenuId::Help,
-                    other => return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools 或 help")),
+                    "torrent" => MenuId::Torrent,
+                    other => {
+                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help 或 torrent"))
+                    }
                 });
             }
             "--dialog" => {

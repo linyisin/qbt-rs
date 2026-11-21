@@ -8,7 +8,8 @@
 //   transferlistwidget.cpp Delete 移除、Shift+Delete 連同檔案移除、Enter 預設動作、
 //                         Ctrl+R 重新檢查、Ctrl+M 強制開始、F2 重新命名
 //   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+B HTTP 來源、Alt+Z 內容、Alt+D 速度
-// 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例）。
+// 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例），以及列表有焦點時
+// 用 Menu 鍵或 Shift+F10 開啟右鍵選單（Windows 與 Qt 的慣例；qBittorrent 靠 Qt 內建處理，原始碼裡沒有另外定義）。
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -358,6 +359,7 @@ pub enum Action {
     SelectAll,
     CopyName,
     CopyHash,
+    CopyHashV2,
     CopySavePath,
     Rename,
     NewCategory,
@@ -524,6 +526,8 @@ pub struct App {
 
     pub scroll: scrollable::AbsoluteOffset,
     table_viewport_height: Option<f32>,
+    /// 列表內容區在視窗裡的位置（捲動時由 iced 回報），用來決定鍵盤開啟的右鍵選單放在哪裡。
+    pub table_viewport: Option<iced::Rectangle>,
     pub window_size: Size,
     resizing: Option<Resize>,
 
@@ -595,6 +599,7 @@ impl App {
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
             table_viewport_height: None,
+            table_viewport: None,
             window_size: options.window_size,
             resizing: None,
             panes,
@@ -864,6 +869,7 @@ impl App {
                 let x_changed = (offset.x - self.scroll.x).abs() > 0.5;
                 self.scroll = offset;
                 self.table_viewport_height = Some(viewport.bounds().height);
+                self.table_viewport = Some(viewport.bounds());
                 if x_changed {
                     // 表頭跟著內容水平捲動。
                     return operation::scroll_to(
@@ -1387,9 +1393,17 @@ impl App {
         let shift = modifiers.shift();
         let alt = modifiers.alt();
 
-        // 對話框開啟時只處理 Esc 與 Enter。
+        // 對話框開啟時只處理 Esc、Enter 與 Tab。iced 的輸入框不會自己處理 Tab，
+        // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
             return match key {
+                Key::Named(Named::Tab) => {
+                    if shift {
+                        operation::focus_previous()
+                    } else {
+                        operation::focus_next()
+                    }
+                }
                 Key::Named(Named::Escape) => {
                     self.dialog = None;
                     Task::none()
@@ -1423,6 +1437,8 @@ impl App {
                 };
             }
             Key::Named(Named::F2) => return self.perform(Action::Rename),
+            Key::Named(Named::ContextMenu) => self.open_torrent_menu(),
+            Key::Named(Named::F10) if shift => self.open_torrent_menu(),
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
@@ -1475,6 +1491,13 @@ impl App {
         Task::none()
     }
 
+    /// 用鍵盤開啟列表的右鍵選單：只在列表有焦點、而且有選取的 torrent 時（不然每一項都是停用的）。
+    fn open_torrent_menu(&mut self) {
+        if self.focus == FocusArea::Table && !self.selection.is_empty() {
+            self.open_menu_with_keyboard(MenuId::Torrent);
+        }
+    }
+
     /// 用鍵盤開啟選單：停在第一個可以選的項目。
     fn open_menu_with_keyboard(&mut self, root: MenuId) {
         let list = menu_bar::entries(self, root);
@@ -1515,6 +1538,7 @@ impl App {
                     (None, Some(index)) => {
                         next.sub = Some((index, menu_bar::next_focusable(&sub_entries(index), None, true)));
                     }
+                    _ if state.root == MenuId::Torrent => {}
                     _ => {
                         self.open_menu_with_keyboard(state.root.step(true));
                         return Task::none();
@@ -1524,7 +1548,7 @@ impl App {
             Key::Named(Named::ArrowLeft) => {
                 if state.sub.is_some() {
                     next.sub = None;
-                } else {
+                } else if state.root != MenuId::Torrent {
                     self.open_menu_with_keyboard(state.root.step(false));
                     return Task::none();
                 }
@@ -1755,6 +1779,9 @@ impl App {
             Action::CopyName => return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.name.clone())),
             Action::CopyHash => {
                 return self.copy(ids.iter().filter_map(|id| self.torrent(id)).filter_map(|t| t.info_hash_v1.clone()));
+            }
+            Action::CopyHashV2 => {
+                return self.copy(ids.iter().filter_map(|id| self.torrent(id)).filter_map(|t| t.info_hash_v2.clone()));
             }
             Action::CopySavePath => {
                 return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.save_path.clone()));
@@ -2062,6 +2089,55 @@ mod tests {
         let _ = app.update(key(Named::Enter));
         assert_eq!(app.settings.theme, ThemePref::Light);
         assert!(app.menu.is_none());
+    }
+
+    #[test]
+    fn menu_key_opens_the_torrent_menu_for_keyboard_users() {
+        let mut app = app(10);
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.selection.len(), 1);
+
+        let _ = app.update(key(Named::ContextMenu));
+        let state = app.menu.expect("Menu 鍵開啟右鍵選單");
+        assert_eq!(state.root, MenuId::Torrent);
+        let list = menu_bar::entries(&app, MenuId::Torrent);
+        assert!(state.highlight.is_some_and(|i| list[i].is_focusable()), "停在第一個可以選的項目");
+
+        // 左右鍵不會切到選單列上的選單。
+        let _ = app.update(key(Named::ArrowRight));
+        let _ = app.update(key(Named::ArrowLeft));
+        assert_eq!(app.menu.unwrap().root, MenuId::Torrent);
+        let _ = app.update(key(Named::Escape));
+        assert!(app.menu.is_none());
+
+        // Shift+F10 也可以；用上下鍵走到「重新命名…」，Enter 開啟對話框。
+        let _ = app.update(key_with(Key::Named(Named::F10), Modifiers::SHIFT));
+        let rename = list
+            .iter()
+            .position(|e| matches!(e, menu_bar::Entry::Action { title: "重新命名…", .. }))
+            .unwrap();
+        for _ in 0..list.len() {
+            if app.menu.unwrap().highlight == Some(rename) {
+                break;
+            }
+            let _ = app.update(key(Named::ArrowDown));
+        }
+        assert_eq!(app.menu.unwrap().highlight, Some(rename));
+        let _ = app.update(key(Named::Enter));
+        assert!(app.menu.is_none());
+        assert!(app.dialog.is_some(), "開啟重新命名對話框");
+    }
+
+    #[test]
+    fn menu_key_needs_the_table_focused_and_a_selection() {
+        let mut app = app(10);
+        let _ = app.update(key(Named::ContextMenu));
+        assert!(app.menu.is_none(), "沒有選取的 torrent");
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::F6));
+        assert_ne!(app.focus, FocusArea::Table);
+        let _ = app.update(key(Named::ContextMenu));
+        assert!(app.menu.is_none(), "焦點不在列表");
     }
 
     #[test]
