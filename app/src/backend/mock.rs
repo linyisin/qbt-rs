@@ -15,7 +15,7 @@ use crate::format::MAX_ETA_SECS;
 use crate::model::{
     derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo,
     SessionStats, StateInputs, TorrentDetails, TorrentId, TorrentSnapshot, TorrentState,
-    TrackerEndpoint, TrackerEntry, TrackerState, MAX_RATIO,
+    TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
 use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview};
@@ -932,6 +932,35 @@ pub fn preview_files(name: &str) -> Vec<PreviewFile> {
 }
 
 /// 由種子產生固定的假 peer 清單。
+/// 大約四分之一的 torrent 有 HTTP 來源（網址用保留給文件的 example.org，RFC 2606）。
+fn make_web_seeds(seed: u64, snap: &TorrentSnapshot) -> Vec<WebSeedEntry> {
+    let mut rng = Rng::new(seed ^ 0x5eed);
+    if rng.below(4) != 0 {
+        return Vec::new();
+    }
+    let downloading = snap.download_rate > 0;
+    let count = 1 + rng.below(3) as usize;
+    (0..count)
+        .map(|i| {
+            let state = match (i, downloading) {
+                (0, true) => WebSeedState::Downloading,
+                (2, _) => WebSeedState::Error,
+                _ => WebSeedState::Idle,
+            };
+            WebSeedEntry {
+                url: format!("https://mirror{}.example.org/pub/", i + 1),
+                state,
+                downloaded: if state == WebSeedState::Error { 0 } else { snap.total_downloaded / (count as u64 + 1) },
+                message: if state == WebSeedState::Error {
+                    "伺服器上找不到這個檔案（HTTP 404），稍後會重試；如果一直這樣，這個來源可能已經失效".into()
+                } else {
+                    String::new()
+                },
+            }
+        })
+        .collect()
+}
+
 fn make_peers(seed: u64, snap: &TorrentSnapshot) -> Vec<PeerInfo> {
     let mut rng = Rng::new(seed);
     let count = (snap.seeds_connected + snap.leechers_connected) as usize;
@@ -1029,6 +1058,11 @@ impl TorrentBackend for MockBackend {
             .find(|t| &t.snap.id == id)
             .map(|t| make_peers(t.peer_seed, &t.snap))
             .unwrap_or_default()
+    }
+
+    fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry> {
+        let inner = self.lock();
+        inner.torrents.iter().find(|t| &t.snap.id == id).map(|t| make_web_seeds(t.peer_seed, &t.snap)).unwrap_or_default()
     }
 
     fn files(&self, id: &TorrentId) -> Vec<FileEntry> {

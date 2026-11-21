@@ -76,6 +76,37 @@ pub struct TrackerEndpoint {
     pub message: String,
 }
 
+/// HTTP 來源（web seed，BEP 19）目前在做什麼。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebSeedState {
+    /// 沒有在下載（沒有缺的分塊，或其他來源正在下載）。
+    Idle,
+    Downloading,
+    /// 上次失敗，等一下會自動重試。
+    Error,
+}
+
+impl WebSeedState {
+    pub fn label(self) -> &'static str {
+        match self {
+            WebSeedState::Idle => "閒置",
+            WebSeedState::Downloading => "下載中",
+            WebSeedState::Error => "錯誤",
+        }
+    }
+}
+
+/// 「HTTP 來源」分頁的一列（qBittorrent 的 URL seeds）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSeedEntry {
+    pub url: String,
+    pub state: WebSeedState,
+    /// 這次執行從這個來源收到的 bytes。
+    pub downloaded: u64,
+    /// 錯誤時的說明（「發生什麼事＋怎麼處理」）。
+    pub message: String,
+}
+
 /// 一個 tracker 的狀態，對應 `TrackerEntryStatus`。
 /// 數量欄位在 qBittorrent 以 -1 表示未知，這裡用 `None`。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

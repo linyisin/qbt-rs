@@ -7,7 +7,7 @@
 //                         Ctrl+Shift++／Ctrl+Shift+- 移到佇列頂端／底端、Ctrl+F／Ctrl+E 篩選框
 //   transferlistwidget.cpp Delete 移除、Shift+Delete 連同檔案移除、Enter 預設動作、
 //                         Ctrl+R 重新檢查、Ctrl+M 強制開始、F2 重新命名
-//   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+Z 內容、Alt+D 速度
+//   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+B HTTP 來源、Alt+Z 內容、Alt+D 速度
 // 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例）。
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -30,7 +30,7 @@ use crate::backend::{
 use crate::format::{self, UnitSystem};
 use crate::model::{
     Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
-    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot,
+    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
 use crate::theme::{self, size, Tokens};
 use crate::tray::{self, TrayEvent, TrayHandle, TrayMessage, TrayState};
@@ -60,19 +60,29 @@ pub enum DetailTab {
     General,
     Trackers,
     Peers,
+    /// HTTP 來源（web seed）。
+    HttpSources,
     Content,
     Speed,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 5] =
-        [DetailTab::General, DetailTab::Trackers, DetailTab::Peers, DetailTab::Content, DetailTab::Speed];
+    /// 順序同 qBittorrent 的 PropTabBar。
+    pub const ALL: [DetailTab; 6] = [
+        DetailTab::General,
+        DetailTab::Trackers,
+        DetailTab::Peers,
+        DetailTab::HttpSources,
+        DetailTab::Content,
+        DetailTab::Speed,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DetailTab::General => "一般",
             DetailTab::Trackers => "Tracker",
             DetailTab::Peers => "使用者",
+            DetailTab::HttpSources => "HTTP 來源",
             DetailTab::Content => "內容",
             DetailTab::Speed => "速度",
         }
@@ -472,6 +482,7 @@ pub struct DetailData {
     pub details: Option<TorrentDetails>,
     pub peers: Vec<PeerInfo>,
     pub files: Vec<FileEntry>,
+    pub web_seeds: Vec<WebSeedEntry>,
 }
 
 /// 正在拖曳調整寬度的欄位。
@@ -1260,6 +1271,7 @@ impl App {
                 DetailTab::General => detail.details = self.backend.details(&id),
                 DetailTab::Peers => detail.peers = self.backend.peers(&id),
                 DetailTab::Content => detail.files = self.backend.files(&id),
+                DetailTab::HttpSources => detail.web_seeds = self.backend.web_seeds(&id),
                 DetailTab::Trackers | DetailTab::Speed => {}
             }
         }
@@ -1452,6 +1464,7 @@ impl App {
                     ("g", false, false, true) => return self.update(Message::TabSelected(DetailTab::General)),
                     ("c", false, false, true) => return self.update(Message::TabSelected(DetailTab::Trackers)),
                     ("r", false, false, true) => return self.update(Message::TabSelected(DetailTab::Peers)),
+                    ("b", false, false, true) => return self.update(Message::TabSelected(DetailTab::HttpSources)),
                     ("z", false, false, true) => return self.update(Message::TabSelected(DetailTab::Content)),
                     ("d", false, false, true) => return self.update(Message::TabSelected(DetailTab::Speed)),
                     _ => {}
@@ -2497,6 +2510,19 @@ mod tests {
         assert!(!app.detail.files.is_empty());
         let _ = app.update(Message::TabSelected(DetailTab::Peers));
         assert_eq!(app.detail.peers.len() as u32, app.torrents[&id].seeds_connected + app.torrents[&id].leechers_connected);
+    }
+
+    #[test]
+    fn http_sources_tab_with_alt_b() {
+        let mut app = app(60);
+        // 假資料裡大約四分之一的 torrent 有 HTTP 來源：找一個有的。
+        let id = app.order.iter().find(|id| !app.backend.web_seeds(id).is_empty()).expect("要有 HTTP 來源").clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+        assert!(app.detail.web_seeds.is_empty(), "不是目前分頁的資料不用取");
+        let _ = app.update(alt("b"));
+        assert_eq!(app.active_tab, DetailTab::HttpSources);
+        assert_eq!(app.detail.web_seeds, app.backend.web_seeds(&id));
+        assert_eq!(DetailTab::ALL[3], DetailTab::HttpSources, "順序同 qBittorrent：使用者之後、內容之前");
     }
 
     #[test]

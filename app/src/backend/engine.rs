@@ -44,7 +44,7 @@ use super::{
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
     derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, StateInputs, TorrentDetails,
-    TorrentId, TorrentSnapshot, TrackerEntry, TrackerState, MAX_RATIO,
+    TorrentId, TorrentSnapshot, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
 /// librqbit 的 `ManagedTorrentHandle`（沒有對外匯出，型別本身就是這個）。
@@ -208,6 +208,37 @@ pub fn friendly_engine_error(raw: &str) -> String {
         "找不到下載的檔案，可能被移動或刪除了，請確認儲存路徑".into()
     } else {
         "下載時發生錯誤，請按「開始」重試；如果一再發生，請查看終端機的記錄".into()
+    }
+}
+
+/// fork 回報的 web seed 錯誤（英文）轉成「發生什麼事＋怎麼處理」（CLAUDE.md §8）。
+/// fork 在失敗後 30 秒（或伺服器 Retry-After 指定的時間）自動重試。
+pub fn friendly_web_seed_error(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let status = lower.strip_prefix("http ").and_then(|rest| rest.get(..3)).and_then(|code| code.parse::<u16>().ok());
+    match status {
+        Some(404) | Some(410) => {
+            return "伺服器上找不到這個檔案（HTTP 404），稍後會重試；如果一直這樣，這個來源可能已經失效".into()
+        }
+        Some(401) | Some(403) => {
+            return format!("伺服器拒絕下載（HTTP {}），稍後會重試；這個來源可能需要登入或已經不開放", status.unwrap_or(403))
+        }
+        Some(code) if code >= 500 => return format!("伺服器暫時無法使用（HTTP {code}），稍後會自動重試"),
+        Some(code) => return format!("伺服器回應錯誤（HTTP {code}），稍後會自動重試"),
+        None => {}
+    }
+    if lower.contains("range requests") {
+        "這個伺服器不支援分段下載，沒辦法當成 HTTP 來源；請改用其他來源".into()
+    } else if lower.contains("bogus") || lower.contains("checksum") || lower.contains("hash") {
+        "從這個來源下載的資料和 torrent 不符，稍後會重試；伺服器上的檔案可能不是同一個版本".into()
+    } else if lower.contains("in time") || lower.contains("stopped sending") {
+        "伺服器沒有回應，稍後會自動重試".into()
+    } else if lower.contains("request failed") || lower.contains("download failed") {
+        "連不上這個伺服器，稍後會自動重試；請確認網路連線".into()
+    } else if lower.contains("url") {
+        "有檔案的名稱沒辦法轉成網址，這個來源無法使用".into()
+    } else {
+        "從這個來源下載時發生錯誤，稍後會自動重試".into()
     }
 }
 
@@ -1358,6 +1389,28 @@ impl TorrentBackend for LibrqbitBackend {
         state.peer_counters.retain(|(h, a), _| h != &hash || present.contains(a));
         peers.sort_by(|a, b| a.ip.cmp(&b.ip).then(a.port.cmp(&b.port)));
         peers
+    }
+
+    fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry> {
+        let Ok((_, handle)) = self.handle(id) else {
+            return Vec::new();
+        };
+        handle
+            .web_seeds()
+            .into_iter()
+            .map(|s| WebSeedEntry {
+                url: s.url,
+                state: if s.error.is_some() {
+                    WebSeedState::Error
+                } else if s.active {
+                    WebSeedState::Downloading
+                } else {
+                    WebSeedState::Idle
+                },
+                downloaded: s.downloaded_bytes,
+                message: s.error.as_deref().map(friendly_web_seed_error).unwrap_or_default(),
+            })
+            .collect()
     }
 
     fn files(&self, id: &TorrentId) -> Vec<FileEntry> {
@@ -2542,6 +2595,122 @@ mod tests {
         drop(backend);
         drop(guard);
         rt.block_on(seeder.stop());
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn web_seed_errors_are_explained() {
+        assert!(friendly_web_seed_error("HTTP 404 Not Found").contains("HTTP 404"));
+        assert!(friendly_web_seed_error("HTTP 503 Service Unavailable").contains("暫時無法使用"));
+        assert!(friendly_web_seed_error("HTTP 403 Forbidden").contains("拒絕"));
+        assert!(friendly_web_seed_error("the server does not support range requests").contains("不支援分段下載"));
+        assert!(friendly_web_seed_error("piece 3: i am probably a bogus peer. dying.").contains("不符"));
+        assert!(friendly_web_seed_error("the server did not respond in time").contains("沒有回應"));
+        assert!(friendly_web_seed_error("request failed: error sending request").contains("連不上"));
+        // 不會把英文原文直接給使用者看。
+        assert!(!friendly_web_seed_error("something else entirely").is_ascii());
+    }
+
+    /// HTTP 來源（BEP 19）：沒有任何使用者，只從本機的 HTTP 伺服器下載。
+    #[test]
+    fn downloads_from_web_seed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = TempDir::new("engine-web-seed");
+        let www = root.0.join("www");
+        let download_dir = root.0.join("dl");
+        std::fs::create_dir_all(&www).unwrap();
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let file = www.join("網頁種子.bin");
+        let content: Vec<u8> = (0..150 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+        std::fs::write(&file, &content).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let server = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let base = format!("http://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        // 只支援 Range 的迷你 HTTP 伺服器（一個連線一個請求）。
+        let served = content.clone();
+        rt.spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = server.accept().await else { return };
+                let data = served.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head).to_lowercase();
+                    let expected = "get /%e7%b6%b2%e9%a0%81%e7%a8%ae%e5%ad%90.bin ";
+                    let range = head.lines().find_map(|l| {
+                        let (a, b) = l.strip_prefix("range: bytes=")?.split_once('-')?;
+                        Some((a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?))
+                    });
+                    let response = match range {
+                        Some((a, b)) if head.starts_with(expected) && b < data.len() => {
+                            let mut r = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                b - a + 1
+                            )
+                            .into_bytes();
+                            r.extend_from_slice(&data[a..=b]);
+                            r
+                        }
+                        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    };
+                    let _ = stream.write_all(&response).await;
+                });
+            }
+        });
+
+        let bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16 * 1024) };
+            librqbit::create_torrent(&file, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        // 在最外層字典加上 "url-list"（指向資料夾，引擎會補上檔名）。
+        let mut torrent = format!("d8:url-list{}:{base}", base.len()).into_bytes();
+        torrent.extend_from_slice(&bytes[1..]);
+        let torrent_path = root.0.join("網頁種子.torrent");
+        std::fs::write(&torrent_path, &torrent).unwrap();
+
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: root.0.join("data"),
+            listen_port: Some(random_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: None,
+            }))
+            .unwrap();
+        let done = wait_for("從 HTTP 來源下載完成", 60, || {
+            backend.poll(0).changed.into_iter().find(|t| t.progress >= 1.0 && t.total_downloaded > 0)
+        });
+        assert_eq!(std::fs::read(download_dir.join("網頁種子.bin")).unwrap(), content, "下載的內容要完全一樣");
+
+        let seeds = backend.web_seeds(&done.id);
+        assert_eq!(seeds.len(), 1);
+        assert_eq!(seeds[0].url, base);
+        assert!(seeds[0].downloaded >= content.len() as u64, "{seeds:?}");
+        assert_ne!(seeds[0].state, WebSeedState::Error, "{seeds:?}");
+        assert!(seeds[0].message.is_empty());
+
+        drop(backend);
+        drop(guard);
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 

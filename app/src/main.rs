@@ -42,7 +42,7 @@ const USAGE: &str = "\
                           主題（預設跟隨系統）
   --size <寬x高>          視窗大小，例如 1280x800
   --select <列>           啟動時選取第幾列（從 0 起算）
-  --tab <general|trackers|peers|content|speed>
+  --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁
   --menu <file|edit|view|tools|help>
                           啟動時開啟這個選單（除錯用）
@@ -138,6 +138,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "general" => DetailTab::General,
                     "trackers" => DetailTab::Trackers,
                     "peers" => DetailTab::Peers,
+                    "http" => DetailTab::HttpSources,
                     "content" => DetailTab::Content,
                     "speed" => DetailTab::Speed,
                     other => {

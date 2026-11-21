@@ -102,6 +102,7 @@ impl PeerProtocol {
 
 use crate::model::{
     DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
+    WebSeedEntry,
 };
 
 /// 後端的版本號：每次資料有變動就遞增。GUI 記住上次看到的版本，
@@ -311,6 +312,9 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 「內容」分頁。
     fn files(&self, id: &TorrentId) -> Vec<FileEntry>;
+
+    /// 「HTTP 來源」分頁：torrent 的 web seed（BEP 19）。
+    fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry>;
 
     /// 所有分類（含沒有任何 torrent 的）。
     fn categories(&self) -> Vec<String>;
