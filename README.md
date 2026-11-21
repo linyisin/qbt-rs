@@ -92,7 +92,31 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] BT v2（純 v2 的 .torrent 檔，BEP 52）：librqbit_core 新增 `file_tree.rs`（把巢狀的 `file tree` 攤平成檔案清單，順序同 libtorrent `extract_files2`）與 `merkle.rs`（SHA-256 Merkle 樹：16 KiB 區塊的雜湊為葉節點、不足補零；piece 的雜湊是它那棵子樹的根；`piece layers` 補上全零子樹的根後要等於檔案的 `pieces root`，演算法照 libtorrent `merkle.cpp`）。純 v2 torrent 的 info hash 是 info 字典的 SHA-256，握手、DHT、tracker 用截短成 20 bytes 的值；hybrid 照舊用 SHA-1 檢查，另外記下 v2 雜湊值。每個檔案在 v2 都從 piece 邊界開始，fork 在檔案之間補上不會寫到磁碟的填充檔，沿用 BEP 47 的處理，所以儲存、分塊預留、web seed 都不必改；檢查分塊時改用 Merkle 子樹（填充區不算在樹裡）。peer 協定加上 BEP 52 的 hash request／hashes／hash reject（21–23）：piece layer 以上的雜湊值照 libtorrent `merkle_tree::get_hashes` 的順序附上證明回覆，更低層（要讀磁碟）或不合法的請求回 hash reject。qbt-rs：一般分頁與欄位分別顯示 v1／v2 雜湊值（純 v2 沒有 v1），右鍵選單照 qBittorrent 加上「複製資訊雜湊值 v2」，各自在有該版本雜湊值時才能按。測試：用 libtorrent 測試套件的 v2 torrent 對照 info hash、pieces root 與 libtorrent 會拒絕的各種錯誤 torrent；fork 的 `tests/e2e_v2.rs` 依規格自己算出 Merkle 樹做成多檔案 v2 torrent，測做種端檢查磁碟、下載端完整下載、直接連線送 hash request、損壞的分塊會被找出來；qbt-rs 的整合測試加入純 v2 torrent 後直接是完成狀態、只有 v2 雜湊值。還沒做：純 v2 的磁力連結（要先用 hash request 向 peer 取得 piece layers，現在會顯示說明）、hybrid torrent 接受用 v2 雜湊值連進來的 peer、建立 v2 torrent。跟 libtorrent 2.1.1（Python 套件）的互傳測試放在 `tools/lt-interop/`：純 v2 與 hybrid、雙向、加上 libtorrent 用純 v2 磁力連結向 rqbit 取得 piece layers，六個情境都通過。這個測試找到一個問題並已修正：純 v2 torrent 中，libtorrent 對檔案最後一個 piece 只請求到檔案結尾（不含填充），rqbit 原本會把這種請求當成不合法並斷線。
 - [x] **新增前選擇要下載的檔案**（使用者提出）：新增對話框可以先「讀取檔案清單」（或在來源欄按 Enter），列出每個檔案的路徑與大小、勾選要下載哪些，並顯示已勾選的數量與大小，同 qBittorrent 的「新增 torrent」對話框。`TorrentBackend::preview()` 回傳 future，GUI 用 `Task::perform` 在背景執行；真正的引擎用 librqbit 的 `list_only` 取得 metadata 但不加入（磁力連結最多等 90 秒），已經在清單裡的 torrent 會直接說明。新增時 `AddRequest::only_files` 傳給 librqbit 的 `only_files`；不讀取清單就下載全部。來源改了之後舊的讀取結果會被丟掉。
 - [x] **通知區域（系統匣）圖示**（使用者提出）：Linux 用 ksni（純 Rust 的 StatusNotifierItem，經 D-Bus 註冊，KDE、COSMIC、裝了 AppIndicator 擴充的 GNOME 都看得到），不需要 GTK 或 libappindicator。選單照 qBittorrent `populateDesktopIntegrationMenu`：顯示／隱藏、新增 torrent 檔案、新增 torrent 連結、替代速率限制（勾選）、全域下載／上傳速率限制、全部開始、全部停止、結束；左鍵點圖示切換視窗；tooltip 顯示下載與上傳速度（每秒更新，有變才送）。設定頁新增「關閉視窗時縮到通知區域」（qBittorrent `CloseToTray`，預設開啟）。Wayland 不能隱藏視窗，所以 App 改用 iced 的 daemon 模式：縮到通知區域＝關掉視窗，再顯示時開一個新視窗（列表、篩選、選取等狀態都保留）。沒有通知區域可用時，關閉視窗照舊結束程式。圖示（藍底＋下載箭頭）在程式裡依 `theme.rs` 的顏色畫出 16～64px 六種大小，視窗圖示也用它。其他平台還沒做（Windows 之後用 tray-icon）。
-- [ ] **里程碑 6**：RSS、搜尋。
+- [ ] **里程碑 6**（進行中）：RSS、搜尋。
+  - [x] RSS 閱讀器與自動下載的核心（`app/src/rss/`，對照翻譯 qBittorrent `src/base/rss`，各檔頭保留原作者版權）：
+    - **解析**（`parser.rs`）：RSS 2.0 與 Atom，規則照 `rss_parser.cpp`，例如種子網址的取法、文章識別碼的順序、lastBuildDate 沒變就不重讀；RFC 2822 日期解析照原版（移植自 KDElibs）。XHTML 具名實體表由原版轉出。用 quick-xml 依 XML 宣告解碼，Big5、GB2312 的 feed 也讀得懂。
+    - **feed 與資料夾**（`session.rs`）：以反斜線分隔的路徑、名稱還是網址時抓到標題自動改名、每個 feed 最多保留 N 篇（預設 50）、沒有日期的文章補時間，都照 `rss_feed.cpp`／`rss_session.cpp`。
+    - **自動下載規則**（`rule.rs`）：比對順序照 `rss_autodownloadrule.cpp`：忽略天數 → 必須包含 → 不能包含 → 集數篩選（`1x2;8-15;20-;`）→ 智慧集數篩選（含 REPACK／PROPER）。萬用字元轉換照 Qt 的 `wildcardToRegularExpression`；Qt 原始碼不在 ref 裡，依文件重寫並寫測試。正規表示式改用 Rust 的 regex crate，不支援回溯參照與環視的樣式會當成不符合。
+    - **排程與下載**（`mod.rs`、`fetch.rs`）：預設每 30 分鐘更新，每個 feed 可以另設間隔；同一個網站的兩次抓取至少間隔 2 秒；用 reqwest（rustls）下載，上限 10 MiB。下載失敗的原因寫成「發生什麼事＋怎麼處理」。
+    - **存放**（`store.rs`）：資料資料夾的 `rss.sqlite`，和 torrent 的資料庫分開，mock 模式不存檔。
+    - **預設值**：照 qBittorrent，RSS 分頁、定時抓取、自動下載預設都是關閉的。
+  - [x] RSS 分頁（`ui/rss.rs`、`app/rss_page.rs`）：
+    - **開啟與切換**：「檢視 → RSS 閱讀器」開啟後，主視窗多一列分頁（傳輸／RSS，Alt+1／Alt+3）。
+    - **版面**：照 `rsswidget.ui`：上排按鈕，左邊 feed 樹（固定的「全部」「未讀」、未讀數、更新中／失敗的圖示與原因），中間文章列表（未讀有圓點＋Medium 字重、標題篩選），右邊文章內容。文章的 HTML 轉成純文字顯示，不執行腳本、不載入外部資源。
+    - **操作**：換文章時把前一篇標為已讀；雙擊或 Enter 開啟「新增 torrent 連結」對話框並填好網址。feed 與文章都有右鍵選單，項目照 qBittorrent，也能用 Menu 鍵／Shift+F10 開啟。F6 切換兩個列表的焦點，F2 重新命名、Delete 刪除（先確認）。F5 更新是本專案加的。
+    - **設定**：設定頁新增 RSS 區塊（抓取、間隔、文章數、自動下載、REPACK），內容變多後改成可以捲動。
+    - **測試**：解析、日期、規則、合併、存放、排程、下載（本機 HTTP 伺服器）、介面操作，共 38 個測試。截圖確認過深淺色主題與兩個右鍵選單的位置。
+  - [x] RSS 下載器（自動下載規則編輯器，`ui/rss_rules.rs`、`app/rss_rules.rs`）：
+    - **開啟**：RSS 分頁的「RSS 下載器…」按鈕，或「工具 → RSS 下載器…」（選單是本專案加的，鍵盤用 Alt+T 也開得到）。
+    - **版面**：照 `automatedrssdownloader.ui`。左邊是規則清單（勾選＝啟用，新增、刪除、改名、複製）；中間是規則內容：優先度、正規表示式、必須包含／不能包含、集數篩選、智慧集數篩選、略過天數、上次符合、清除已下載的集數，以及 Torrent 參數（分類、儲存位置、加入後開始或停止）；再來是「套用到這些 feed」；右邊即時預覽「符合的 RSS 文章」。
+    - **欄位說明與檢查**：原版的 tooltip 說明改成直接顯示在欄位下面。樣式或集數格式有誤時，欄位下面顯示警告圖示＋說明。
+    - **存檔時機**：同原版，換規則、新增／刪除／改名／複製、關閉時存檔，存檔後馬上對未讀文章重新套用規則。複製的規則預設停用，並清掉已下載的集數與上次符合的時間。
+    - **鍵盤**（輸入框以外）：↑↓ 移動、←→ 切換規則清單與 feed 清單（焦點框）、空白鍵勾選、F2 改名、Delete 刪除；Ctrl+N 新增是本專案加的。
+    - **和原版的差異**：一次只能選一條規則；名稱輸入與刪除確認放在對話框裡的一列；開啟時先選第一條規則；還沒有匯入／匯出。
+    - **測試**：新增、同名檢查、預覽、關閉時存檔與自動下載、複製／改名／刪除、鍵盤操作；截圖確認過深淺色主題。
+  - [ ] 還沒做：
+    - 每個 feed 的個別更新間隔設定（資料與排程已支援）、網站圖示、拖曳搬移 feed。
+    - 搜尋（呼叫 nova3）。
 
 ### 已查證、和原始計畫不同的地方
 

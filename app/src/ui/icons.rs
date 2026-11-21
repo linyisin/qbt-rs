@@ -86,6 +86,7 @@ icons! {
     Wifi => "wifi",
     WifiOff => "wifi-off",
     Rss => "rss",
+    Inbox => "inbox",
 }
 
 impl Icon {

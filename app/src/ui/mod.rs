@@ -6,6 +6,8 @@ pub mod dialogs;
 pub mod icons;
 pub mod menu_bar;
 pub mod root;
+pub mod rss;
+pub mod rss_rules;
 pub mod sidebar;
 pub mod speed_graph;
 pub mod status_bar;

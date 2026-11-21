@@ -7,19 +7,26 @@
 use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, space, text, Stack};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{App, FocusArea, Message, PaneKind};
+use crate::app::{App, FocusArea, Message, Page, PaneKind};
 use crate::theme::{self, size, IconTone, Surface};
 
 use super::icons::{icon, Icon};
 use super::widgets::{body, hline, vline};
-use super::{details, dialogs, menu_bar, sidebar, status_bar, toolbar, torrent_table};
-use menu_bar::MenuId;
+use super::{details, dialogs, menu_bar, rss, sidebar, status_bar, toolbar, torrent_table};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let mut layout = column![menu_bar::view(app), hline()];
 
     if app.settings.show_toolbar {
         layout = layout.push(toolbar::view(app)).push(hline());
+    }
+    // RSS 閱讀器開啟時才有分頁列（qBittorrent 的 HidableTabWidget：只有一個分頁時隱藏分頁列）。
+    if app.rss.settings.show_widget {
+        layout = layout.push(rss::page_tabs(app));
+    }
+    if app.page == Page::Rss && app.rss.settings.show_widget {
+        layout = layout.push(container(rss::view(app)).height(Length::Fill));
+        return finish(app, layout);
     }
 
     let table = container(torrent_table::view(app))
@@ -68,6 +75,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     content = content.push(main);
     layout = layout.push(container(content).height(Length::Fill).style(theme::divider_background));
 
+    finish(app, layout)
+}
+
+/// 版面的下半部（訊息列、狀態列）與疊在最上層的選單、對話框，兩個分頁共用。
+fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
     if let Some(notice) = &app.notice {
         layout = layout.push(hline()).push(notice_bar(notice));
     }
@@ -82,7 +94,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // 下拉選單：選單列以下鋪一層透明的點擊區，點選單外面就關閉；選單列本身不蓋住，
     // 滑鼠移到別的根項目時才能直接切換。用鍵盤開啟的右鍵選單不屬於選單列，整個視窗都蓋住。
     if let Some(state) = app.menu {
-        let top = if state.root == MenuId::Torrent { 0.0 } else { size::MENU_BAR_HEIGHT };
+        let top = if state.root.is_context_menu() { 0.0 } else { size::MENU_BAR_HEIGHT };
         layers.push(
             column![
                 space().height(Length::Fixed(top)),

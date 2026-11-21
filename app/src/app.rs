@@ -19,6 +19,12 @@ use std::time::{Duration, Instant};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::{operation, pane_grid, scrollable, Id};
+
+mod rss_page;
+mod rss_rules;
+pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
+pub use rss_page::unix_ms;
+pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
 
@@ -41,6 +47,9 @@ use crate::ui::menu_bar::{self, Entry, MenuId};
 pub const TABLE_HEADER_ID: &str = "torrent-table-header";
 pub const TABLE_BODY_ID: &str = "torrent-table-body";
 pub const SEARCH_ID: &str = "search-input";
+/// RSS 分頁的 feed 列表與文章列表（鍵盤開啟右鍵選單時要查它們的位置）。
+pub const RSS_FEED_LIST_ID: &str = "rss-feed-list";
+pub const RSS_ARTICLE_LIST_ID: &str = "rss-article-list";
 pub const DIALOG_INPUT_ID: &str = "dialog-input";
 
 /// 可見範圍上下各多畫幾列，捲動時才不會看到空白。
@@ -174,6 +183,8 @@ pub struct Options {
     pub dialog: Option<StartDialog>,
     /// 在通知區域（系統匣）顯示圖示。
     pub tray: bool,
+    /// 除錯用：啟動時顯示的分頁。
+    pub page: Page,
 }
 
 /// 要用的後端。
@@ -192,6 +203,7 @@ pub enum StartDialog {
     Remove,
     Settings,
     About,
+    RssDownloader,
 }
 
 impl Default for Options {
@@ -209,6 +221,7 @@ impl Default for Options {
             menu: None,
             dialog: None,
             tray: false,
+            page: Page::Transfers,
         }
     }
 }
@@ -224,6 +237,12 @@ pub enum PromptKind {
     UploadLimit,
     GlobalDownloadLimit,
     GlobalUploadLimit,
+    /// RSS：新增訂閱（輸入網址）。
+    RssNewFeed,
+    /// RSS：新增資料夾。
+    RssNewFolder,
+    /// RSS：重新命名 feed 或資料夾。
+    RssRename,
 }
 
 impl PromptKind {
@@ -237,6 +256,9 @@ impl PromptKind {
             PromptKind::UploadLimit => "上傳速率限制",
             PromptKind::GlobalDownloadLimit => "全域下載速率限制",
             PromptKind::GlobalUploadLimit => "全域上傳速率限制",
+            PromptKind::RssNewFeed => "新增 RSS 訂閱",
+            PromptKind::RssNewFolder => "新增資料夾",
+            PromptKind::RssRename => "重新命名",
         }
     }
 
@@ -246,6 +268,9 @@ impl PromptKind {
             PromptKind::NewCategory => "分類名稱，用 / 表示子分類，例如「影片/電影」",
             PromptKind::AddTag => "標籤名稱，多個標籤用逗號分隔",
             PromptKind::Move => "新的資料夾路徑",
+            PromptKind::RssNewFeed => "RSS feed 的網址，例如 https://example.com/rss",
+            PromptKind::RssNewFolder => "資料夾名稱",
+            PromptKind::RssRename => "新的名稱",
             _ => "單位是 KiB/s，輸入 0 表示不限制",
         }
     }
@@ -314,6 +339,7 @@ pub struct SettingsForm {
     pub peer_protocol: Option<PeerProtocol>,
     /// 加密模式；後端不能選時是 `None`。
     pub encryption: Option<EncryptionMode>,
+    pub rss: RssForm,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -336,6 +362,10 @@ pub enum Dialog {
     AddFile(AddForm),
     ConfirmRemove { ids: Vec<TorrentId>, delete_files: bool },
     Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
+    /// 刪除 RSS 的 feed 或資料夾前確認。
+    ConfirmRssRemove { path: String },
+    /// RSS 下載器（自動下載規則編輯器）。
+    RssDownloader(Box<RuleEditor>),
     Settings(SettingsForm),
     About,
 }
@@ -442,6 +472,9 @@ pub enum Message {
     MenuSubHighlight(usize),
     /// 選了選單裡的項目：先關閉選單再執行。
     MenuPick(Box<Message>),
+    Rss(RssMessage),
+    RuleEditor(RuleMessage),
+    SetPage(Page),
 
     DismissNotice,
     Exit,
@@ -560,6 +593,12 @@ pub struct App {
     tray: Option<TrayHandle>,
     /// 上次送給圖示的狀態（有變才再送；`None` 表示還沒送過）。
     tray_state: Option<TrayState>,
+
+    /// RSS（里程碑 6）。
+    pub rss: crate::rss::Rss,
+    pub rss_page: RssPageState,
+    /// 目前顯示的分頁（傳輸／RSS）。
+    pub page: Page,
 }
 
 impl App {
@@ -567,6 +606,11 @@ impl App {
         let backend: Arc<dyn TorrentBackend> = match &options.backend {
             BackendChoice::Mock => Arc::new(MockBackend::new(options.seed, options.mock_count)),
             BackendChoice::Librqbit(config) => Arc::new(LibrqbitBackend::start(config.clone())),
+        };
+        // RSS 和引擎無關，存在資料資料夾的 rss.sqlite；mock 模式用範例資料、不存檔。
+        let (rss, rss_error) = match &options.backend {
+            BackendChoice::Mock => (crate::rss::Rss::demo(rss_page::unix_ms()), None),
+            BackendChoice::Librqbit(config) => crate::rss::Rss::load(Some(&config.data_dir)),
         };
 
         let (mut panes, table_pane) = pane_grid::State::new(PaneKind::Table);
@@ -620,7 +664,24 @@ impl App {
             window: None,
             tray: None,
             tray_state: None,
+            rss,
+            rss_page: RssPageState::default(),
+            page: Page::Transfers,
         };
+        if let Some(error) = rss_error {
+            app.report(&error);
+        }
+        // 同 qBittorrent `AutoDownloader::startProcessing`：啟動時處理還沒讀過的文章。
+        app.rss_process_unread();
+        if app.rss.settings.show_widget {
+            app.page = options.page;
+            // 截圖檢查用：RSS 分頁時 `--select` 選「全部」裡的第幾篇文章。
+            if let (Page::Rss, Some(index)) = (app.page, options.select) {
+                app.rss_page.selection = RssSelection::All;
+                let picked = app.rss_visible_articles().get(index).map(|(f, a)| (f.uid.clone(), a.id.clone()));
+                app.rss_page.article = picked;
+            }
+        }
 
         for source in &options.add {
             let source = source.trim();
@@ -642,8 +703,17 @@ impl App {
         app.refresh();
         app.push_speed_sample();
 
+        let mut startup_menu = None;
         if let Some(root) = options.menu {
-            app.open_menu_with_keyboard(root);
+            match root {
+                // RSS 的右鍵選單要先查列表的位置（在視窗開啟、版面排好之後）。
+                MenuId::RssFeed => {
+                    app.rss_page.focus_feeds = true;
+                    startup_menu = Some(root);
+                }
+                MenuId::RssArticle => startup_menu = Some(root),
+                _ => app.open_menu_with_keyboard(root),
+            }
         }
         if let Some(start) = options.dialog {
             let dialog = match start {
@@ -661,6 +731,7 @@ impl App {
                 }
                 StartDialog::Settings => Some(app.new_settings_dialog()),
                 StartDialog::About => Some(Dialog::About),
+                StartDialog::RssDownloader => Some(Dialog::RssDownloader(Box::new(RuleEditor::new(&app.rss)))),
             };
             app.dialog = dialog;
         }
@@ -669,6 +740,11 @@ impl App {
         let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme)];
         if options.dialog == Some(StartDialog::AddLink) {
             tasks.push(app.update(Message::AddLoadFiles));
+        }
+        if startup_menu.is_some() {
+            tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(800)).await }, |_| {
+                Message::Rss(RssMessage::OpenContextMenu)
+            }));
         }
         if app.screenshot.is_some() {
             tasks.push(Task::perform(
@@ -804,7 +880,7 @@ impl App {
             Message::Tick => {
                 self.refresh();
                 self.push_speed_sample();
-                return self.sync_tray();
+                return Task::batch([self.sync_tray(), self.rss_tick()]);
             }
             Message::Frame(now) => {
                 self.now = now;
@@ -914,7 +990,13 @@ impl App {
                 };
                 return self.open_dialog(Dialog::Prompt { kind, ids: Vec::new(), value: (current / 1024).to_string() });
             }
-            Message::CloseDialog => self.dialog = None,
+            Message::CloseDialog => {
+                // RSS 下載器關閉時要先存檔（同 qBittorrent：只有「關閉」按鈕，改過的規則已經存好）。
+                if matches!(self.dialog, Some(Dialog::RssDownloader(_))) {
+                    return self.update_rule_editor(RuleMessage::Close);
+                }
+                self.dialog = None;
+            }
             Message::DialogSource(text) => {
                 if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
                     if form.source != text {
@@ -1075,6 +1157,14 @@ impl App {
             Message::MenuPick(message) => {
                 self.menu = None;
                 return self.update(*message);
+            }
+            Message::Rss(message) => return self.update_rss(message),
+            Message::RuleEditor(message) => return self.update_rule_editor(message),
+            Message::SetPage(page) => {
+                // RSS 分頁關閉時不能切過去（同 qBittorrent：分頁不存在）。
+                if page == Page::Transfers || self.rss.settings.show_widget {
+                    self.page = page;
+                }
             }
 
             Message::DismissNotice => self.notice = None,
@@ -1393,6 +1483,9 @@ impl App {
         let shift = modifiers.shift();
         let alt = modifiers.alt();
 
+        if let Some(task) = self.rule_editor_key(&key, ctrl) {
+            return task;
+        }
         // 對話框開啟時只處理 Esc、Enter 與 Tab。iced 的輸入框不會自己處理 Tab，
         // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
@@ -1420,6 +1513,22 @@ impl App {
             return self.on_menu_key(state, key, alt);
         }
 
+        // Alt+1／Alt+3 切換「傳輸」與「RSS」分頁（qBittorrent mainwindow.cpp 的 switchTransferShortcut／switchRSSShortcut）。
+        if alt && !ctrl {
+            if let Key::Character(c) = key.as_ref() {
+                match c {
+                    "1" => return self.update(Message::SetPage(Page::Transfers)),
+                    "3" => return self.update(Message::SetPage(Page::Rss)),
+                    _ => {}
+                }
+            }
+        }
+        if self.page == Page::Rss && !ctrl && !alt {
+            if let Some(task) = self.rss_key(&key) {
+                return task;
+            }
+        }
+
         match key.as_ref() {
             Key::Named(Named::Escape) => {
                 if self.notice.is_some() {
@@ -1437,8 +1546,8 @@ impl App {
                 };
             }
             Key::Named(Named::F2) => return self.perform(Action::Rename),
-            Key::Named(Named::ContextMenu) => self.open_torrent_menu(),
-            Key::Named(Named::F10) if shift => self.open_torrent_menu(),
+            Key::Named(Named::ContextMenu) => return self.open_context_menu(),
+            Key::Named(Named::F10) if shift => return self.open_context_menu(),
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
@@ -1492,6 +1601,15 @@ impl App {
     }
 
     /// 用鍵盤開啟列表的右鍵選單：只在列表有焦點、而且有選取的 torrent 時（不然每一項都是停用的）。
+    /// Menu 鍵／Shift+F10：開啟有焦點的列表的右鍵選單。
+    fn open_context_menu(&mut self) -> Task<Message> {
+        if self.page == Page::Rss {
+            return self.update_rss(RssMessage::OpenContextMenu);
+        }
+        self.open_torrent_menu();
+        Task::none()
+    }
+
     fn open_torrent_menu(&mut self) {
         if self.focus == FocusArea::Table && !self.selection.is_empty() {
             self.open_menu_with_keyboard(MenuId::Torrent);
@@ -1538,7 +1656,7 @@ impl App {
                     (None, Some(index)) => {
                         next.sub = Some((index, menu_bar::next_focusable(&sub_entries(index), None, true)));
                     }
-                    _ if state.root == MenuId::Torrent => {}
+                    _ if state.root.is_context_menu() => {}
                     _ => {
                         self.open_menu_with_keyboard(state.root.step(true));
                         return Task::none();
@@ -1548,7 +1666,7 @@ impl App {
             Key::Named(Named::ArrowLeft) => {
                 if state.sub.is_some() {
                     next.sub = None;
-                } else if state.root != MenuId::Torrent {
+                } else if !state.root.is_context_menu() {
                     self.open_menu_with_keyboard(state.root.step(false));
                     return Task::none();
                 }
@@ -1844,6 +1962,7 @@ impl App {
             }),
             peer_protocol: self.backend.peer_protocol(),
             encryption: self.backend.encryption(),
+            rss: RssForm::from_settings(&self.rss.settings),
         })
     }
 
@@ -1876,6 +1995,7 @@ impl App {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
+        let mut rss_turned_on_auto = false;
         let result = match &dialog {
             Dialog::AddLink(form) | Dialog::AddFile(form) => {
                 let source = if matches!(dialog, Dialog::AddLink(_)) {
@@ -1903,7 +2023,17 @@ impl App {
                 self.backend.execute(Command::Remove { ids: ids.clone(), delete_files: *delete_files })
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
+            Dialog::ConfirmRssRemove { path } => self.rss_remove_item(path),
+            Dialog::RssDownloader(_) => {
+                // 規則編輯器沒有「確定」；保持開啟。
+                self.dialog = Some(dialog.clone());
+                Ok(())
+            }
             Dialog::Settings(form) => {
+                let rss = form.rss.apply(&self.rss.settings).and_then(|settings| {
+                    rss_turned_on_auto = settings.auto_download && !self.rss.settings.auto_download;
+                    self.rss.apply_settings(settings)
+                });
                 let protocol = match form.peer_protocol {
                     Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
                         self.backend.execute(Command::SetPeerProtocol(protocol))
@@ -1916,7 +2046,7 @@ impl App {
                     }
                     _ => Ok(()),
                 };
-                protocol.and(encryption).and_then(|()| match &form.queue {
+                rss.and(protocol).and(encryption).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -1951,9 +2081,16 @@ impl App {
                 self.report(&error);
             }
         }
+        if rss_turned_on_auto {
+            // 同 qBittorrent `AutoDownloader::setProcessingEnabled`：開啟時處理所有未讀文章。
+            self.rss_process_unread();
+        }
     }
 
     fn submit_prompt(&mut self, kind: PromptKind, ids: Vec<TorrentId>, value: &str) -> Result<(), BackendError> {
+        if matches!(kind, PromptKind::RssNewFeed | PromptKind::RssNewFolder | PromptKind::RssRename) {
+            return self.submit_rss_prompt(kind, value);
+        }
         if kind.is_limit() {
             let kib: u64 = value.parse().map_err(|_| {
                 BackendError::new("速率限制必須是 0 以上的整數", "請輸入數字（單位 KiB/s），0 表示不限制")
@@ -2055,6 +2192,261 @@ mod tests {
 
     fn alt(c: &str) -> Message {
         key_with(Key::Character(c.into()), Modifiers::ALT)
+    }
+
+    // ───────────────────────────── RSS 分頁 ─────────────────────────────
+
+    #[test]
+    fn alt_numbers_switch_pages_only_when_the_rss_reader_is_on() {
+        let mut app = app(10);
+        assert!(app.rss.settings.show_widget, "mock 模式的範例資料開啟了 RSS 閱讀器");
+        let _ = app.update(alt("3"));
+        assert_eq!(app.page, Page::Rss);
+        let _ = app.update(alt("1"));
+        assert_eq!(app.page, Page::Transfers);
+        let _ = app.update(Message::Rss(RssMessage::ToggleWidget));
+        let _ = app.update(alt("3"));
+        assert_eq!(app.page, Page::Transfers, "RSS 閱讀器關閉時沒有 RSS 分頁");
+    }
+
+    #[test]
+    fn rss_keyboard_moves_through_articles_and_feeds() {
+        let mut app = app(10);
+        let _ = app.update(alt("3"));
+        let unread = app.rss.unread_count();
+        assert_eq!(app.rss_page.selection, RssSelection::Unread);
+        let _ = app.update(key(Named::ArrowDown));
+        let first = app.rss_page.article.clone().expect("選了第一篇");
+        let _ = app.update(key(Named::ArrowDown));
+        assert_ne!(app.rss_page.article.as_ref(), Some(&first));
+        assert_eq!(app.rss.unread_count(), unread - 1, "離開的文章標為已讀");
+
+        // F6 換到 feed 列表，上下鍵換選取的項目。
+        let _ = app.update(key(Named::F6));
+        assert!(app.rss_page.focus_feeds);
+        let _ = app.update(key(Named::Home));
+        assert_eq!(app.rss_page.selection, RssSelection::All);
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::ArrowDown));
+        let first_item = app.rss.session.tree_order()[0].0.clone();
+        assert_eq!(app.rss_page.selection, RssSelection::Item(first_item));
+    }
+
+    #[test]
+    fn rss_new_feed_rename_and_delete() {
+        let mut app = app(10);
+        let _ = app.update(alt("3"));
+        let _ = app.update(Message::Rss(RssMessage::NewFeed));
+        assert!(matches!(app.dialog, Some(Dialog::Prompt { kind: PromptKind::RssNewFeed, .. })));
+        let _ = app.update(Message::DialogValue("https://new.example/rss".into()));
+        let _ = app.update(key(Named::Enter));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.rss_page.selection, RssSelection::Item("https://new.example/rss".into()));
+
+        // 同一個網址不能訂閱兩次：對話框留著，顯示錯誤。
+        let _ = app.update(Message::Rss(RssMessage::NewFeed));
+        let _ = app.update(Message::DialogValue("https://new.example/rss".into()));
+        let _ = app.update(key(Named::Enter));
+        assert!(app.dialog.is_some());
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("已經訂閱過")));
+        let _ = app.update(key(Named::Escape));
+
+        let _ = app.update(key(Named::F6)); // 焦點到 feed 列表，F2／Delete 作用在選取的 feed
+        let _ = app.update(key(Named::F2));
+        let _ = app.update(Message::DialogValue("新訂閱".into()));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(app.rss_page.selection, RssSelection::Item("新訂閱".into()));
+
+        let _ = app.update(key(Named::Delete));
+        assert!(matches!(app.dialog, Some(Dialog::ConfirmRssRemove { .. })), "刪除前確認");
+        let _ = app.update(key(Named::Enter));
+        assert!(app.rss.session.node("新訂閱").is_none());
+        assert_eq!(app.rss_page.selection, RssSelection::Unread);
+    }
+
+    #[test]
+    fn rss_context_menus_open_from_the_keyboard() {
+        let mut app = app(10);
+        let _ = app.update(alt("3"));
+        // 文章列表有焦點、還沒選文章：Menu 鍵沒有作用。
+        let _ = app.update(key(Named::ContextMenu));
+        assert!(app.menu.is_none());
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::ContextMenu));
+        // 先查列表的位置（單元測試不會執行 Task，直接送回查到的結果）。
+        assert!(app.menu.is_none());
+        let _ = app.update(Message::Rss(RssMessage::ListLocated(false, None)));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::RssArticle));
+        let _ = app.update(key(Named::Escape));
+
+        // feed 列表：走到「新增訂閱…」按 Enter，開啟新增訂閱對話框。
+        let _ = app.update(key(Named::F6));
+        let _ = app.update(key_with(Key::Named(Named::F10), Modifiers::SHIFT));
+        let _ = app.update(Message::Rss(RssMessage::ListLocated(true, None)));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::RssFeed));
+        let list = menu_bar::entries(&app, MenuId::RssFeed);
+        let target = list
+            .iter()
+            .position(|e| matches!(e, menu_bar::Entry::Action { title: "新增訂閱…", .. }))
+            .unwrap();
+        for _ in 0..list.len() {
+            if app.menu.unwrap().highlight == Some(target) {
+                break;
+            }
+            let _ = app.update(key(Named::ArrowDown));
+        }
+        let _ = app.update(key(Named::Enter));
+        assert!(matches!(app.dialog, Some(Dialog::Prompt { kind: PromptKind::RssNewFeed, .. })));
+    }
+
+    fn editor(app: &App) -> &RuleEditor {
+        match &app.dialog {
+            Some(Dialog::RssDownloader(e)) => e,
+            other => panic!("RSS 下載器應該開著，實際是 {other:?}"),
+        }
+    }
+
+    fn rule_msg(m: RuleMessage) -> Message {
+        Message::RuleEditor(m)
+    }
+
+    #[test]
+    fn rule_editor_adds_edits_and_saves_on_close() {
+        let mut app = app(10);
+        app.rss.set_rules(Vec::new()).unwrap(); // 拿掉範例規則
+        let _ = app.update(Message::Rss(RssMessage::OpenDownloader));
+        assert!(editor(&app).rules.is_empty());
+
+        // 新增規則：名稱不能重複。
+        let _ = app.update(rule_msg(RuleMessage::Add));
+        let _ = app.update(rule_msg(RuleMessage::InlineValue("電影".into())));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(editor(&app).current().map(|r| r.name.as_str()), Some("電影"));
+        assert_eq!(app.rss.rules.len(), 1, "新增後馬上存檔");
+        let _ = app.update(rule_msg(RuleMessage::Add));
+        let _ = app.update(rule_msg(RuleMessage::InlineValue("電影".into())));
+        let _ = app.update(rule_msg(RuleMessage::InlineSubmit));
+        assert!(editor(&app).inline_error.is_some(), "同名");
+        let _ = app.update(key(Named::Escape));
+        assert!(editor(&app).inline.is_none(), "Esc 先關掉輸入列");
+
+        // 編輯：預覽即時更新，關閉時才存檔。
+        let films = "https://films.example/atom".to_string();
+        let _ = app.update(rule_msg(RuleMessage::MustContain("sintel".into())));
+        let _ = app.update(rule_msg(RuleMessage::ToggleFeed(films.clone(), true)));
+        assert_eq!(editor(&app).preview, vec![("開放電影".to_string(), vec!["Sintel.2010.1080p".to_string()])]);
+        assert!(app.rss.rules[0].must_contain.is_empty(), "還沒存檔");
+        let _ = app.update(rule_msg(RuleMessage::MustContain("(".into())));
+        let _ = app.update(rule_msg(RuleMessage::UseRegex(true)));
+        assert!(editor(&app).preview.is_empty(), "無效的正規表示式不符合任何文章");
+        let _ = app.update(rule_msg(RuleMessage::UseRegex(false)));
+        let _ = app.update(rule_msg(RuleMessage::MustContain("sintel".into())));
+        let _ = app.update(rule_msg(RuleMessage::IgnoreDays("abc".into())));
+        assert_eq!(editor(&app).current().unwrap().ignore_days, 0, "不是數字時不改");
+
+        // 開啟自動下載後關閉對話框：存檔並馬上套用到未讀文章。
+        app.rss.settings.auto_download = true;
+        let unread = app.rss.unread_count();
+        let _ = app.update(key(Named::Escape));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.rss.rules[0].must_contain, "sintel");
+        assert_eq!(app.rss.rules[0].feed_urls, vec![films]);
+        assert_eq!(app.rss.unread_count(), unread - 1, "符合的文章被下載並標為已讀");
+    }
+
+    #[test]
+    fn rule_editor_clone_rename_delete_and_keyboard() {
+        let mut app = app(10);
+        let mut rule = crate::rss::rule::Rule::new("A");
+        rule.previously_matched = vec!["1x1".into()];
+        rule.last_match = Some(1);
+        app.rss.set_rules(vec![rule]).unwrap();
+        let _ = app.update(Message::Rss(RssMessage::OpenDownloader));
+        assert_eq!(editor(&app).selected, Some(0), "開啟時選第一條");
+
+        let _ = app.update(rule_msg(RuleMessage::Clone));
+        let _ = app.update(rule_msg(RuleMessage::InlineValue("B".into())));
+        let _ = app.update(rule_msg(RuleMessage::InlineSubmit));
+        let clone = editor(&app).current().unwrap().clone();
+        assert_eq!(clone.name, "B");
+        assert!(!clone.enabled && clone.previously_matched.is_empty() && clone.last_match.is_none(), "複製的規則停用並清掉紀錄");
+
+        let _ = app.update(key(Named::ArrowUp));
+        assert_eq!(editor(&app).current().unwrap().name, "A");
+        let _ = app.update(key(Named::F2));
+        let _ = app.update(rule_msg(RuleMessage::InlineValue("C".into())));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(editor(&app).rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["B", "C"], "依名稱排序");
+
+        let _ = app.update(rule_msg(RuleMessage::ClearEpisodes));
+        let _ = app.update(key(Named::Enter));
+        assert!(editor(&app).current().unwrap().previously_matched.is_empty());
+
+        let _ = app.update(rule_msg(RuleMessage::Delete));
+        assert_eq!(editor(&app).inline, Some(RuleInline::ConfirmDelete));
+        let _ = app.update(key(Named::Enter));
+        assert_eq!(editor(&app).rules.len(), 1);
+        let _ = app.update(Message::CloseDialog);
+        assert_eq!(app.rss.rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["B"]);
+    }
+
+    #[test]
+    fn rule_editor_is_usable_from_the_keyboard() {
+        let mut app = app(10);
+        let _ = app.update(Message::Rss(RssMessage::OpenDownloader));
+        let first = editor(&app).current().unwrap().clone();
+        // 空白鍵：切換規則的啟用。
+        let _ = app.update(key(Named::Space));
+        assert_eq!(editor(&app).current().unwrap().enabled, !first.enabled);
+        // → 換到 feed 清單，空白鍵勾選游標所在的 feed。
+        let _ = app.update(key(Named::ArrowRight));
+        assert!(editor(&app).focus_feeds);
+        let feeds = editor_feeds(&app.rss);
+        let _ = app.update(key(Named::ArrowDown));
+        let url = feeds[1].1.clone();
+        let had = editor(&app).current().unwrap().feed_urls.contains(&url);
+        let _ = app.update(key(Named::Space));
+        assert_eq!(editor(&app).current().unwrap().feed_urls.contains(&url), !had);
+        // ← 回到規則清單；Ctrl+N 新增、Delete 刪除。
+        let _ = app.update(key(Named::ArrowLeft));
+        assert!(!editor(&app).focus_feeds);
+        let _ = app.update(key_with(Key::Character("n".into()), Modifiers::CTRL));
+        assert!(matches!(editor(&app).inline, Some(RuleInline::New(_))));
+        let _ = app.update(key(Named::Escape));
+        let _ = app.update(key(Named::Delete));
+        assert_eq!(editor(&app).inline, Some(RuleInline::ConfirmDelete));
+    }
+
+    #[test]
+    fn rss_article_download_opens_the_add_dialog() {
+        let mut app = app(10);
+        let _ = app.update(alt("3"));
+        let _ = app.update(key(Named::ArrowDown));
+        let (feed, article) = app.rss_current_article().map(|(f, a)| (f.uid.clone(), a.torrent_url.clone())).unwrap();
+        assert!(!feed.is_empty());
+        let _ = app.update(key(Named::Enter));
+        match &app.dialog {
+            Some(Dialog::AddLink(form)) => assert_eq!(form.source, article),
+            other => panic!("應該開啟新增連結對話框，實際是 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rss_settings_are_validated_and_applied() {
+        let mut app = app(10);
+        let _ = app.update(Message::OpenDialog(app.new_settings_dialog()));
+        let change = |c| Message::Rss(RssMessage::Setting(c));
+        let _ = app.update(change(RssSettingChange::RefreshInterval("0".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "0 分鐘不行");
+        let _ = app.update(change(RssSettingChange::RefreshInterval("15".into())));
+        let _ = app.update(change(RssSettingChange::MaxArticles("1".into())));
+        let _ = app.update(change(RssSettingChange::ProcessingEnabled(true)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.rss.settings.refresh_interval_min, 15);
+        assert!(app.rss.settings.processing_enabled);
+        assert!(app.rss.session.feeds().all(|(_, f)| f.articles.len() <= 1), "超過上限的舊文章移除");
     }
 
     #[test]
