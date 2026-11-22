@@ -10,7 +10,8 @@ publish = false
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
 iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# process、io-util：執行搜尋外掛（Python）並逐行讀取結果。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # BT 引擎：自己的 rqbit fork（git submodule）。用 rustls，不依賴系統的 OpenSSL（Windows 上比較好建置）。
@@ -28,11 +29,28 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # feed 的識別碼（同 qBittorrent 用 UUID）。
 uuid = { version = "1", features = ["v4"] }
+# 匯入／匯出 RSS 自動下載規則（qBittorrent 的 JSON 格式）；librqbit 已經依賴它。
+serde_json = "1"
 
 # 通知區域（系統匣）圖示。Linux 用 ksni：純 Rust 的 StatusNotifierItem（D-Bus；KDE、COSMIC 等桌面），
 # 不需要 GTK 或 libappindicator。
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
+
+# 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW（兩者都已經在 lockfile 裡）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# 通知區域圖示（Shell_NotifyIconW）也用 windows-sys。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # 整合測試裡的假 tracker（本機 TCP 伺服器）。

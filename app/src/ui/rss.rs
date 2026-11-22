@@ -32,12 +32,16 @@ fn rss(message: RssMessage) -> Message {
     Message::Rss(message)
 }
 
-/// 主視窗的分頁列（qBittorrent 的「傳輸」與「RSS」分頁）。只有開啟 RSS 閱讀器時才顯示。
+/// 主視窗的分頁列（qBittorrent 的「傳輸」「搜尋」「RSS」分頁）。只有開啟搜尋引擎或 RSS 閱讀器時才顯示。
 pub fn page_tabs(app: &App) -> Element<'_, Message> {
-    let entries = [
-        (Page::Transfers, Icon::ArrowDownUp, format!("傳輸（{}）", app.torrents.len()), "Alt+1"),
-        (Page::Rss, Icon::Rss, format!("RSS（{}）", app.rss.unread_count()), "Alt+3"),
-    ];
+    // 順序同 qBittorrent：傳輸、搜尋、RSS；關閉的分頁不顯示。
+    let mut entries = vec![(Page::Transfers, Icon::ArrowDownUp, format!("傳輸（{}）", app.torrents.len()), "Alt+1")];
+    if app.search_widget {
+        entries.push((Page::Search, Icon::Search, "搜尋".to_string(), "Alt+2"));
+    }
+    if app.rss.settings.show_widget {
+        entries.push((Page::Rss, Icon::Rss, format!("RSS（{}）", app.rss.unread_count()), "Alt+3"));
+    }
     let mut tabs: Row<'_, Message> = row![];
     for (page, glyph, caption, shortcut) in entries {
         let selected = app.page == page;
@@ -149,6 +153,8 @@ fn toolbar(app: &App) -> Element<'_, Message> {
 fn feed_entry<'a>(
     glyph: Icon,
     tone: IconTone,
+    // 網站圖示（有的話取代 `glyph`；狀態圖示——更新中、錯誤——優先）。
+    site_icon: Option<&str>,
     name: &str,
     count: usize,
     depth: usize,
@@ -162,7 +168,14 @@ fn feed_entry<'a>(
     let face = button(
         row![
             space().width(Length::Fixed(indent)),
-            icon(glyph, size::ICON_SMALL, tone),
+            match site_icon {
+                Some(svg) => Element::from(
+                    iced::widget::Svg::new(iced::widget::svg::Handle::from_memory(svg.as_bytes().to_vec()))
+                        .width(Length::Fixed(size::ICON_SMALL))
+                        .height(Length::Fixed(size::ICON_SMALL)),
+                ),
+                None => icon(glyph, size::ICON_SMALL, tone).into(),
+            },
             label(shown.into_owned()).width(Length::Fill),
             super::widgets::small_number(if count > 0 { count.to_string() } else { String::new() }).style(theme::text_secondary),
         ]
@@ -189,10 +202,11 @@ fn feed_list(app: &App) -> Element<'_, Message> {
     let session = &app.rss.session;
     let selection = &app.rss_page.selection;
     let mut list: Column<'_, Message> = column![].spacing(1.0).padding([size::SPACE_1, size::SPACE_1]);
-    list = list.push(feed_entry(Icon::List, IconTone::Secondary, "全部", 0, 0, *selection == RssSelection::All, None, rss(RssMessage::Select(RssSelection::All))));
+    list = list.push(feed_entry(Icon::List, IconTone::Secondary, None, "全部", 0, 0, *selection == RssSelection::All, None, rss(RssMessage::Select(RssSelection::All))));
     list = list.push(feed_entry(
         Icon::Inbox,
         IconTone::Secondary,
+        None,
         "未讀",
         session.unread_count(""),
         0,
@@ -209,18 +223,18 @@ fn feed_list(app: &App) -> Element<'_, Message> {
         let count = session.unread_count(&path);
         match node {
             Node::Folder => {
-                list = list.push(feed_entry(Icon::Folder, IconTone::Secondary, relative_name(&path), count, depth, selected, None, message));
+                list = list.push(feed_entry(Icon::Folder, IconTone::Secondary, None, relative_name(&path), count, depth, selected, None, message));
             }
             Node::Feed(feed) => {
-                let (glyph, tone, hint) = if feed.loading {
-                    (Icon::Refresh, IconTone::Status(StatusGroup::Checking), Some("更新中…".to_string()))
+                let (glyph, tone, hint, site) = if feed.loading {
+                    (Icon::Refresh, IconTone::Status(StatusGroup::Checking), Some("更新中…".to_string()), None)
                 } else if let Some(error) = &feed.error {
-                    (Icon::Warning, IconTone::Status(StatusGroup::Error), Some(format!("上次更新失敗：{error}")))
+                    (Icon::Warning, IconTone::Status(StatusGroup::Error), Some(format!("上次更新失敗：{error}")), None)
                 } else {
-                    (Icon::Rss, IconTone::Secondary, None)
+                    (Icon::Rss, IconTone::Secondary, None, app.rss.icons.get(&feed.uid).map(String::as_str))
                 };
                 let hint = hint.map(|h| format!("{}\n{h}", feed.url)).or_else(|| Some(feed.url.clone()));
-                list = list.push(feed_entry(glyph, tone, relative_name(&path), count, depth, selected, hint, message));
+                list = list.push(feed_entry(glyph, tone, site, relative_name(&path), count, depth, selected, hint, message));
             }
         }
     }

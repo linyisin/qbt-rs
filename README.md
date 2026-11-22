@@ -78,7 +78,14 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
   - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試（里程碑 4 完成時），其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
   - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
-  - librqbit 沒有、目前在介面上停用的功能：個別 torrent 限速、強制重新宣告。peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
+  - 2026-11-22 補齊原本停用的功能（fork 與 App 一起改）：
+    - **個別 torrent 限速**：fork 的每個 torrent 有自己的限速器（`ManagedTorrent::set_ratelimits`，執行中立即生效、暫停再開始也保留）；限速低於一個區塊（16 KiB/s）時分次取得額度，原本會一直失敗。qbt-rs 存在 SQLite（資料庫第 4 版），啟動後再設定。
+    - **強制重新宣告**：fork 的 `Session::reannounce()`：所有 tracker 立刻宣告（不管最短間隔，同 qBittorrent 的 `force_reannounce(0, -1, ignore_min_interval)`），公開 torrent 另外查一次 DHT（`force_dht_announce`）。
+    - **peer 的進度、旗標、相關性**：fork 的 peer 統計加上對方有幾個分塊、連線旗標（我方／對方感興趣、choke、連進來的、RC4／只加密握手）、來源（tracker、DHT、PEX、LSD）與相關性（我們缺的分塊對方有多少，同 qBittorrent `calcRelevance`）。旗標照 qBittorrent `PeerInfo::determineFlags` 顯示（D d U u K ? I H X L E e P），滑鼠停留顯示說明。librqbit 沒有 choke 演算法（握手後就 unchoke），所以沒有 O、S；沒有 NAT 打洞，所以沒有 h。
+    - **累計下載／上傳量**：librqbit 每次開始都從 0 算；App 加總差額，存在 SQLite，重新啟動後延續。
+    - **可用空間**：預設儲存路徑所在磁碟（Unix 用 statvfs 的 f_bavail，Windows 用 GetDiskFreeSpaceExW）。
+    - **外部 IP**：fork 收集 peer 在擴充握手裡告訴我們的位址（BEP 10 的 `yourip`），區域網路的 peer 不算，取最多 peer 回報的值（同 libtorrent 的 ip_voter）。還沒有 peer 回報之前，狀態列不顯示外部 IP。
+    - **國家**：沒有做。qBittorrent 用 DB-IP 的資料庫（每月更新、要另外下載），qbt-rs 還沒有下載與更新資料庫的機制。
   - 還沒做：真的連上網路下載一個公開 torrent 的測試（需要網路，這次刻意只做離線測試）。
 - [ ] **里程碑 5**（進行中）：在 rqbit fork 補功能，順序見 CLAUDE.md。
   - [x] 強制重新檢查：fork 新增 `Session::recheck()`（`torrent_state/mod.rs` 的 `reset_for_recheck`，清掉續傳的分塊紀錄後重新雜湊全部檔案；執行中的檢查完繼續，停止的檢查完維持停止，同 qBittorrent）。fork 的測試 `tests/e2e_recheck.rs`；qbt-rs 的整合測試弄壞一個分塊後重新檢查、修好後再檢查。
@@ -88,10 +95,16 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] 修正里程碑 4 的問題：新增對話框一定會填「儲存到」，舊版把它當 librqbit 的 `output_folder`，多檔案 torrent 會直接散在下載資料夾裡。fork 新增 `AddTorrentOptions::save_path`（保留以 torrent 命名的子資料夾，同 qBittorrent 的「原始」內容配置），qbt-rs 改用它。
   - [x] Tracker 狀態與 scrape：fork 的 `tracker_comms` 新增 `TrackerStatuses`，每次宣告前後記錄狀態（更新中／運作中／Tracker 錯誤／沒有運作）、tracker 的訊息、種子／下載者／回傳的使用者數、下次宣告時間與最短間隔；宣告成功後每 30 分鐘最多 scrape 一次（HTTP 依 BEP 48、UDP 依 BEP 15 action 2，原本 UDP scrape 被註解掉、HTTP 沒有），取得「已下載次數」。librqbit 每個 torrent 保存一份（`ManagedTorrent::tracker_statuses()`）。qbt-rs 的 Tracker 分頁顯示這些資料，列表括號裡的 swarm 數量取各 tracker 的最大值；tracker 自己的訊息照原文顯示（同 qBittorrent），連不上時改成中文說明。測試用本機的假 HTTP／UDP tracker，不連外部網路。
   - [x] 協定加密（MSE/PE）：fork 新增 `mse.rs`，依 Vuze wiki 的 Message Stream Encryption 規格實作 768-bit Diffie-Hellman、RC4（丟棄前 1024 bytes）、雙方的交握（含 padding 後的同步點搜尋），以及加解密的讀寫層。`ConnectionOptions::encryption`（`EncryptionPolicy`：Disabled／Enabled／Required，librqbit 預設維持 Disabled）。連出去：Enabled 先試加密、失敗就重新以明文連線（同 libtorrent 的 pe_enabled），Required 失敗就放棄；連進來：看前 20 bytes 是不是明文的 BT 交握，不是就走加密交握，用 HASH('req2', info hash) 找出對應的 torrent。雙方都提供時選 RC4（整條連線加密）。qbt-rs 的設定頁新增「協定加密」：允許加密（預設，同 qBittorrent）／要求加密／停用加密，重新啟動後生效。測試：RC4 標準測試向量、DH 雙方算出同一把金鑰、完整交握與 100 KB 雙向傳輸、三種政策組合；fork 的 `tests/e2e_encryption.rs` 用兩個真的 session 傳檔（雙方要求加密、明文退回、要求加密時拒絕明文）；qbt-rs 的整合測試從要求加密的做種端下載（改成停用加密時確實下載不了）。
-  - [x] web seed（HTTP 來源，BEP 19）：fork 新增 `web_seed.rs`（解析 .torrent 的 `url-list`、組網址、把分塊對應到各檔案的位元組範圍）與 `torrent_state/live/web_seed.rs`（下載迴圈）。每個來源一個工作：透過和使用者共用的 `PieceTracker` 預留分塊（用 RFC 6666 的 100::/64 假位址記錄擁有者），以 HTTP Range 下載，再交給和使用者資料相同的 `write_to_disk` 寫入與驗證，所以校驗、廣播 have、完成判斷都一樣。網址規則照 BEP 19 與 libtorrent `web_peer_connection.cpp`：多檔案時補斜線再接「名稱/路徑」，單檔且網址以斜線結尾時接檔名，每段都做百分比編碼；BEP 47 的填充檔不下載、直接補 0。數值用 libtorrent 預設：每個來源同時 5 個分塊、逾時 20 秒、失敗後 30 秒重試（伺服器有 Retry-After 時照它）、每個 torrent 同時最多 3 個來源；來源不會搶使用者的分塊，使用者可以搶慢的來源的分塊。下載的 bytes 計入速度與速率限制。qbt-rs 的詳細面板新增「HTTP 來源」分頁（Alt+B，位置同 qBittorrent：使用者之後、內容之前），列出網址、狀態（圖示＋文字）、已下載與錯誤說明（中文「發生什麼事＋怎麼處理」）。測試：網址組法、url-list 解析、分塊切割；fork 的 `tests/e2e_web_seed.rs` 用本機 HTTP 伺服器下載多檔案（含 503 後重試）、單檔（資料夾網址）、填充檔（不會請求 .pad）、不支援 Range 的伺服器（回報錯誤）；qbt-rs 的整合測試只靠 HTTP 來源下載中文檔名的檔案。還沒做：手動新增／移除來源、磁力連結的 `ws=`、BEP 17（libtorrent 2.0 也已移除）。
-  - [x] BT v2（純 v2 的 .torrent 檔，BEP 52）：librqbit_core 新增 `file_tree.rs`（把巢狀的 `file tree` 攤平成檔案清單，順序同 libtorrent `extract_files2`）與 `merkle.rs`（SHA-256 Merkle 樹：16 KiB 區塊的雜湊為葉節點、不足補零；piece 的雜湊是它那棵子樹的根；`piece layers` 補上全零子樹的根後要等於檔案的 `pieces root`，演算法照 libtorrent `merkle.cpp`）。純 v2 torrent 的 info hash 是 info 字典的 SHA-256，握手、DHT、tracker 用截短成 20 bytes 的值；hybrid 照舊用 SHA-1 檢查，另外記下 v2 雜湊值。每個檔案在 v2 都從 piece 邊界開始，fork 在檔案之間補上不會寫到磁碟的填充檔，沿用 BEP 47 的處理，所以儲存、分塊預留、web seed 都不必改；檢查分塊時改用 Merkle 子樹（填充區不算在樹裡）。peer 協定加上 BEP 52 的 hash request／hashes／hash reject（21–23）：piece layer 以上的雜湊值照 libtorrent `merkle_tree::get_hashes` 的順序附上證明回覆，更低層（要讀磁碟）或不合法的請求回 hash reject。qbt-rs：一般分頁與欄位分別顯示 v1／v2 雜湊值（純 v2 沒有 v1），右鍵選單照 qBittorrent 加上「複製資訊雜湊值 v2」，各自在有該版本雜湊值時才能按。測試：用 libtorrent 測試套件的 v2 torrent 對照 info hash、pieces root 與 libtorrent 會拒絕的各種錯誤 torrent；fork 的 `tests/e2e_v2.rs` 依規格自己算出 Merkle 樹做成多檔案 v2 torrent，測做種端檢查磁碟、下載端完整下載、直接連線送 hash request、損壞的分塊會被找出來；qbt-rs 的整合測試加入純 v2 torrent 後直接是完成狀態、只有 v2 雜湊值。還沒做：純 v2 的磁力連結（要先用 hash request 向 peer 取得 piece layers，現在會顯示說明）、hybrid torrent 接受用 v2 雜湊值連進來的 peer、建立 v2 torrent。跟 libtorrent 2.1.1（Python 套件）的互傳測試放在 `tools/lt-interop/`：純 v2 與 hybrid、雙向、加上 libtorrent 用純 v2 磁力連結向 rqbit 取得 piece layers，六個情境都通過。這個測試找到一個問題並已修正：純 v2 torrent 中，libtorrent 對檔案最後一個 piece 只請求到檔案結尾（不含填充），rqbit 原本會把這種請求當成不合法並斷線。
+  - [x] web seed（HTTP 來源，BEP 19）：fork 新增 `web_seed.rs`（解析 .torrent 的 `url-list`、組網址、把分塊對應到各檔案的位元組範圍）與 `torrent_state/live/web_seed.rs`（下載迴圈）。每個來源一個工作：透過和使用者共用的 `PieceTracker` 預留分塊（用 RFC 6666 的 100::/64 假位址記錄擁有者），以 HTTP Range 下載，再交給和使用者資料相同的 `write_to_disk` 寫入與驗證，所以校驗、廣播 have、完成判斷都一樣。網址規則照 BEP 19 與 libtorrent `web_peer_connection.cpp`：多檔案時補斜線再接「名稱/路徑」，單檔且網址以斜線結尾時接檔名，每段都做百分比編碼；BEP 47 的填充檔不下載、直接補 0。數值用 libtorrent 預設：每個來源同時 5 個分塊、逾時 20 秒、失敗後 30 秒重試（伺服器有 Retry-After 時照它）、每個 torrent 同時最多 3 個來源；來源不會搶使用者的分塊，使用者可以搶慢的來源的分塊。下載的 bytes 計入速度與速率限制。qbt-rs 的詳細面板新增「HTTP 來源」分頁（Alt+B，位置同 qBittorrent：使用者之後、內容之前），列出網址、狀態（圖示＋文字）、已下載與錯誤說明（中文「發生什麼事＋怎麼處理」）。測試：網址組法、url-list 解析、分塊切割；fork 的 `tests/e2e_web_seed.rs` 用本機 HTTP 伺服器下載多檔案（含 503 後重試）、單檔（資料夾網址）、填充檔（不會請求 .pad）、不支援 Range 的伺服器（回報錯誤）；qbt-rs 的整合測試只靠 HTTP 來源下載中文檔名的檔案。2026-11-22 補上：HTTP 來源分頁可以新增、編輯、移除、複製網址（qBittorrent 用右鍵選單，這裡是表格上方的輸入列與每列的按鈕），執行中新增的來源馬上開始下載；改過的清單存在 SQLite，重新啟動後取代 .torrent 裡的 url-list。磁力連結的 `ws=` 也會變成 HTTP 來源。沒有做：BEP 17（libtorrent 2.0 也已移除）。
+  - [x] BT v2（純 v2 的 .torrent 檔，BEP 52）：librqbit_core 新增 `file_tree.rs`（把巢狀的 `file tree` 攤平成檔案清單，順序同 libtorrent `extract_files2`）與 `merkle.rs`（SHA-256 Merkle 樹：16 KiB 區塊的雜湊為葉節點、不足補零；piece 的雜湊是它那棵子樹的根；`piece layers` 補上全零子樹的根後要等於檔案的 `pieces root`，演算法照 libtorrent `merkle.cpp`）。純 v2 torrent 的 info hash 是 info 字典的 SHA-256，握手、DHT、tracker 用截短成 20 bytes 的值；hybrid 照舊用 SHA-1 檢查，另外記下 v2 雜湊值。每個檔案在 v2 都從 piece 邊界開始，fork 在檔案之間補上不會寫到磁碟的填充檔，沿用 BEP 47 的處理，所以儲存、分塊預留、web seed 都不必改；檢查分塊時改用 Merkle 子樹（填充區不算在樹裡）。peer 協定加上 BEP 52 的 hash request／hashes／hash reject（21–23）：piece layer 以上的雜湊值照 libtorrent `merkle_tree::get_hashes` 的順序附上證明回覆，更低層（要讀磁碟）或不合法的請求回 hash reject。qbt-rs：一般分頁與欄位分別顯示 v1／v2 雜湊值（純 v2 沒有 v1），右鍵選單照 qBittorrent 加上「複製資訊雜湊值 v2」，各自在有該版本雜湊值時才能按。測試：用 libtorrent 測試套件的 v2 torrent 對照 info hash、pieces root 與 libtorrent 會拒絕的各種錯誤 torrent；fork 的 `tests/e2e_v2.rs` 依規格自己算出 Merkle 樹做成多檔案 v2 torrent，測做種端檢查磁碟、下載端完整下載、直接連線送 hash request、損壞的分塊會被找出來；qbt-rs 的整合測試加入純 v2 torrent 後直接是完成狀態、只有 v2 雜湊值。跟 libtorrent 2.1.1（Python 套件）的互傳測試放在 `tools/lt-interop/`。這個測試找到一個問題並已修正：純 v2 torrent 中，libtorrent 對檔案最後一個 piece 只請求到檔案結尾（不含填充），rqbit 原本會把這種請求當成不合法並斷線。
+    - 2026-11-22 補上：
+      - **純 v2 磁力連結**（只有 `btmh`）：用截短的 v2 雜湊值找 peer，metadata 用 SHA-256 檢查，再向同一個 peer 用 hash request 取得每個檔案的 piece layer，先對照檔案的 pieces root 才採用。
+      - **hybrid torrent 接受用 v2 雜湊值連進來的 peer**，並用同一個雜湊值回應握手。
+      - **rqbit 當下載端時不再請求填充**：純 v2 torrent 每個檔案最後一個區塊只請求到檔案結尾（同 libtorrent 的 `piece_size_for_req`），只有填充的區塊直接補 0。
+      - **製作 torrent**（「工具 → 製作 torrent…」，對照 qBittorrent 的 Torrent 製作工具）：v1、v2、混合三種格式，piece 大小自動（libtorrent 的對照表）或 16 KiB～128 MiB，私人、忽略點開頭的檔案、tracker（空行分層）、web seed、註解、來源，製作後可以直接做種；混合格式在檔案前面補 `.pad/<大小>` 填充檔（同 libtorrent）。製作好的三種 torrent 都用 libtorrent 載入並檢查過檔案。
+      - 互傳測試七個情境都通過（多了 libtorrent 做種、rqbit 用純 v2 磁力連結下載）。
 - [x] **新增前選擇要下載的檔案**（使用者提出）：新增對話框可以先「讀取檔案清單」（或在來源欄按 Enter），列出每個檔案的路徑與大小、勾選要下載哪些，並顯示已勾選的數量與大小，同 qBittorrent 的「新增 torrent」對話框。`TorrentBackend::preview()` 回傳 future，GUI 用 `Task::perform` 在背景執行；真正的引擎用 librqbit 的 `list_only` 取得 metadata 但不加入（磁力連結最多等 90 秒），已經在清單裡的 torrent 會直接說明。新增時 `AddRequest::only_files` 傳給 librqbit 的 `only_files`；不讀取清單就下載全部。來源改了之後舊的讀取結果會被丟掉。
-- [x] **通知區域（系統匣）圖示**（使用者提出）：Linux 用 ksni（純 Rust 的 StatusNotifierItem，經 D-Bus 註冊，KDE、COSMIC、裝了 AppIndicator 擴充的 GNOME 都看得到），不需要 GTK 或 libappindicator。選單照 qBittorrent `populateDesktopIntegrationMenu`：顯示／隱藏、新增 torrent 檔案、新增 torrent 連結、替代速率限制（勾選）、全域下載／上傳速率限制、全部開始、全部停止、結束；左鍵點圖示切換視窗；tooltip 顯示下載與上傳速度（每秒更新，有變才送）。設定頁新增「關閉視窗時縮到通知區域」（qBittorrent `CloseToTray`，預設開啟）。Wayland 不能隱藏視窗，所以 App 改用 iced 的 daemon 模式：縮到通知區域＝關掉視窗，再顯示時開一個新視窗（列表、篩選、選取等狀態都保留）。沒有通知區域可用時，關閉視窗照舊結束程式。圖示（藍底＋下載箭頭）在程式裡依 `theme.rs` 的顏色畫出 16～64px 六種大小，視窗圖示也用它。其他平台還沒做（Windows 之後用 tray-icon）。
+- [x] **通知區域（系統匣）圖示**（使用者提出）：Linux 用 ksni（純 Rust 的 StatusNotifierItem，經 D-Bus 註冊，KDE、COSMIC、裝了 AppIndicator 擴充的 GNOME 都看得到），不需要 GTK 或 libappindicator。選單照 qBittorrent `populateDesktopIntegrationMenu`：顯示／隱藏、新增 torrent 檔案、新增 torrent 連結、替代速率限制（勾選）、全域下載／上傳速率限制、全部開始、全部停止、結束；左鍵點圖示切換視窗；tooltip 顯示下載與上傳速度（每秒更新，有變才送）。設定頁新增「關閉視窗時縮到通知區域」（qBittorrent `CloseToTray`，預設開啟）。Wayland 不能隱藏視窗，所以 App 改用 iced 的 daemon 模式：縮到通知區域＝關掉視窗，再顯示時開一個新視窗（列表、篩選、選取等狀態都保留）。沒有通知區域可用時，關閉視窗照舊結束程式。圖示（藍底＋下載箭頭）在程式裡依 `theme.rs` 的顏色畫出 16～64px 六種大小，視窗圖示也用它。2026-11-22 補上 Windows：直接用 Win32 的 Shell_NotifyIconW（windows-sys，不多加套件），只收訊息的隱藏視窗在自己的執行緒處理圖示事件，選單與 tooltip 同 Linux 版。這台開發機沒有 Windows 的 C 編譯環境，整個 App 交叉編譯不了；Windows 的通知區域與可用空間程式碼只用 `cargo check --target x86_64-pc-windows-gnu` 做過型別檢查，還沒有在 Windows 上實際執行。macOS 還沒做。
 - [ ] **里程碑 6**（進行中）：RSS、搜尋。
   - [x] RSS 閱讀器與自動下載的核心（`app/src/rss/`，對照翻譯 qBittorrent `src/base/rss`，各檔頭保留原作者版權）：
     - **解析**（`parser.rs`）：RSS 2.0 與 Atom，規則照 `rss_parser.cpp`，例如種子網址的取法、文章識別碼的順序、lastBuildDate 沒變就不重讀；RFC 2822 日期解析照原版（移植自 KDElibs）。XHTML 具名實體表由原版轉出。用 quick-xml 依 XML 宣告解碼，Big5、GB2312 的 feed 也讀得懂。
@@ -112,11 +125,28 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
     - **欄位說明與檢查**：原版的 tooltip 說明改成直接顯示在欄位下面。樣式或集數格式有誤時，欄位下面顯示警告圖示＋說明。
     - **存檔時機**：同原版，換規則、新增／刪除／改名／複製、關閉時存檔，存檔後馬上對未讀文章重新套用規則。複製的規則預設停用，並清掉已下載的集數與上次符合的時間。
     - **鍵盤**（輸入框以外）：↑↓ 移動、←→ 切換規則清單與 feed 清單（焦點框）、空白鍵勾選、F2 改名、Delete 刪除；Ctrl+N 新增是本專案加的。
-    - **和原版的差異**：一次只能選一條規則；名稱輸入與刪除確認放在對話框裡的一列；開啟時先選第一條規則；還沒有匯入／匯出。
+    - **多選**：Ctrl＋按、Shift+↑↓、Ctrl+A；選了多條時可以一起刪除、清除已下載的集數、匯出，內容不能編輯（同原版）。
+    - **匯入／匯出**：qBittorrent 的 JSON 格式（`exportRules`／`importRulesFromJSON` 的鍵名，同名規則會被取代）；舊的 .rssrules 二進位格式不支援。路徑直接打在對話框底部（iced 沒有檔案對話框）。
+    - **和原版的差異**：名稱輸入與刪除確認放在對話框裡的一列；開啟時先選第一條規則。
     - **測試**：新增、同名檢查、預覽、關閉時存檔與自動下載、複製／改名／刪除、鍵盤操作；截圖確認過深淺色主題。
-  - [ ] 還沒做：
-    - 每個 feed 的個別更新間隔設定（資料與排程已支援）、網站圖示、拖曳搬移 feed。
-    - 搜尋（呼叫 nova3）。
+  - [x] 2026-11-22 補上：
+    - **Feed 選項**（feed 的右鍵選單，對照 qBittorrent 的 RSSFeedDialog）：網址與這個 feed 自己的更新間隔（秒，0＝用設定裡的預設），改間隔時下次更新時間跟著調整（同 `Session` 的 refreshIntervalChanged）。
+    - **網站圖示**：同 qBittorrent `Feed::downloadIcon`，feed 第一次更新成功後下載 `網站/favicon.ico`，存成資料資料夾 `rss-icons/<uid>.ico`。iced 的點陣圖要另外開 image 功能，這裡自己解碼 ICO（PNG 或 1／4／8／24／32 位元 BMP）與 PNG，縮成 16×16 再轉成 SVG 顯示。
+    - **搬移 feed**：qBittorrent 用拖放；iced 沒有拖放，改成右鍵選單的「移到資料夾…」（鍵盤也能用）。
+  - [x] 搜尋引擎（`app/src/search/`、`app/search_page.rs`、`ui/search.rs`、`ui/search_plugins.rs`，對照 qBittorrent `src/base/search` 與 `src/gui/search`）：
+    - **nova3**：qBittorrent 的 Python 腳本不翻譯，原封不動內嵌在執行檔（`app/assets/nova3`，BSD 授權），啟動時寫到資料資料夾的 `nova3/`，磁碟上的版本比較舊才覆蓋。需要 Python 3.13 以上（同 qBittorrent）；找不到或版本太舊時，搜尋分頁會說明原因。
+    - **搜尋**：`python -I -Xutf8=1 nova2.py <外掛> <分類> <關鍵字…>`，逐行解析結果（`SearchHandler::parseSearchResult`），三分鐘逾時；停止或關閉分頁時結束 Python 程序。
+    - **下載結果**：磁力連結直接開啟「新增 torrent 連結」對話框；其他網址先用外掛的 `nova2dl.py` 下載 .torrent，再開啟「新增 torrent 檔案」對話框。
+    - **搜尋分頁**：「檢視 → 搜尋引擎」開啟（Alt+2），上方是關鍵字、分類、外掛、搜尋／停止、搜尋外掛…，每次搜尋一個結果分頁（Ctrl+W 關閉）。篩選照 `SearchSortModel`：只看名稱符合的、種子下限、大小範圍；點表頭排序。鍵盤：Ctrl+F 跳到關鍵字、Enter 搜尋、↑↓ 選結果、Enter 下載。
+    - **搜尋外掛對話框**：「搜尋外掛…」或「工具 → 搜尋外掛…」開啟。可以啟用／停用、移除，或從網址、本機 .py 檔安裝；同名而且版本不比較新時不安裝，nova2 認不得的外掛不保留。也有著作權提醒與外掛網站連結。
+    - **測試**：結果行、`--capabilities` XML、版本比較、篩選與排序，以及用假外掛實際執行 nova2.py、nova2dl.py 的端對端測試（這台的 Python 3.14）；介面的切換、鍵盤、無法搜尋時的說明。截圖確認過深淺色主題。
+    - **2026-11-22 補上**：
+      - **搜尋紀錄**：同 qBittorrent 的 `SearchUI/History.txt`，預設 50 筆；qBittorrent 是輸入框的自動完成，iced 沒有，改成輸入框旁的下拉選單。
+      - **保存分頁**（`Session.json` 與每個分頁的結果檔）：同原版預設關閉，在設定頁開啟。
+      - **檢查外掛更新**：外掛對話框的「檢查更新」，下載外掛網站的 versions.txt，有新版就直接重新安裝（同 PluginSelectDialog）。
+      - **proxy**：設定頁可以填搜尋外掛用的 proxy，HTTP 給 `http_proxy`／`https_proxy`，SOCKS 給 nova3 的 `qbt_socks_proxy`（同 `applyProxySettings`；qbt-rs 還沒有全域 proxy 設定）。
+      - **鍵盤**：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換外掛（iced 的下拉選單不能用鍵盤操作）。
+    - **沒有實測**：真正的公開搜尋外掛（需要連網並安裝第三方外掛）。
 
 ### 已查證、和原始計畫不同的地方
 

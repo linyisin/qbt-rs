@@ -21,7 +21,7 @@
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
-use crate::app::{Action, App, Dialog, MenuState, Message, RssMessage, RssSelection, ThemePref};
+use crate::app::{Action, App, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref};
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
@@ -198,13 +198,20 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             },
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
             Entry::Separator,
+            // qBittorrent「檢視 → 搜尋引擎」：顯示或隱藏搜尋分頁。
+            Entry::check("搜尋引擎", app.search_widget, Message::Search(SearchMessage::ToggleWidget)),
             // qBittorrent「檢視 → RSS 閱讀器」：顯示或隱藏 RSS 分頁。
             Entry::check("RSS 閱讀器", app.rss.settings.show_widget, Message::Rss(RssMessage::ToggleWidget)),
         ],
         MenuId::Tools => vec![
+            // qBittorrent「工具 → Torrent 製作工具」。
+            Entry::action("製作 torrent…", "", Some(Message::Creator(crate::app::CreatorMessage::Open))),
+            Entry::Separator,
             Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(app.new_settings_dialog()))),
             // qBittorrent 只放在 RSS 分頁的按鈕；放進選單，鍵盤（Alt+T）也開得到。
             Entry::action("RSS 下載器…", "", Some(Message::Rss(RssMessage::OpenDownloader))),
+            // 同上：qBittorrent 只放在搜尋分頁的按鈕。
+            Entry::action("搜尋外掛…", "", Some(Message::Search(SearchMessage::OpenPlugins))),
             Entry::Separator,
             Entry::action("全域下載速率限制…", "", Some(Message::OpenGlobalLimit { upload: false })),
             Entry::action("全域上傳速率限制…", "", Some(Message::OpenGlobalLimit { upload: true })),
@@ -239,6 +246,8 @@ fn rss_feed_entries(app: &App) -> Vec<Entry> {
     ];
     if is_item {
         list.push(Entry::with_icon(Icon::Pencil, "重新命名…", "F2", rss(RssMessage::Rename)));
+        // qBittorrent 用拖放搬移；選單項目讓鍵盤也能做到。
+        list.push(Entry::with_icon(Icon::Move, "移到資料夾…", "", rss(RssMessage::MoveTo)));
         list.push(Entry::with_icon(Icon::Trash, "刪除…", "Delete", rss(RssMessage::Delete)));
         list.push(Entry::Separator);
     }
@@ -248,6 +257,7 @@ fn rss_feed_entries(app: &App) -> Vec<Entry> {
     list.push(Entry::with_icon(Icon::Plus, "新增訂閱…", "", rss(RssMessage::NewFeed)));
     if is_item && !is_folder {
         list.push(Entry::Separator);
+        list.push(Entry::with_icon(Icon::Settings, "Feed 選項…", "", rss(RssMessage::FeedOptions)));
         list.push(Entry::with_icon(Icon::Copy, "複製 feed 網址", "", rss(RssMessage::CopyFeedUrl)));
     }
     if !is_item {

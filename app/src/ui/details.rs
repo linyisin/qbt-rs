@@ -17,18 +17,19 @@
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry};
 use iced::widget::{
-    button, column, container, pick_list, progress_bar, row, scrollable, space, tooltip, Column as Col, Row,
+    button, column, container, pick_list, progress_bar, row, scrollable, space, text_input, tooltip, Column as Col,
+    Row,
 };
 use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
-use crate::app::{App, DetailTab, Message};
+use crate::app::{App, DetailTab, Message, WebSeedMessage, WEB_SEED_INPUT_ID};
 use crate::format::{self, UnitSystem};
 use crate::model::{DownloadPriority, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
 use super::icons::{icon, Icon};
 use super::speed_graph;
-use super::widgets::{ellipsize, hline, label, number, small, tip};
+use super::widgets::{ellipsize, hline, icon_button, label, number, primary_button, secondary_button, small, tip};
 
 /// 「一般」分頁裡欄位名稱的寬度。
 const FIELD_LABEL_WIDTH: f32 = 112.0;
@@ -482,8 +483,10 @@ fn trackers<'a>(_app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
 
 // ───────────────────────────── HTTP 來源 ─────────────────────────────
 
-const WEB_SEED_COLUMNS: [Col_; 4] = [
+// 操作按鈕（複製、編輯、移除）放在網址旁邊：訊息欄很寬，放最右邊常常被擠到看不見。
+const WEB_SEED_COLUMNS: [Col_; 5] = [
     col("網址", 360.0, false),
+    col("操作", 3.0 * (size::TOOLBAR_BUTTON + size::SPACE_1) + 2.0 * size::CELL_PADDING, false),
     col("狀態", 112.0, false),
     col("已下載", 104.0, true),
     col("訊息", 420.0, false),
@@ -513,15 +516,51 @@ fn http_sources(app: &App) -> Element<'_, Message> {
             };
             let status_cell =
                 row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center);
+            let wsm = |m: WebSeedMessage| Some(Message::WebSeed(m));
+            let actions = row![
+                icon_button(Icon::Copy, "複製網址", wsm(WebSeedMessage::Copy(s.url.clone()))),
+                icon_button(Icon::Pencil, "編輯網址", wsm(WebSeedMessage::Edit(s.url.clone()))),
+                icon_button(Icon::Trash, "移除這個 HTTP 來源", wsm(WebSeedMessage::Remove(s.url.clone()))),
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center);
             table_row(vec![
                 text_cell(c[0], s.url.clone(), false),
-                cell(c[1], status_cell.into()),
-                text_cell(c[2], format::format_size(Some(s.downloaded), u), true),
-                text_cell(c[3], s.message.clone(), false),
+                cell(c[1], actions.into()),
+                cell(c[2], status_cell.into()),
+                text_cell(c[3], format::format_size(Some(s.downloaded), u), true),
+                text_cell(c[4], s.message.clone(), false),
             ])
         })
         .collect();
-    table(&c, rows, "這個 torrent 沒有 HTTP 來源（web seed）")
+    column![web_seed_editor(app), table(&c, rows, "這個 torrent 沒有 HTTP 來源（web seed）")].into()
+}
+
+/// 表格上方的輸入列：新增 HTTP 來源，或編輯選中的那一個（qBittorrent 用對話框，這裡直接打在分頁裡）。
+fn web_seed_editor(app: &App) -> Element<'_, Message> {
+    let form = &app.web_seed_form;
+    let editing = form.editing.is_some();
+    let can_submit = !form.input.trim().is_empty();
+    let submit = Message::WebSeed(WebSeedMessage::Submit);
+    let mut line = row![
+        small(if editing { "編輯網址" } else { "新增 HTTP 來源" }).style(theme::text_secondary),
+        text_input("https://example.org/pub/", &form.input)
+            .id(WEB_SEED_INPUT_ID)
+            .on_input(|v| Message::WebSeed(WebSeedMessage::Input(v)))
+            .on_submit(submit.clone())
+            .font(theme::FONT_UI)
+            .size(size::TEXT_TABLE)
+            .padding([size::SPACE_1, size::SPACE_2])
+            .width(Length::Fixed(size::WEB_SEED_INPUT_WIDTH))
+            .style(theme::text_field),
+        primary_button(if editing { "儲存" } else { "新增" }, can_submit.then_some(submit)),
+    ]
+    .spacing(size::SPACE_2)
+    .align_y(Alignment::Center);
+    if editing {
+        line = line.push(secondary_button("取消", Some(Message::WebSeed(WebSeedMessage::CancelEdit))));
+    }
+    container(line).padding([size::SPACE_1, size::SPACE_2]).width(Length::Fill).style(theme::surface(Surface::Panel)).into()
 }
 
 // ───────────────────────────── 使用者 ─────────────────────────────

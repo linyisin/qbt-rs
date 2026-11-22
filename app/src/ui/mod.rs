@@ -1,6 +1,7 @@
 // qbt-rs — 介面元件
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod creator;
 pub mod details;
 pub mod dialogs;
 pub mod icons;
@@ -8,6 +9,8 @@ pub mod menu_bar;
 pub mod root;
 pub mod rss;
 pub mod rss_rules;
+pub mod search;
+pub mod search_plugins;
 pub mod sidebar;
 pub mod speed_graph;
 pub mod status_bar;

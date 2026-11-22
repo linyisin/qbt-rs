@@ -102,6 +102,14 @@ pub mod size {
     /// RSS 分頁：feed 列表與文章列表的寬度（文章內容佔剩下的空間）。
     pub const RSS_FEED_LIST_WIDTH: f32 = 232.0;
     pub const RSS_ARTICLE_LIST_WIDTH: f32 = 380.0;
+    /// 搜尋外掛對話框的寬度。
+    pub const SEARCH_PLUGINS_WIDTH: f32 = 640.0;
+    /// 「製作 torrent」對話框：寬度、內容最高多高（超過就捲動）、多行輸入框的高度。
+    pub const CREATOR_WIDTH: f32 = 640.0;
+    pub const CREATOR_MAX_HEIGHT: f32 = 560.0;
+    pub const CREATOR_EDITOR_HEIGHT: f32 = 72.0;
+    /// 「HTTP 來源」分頁的網址輸入框寬度。
+    pub const WEB_SEED_INPUT_WIDTH: f32 = 420.0;
     /// RSS 下載器：對話框大小、規則清單與兩個側欄的寬度。
     pub const RULE_EDITOR_WIDTH: f32 = 1100.0;
     pub const RULE_EDITOR_HEIGHT: f32 = 520.0;
@@ -756,6 +764,24 @@ pub fn text_field(theme: &Theme, status: text_input::Status) -> text_input::Styl
         icon: t.text_secondary,
         placeholder: t.text_secondary,
         value: if matches!(status, text_input::Status::Disabled) { t.text_disabled } else { t.text_primary },
+        selection: t.bg_selected,
+    }
+}
+
+/// 多行輸入框（tracker 清單等），和單行的 `text_field` 同一套邊框與焦點框。
+pub fn text_area(theme: &Theme, status: iced::widget::text_editor::Status) -> iced::widget::text_editor::Style {
+    use iced::widget::text_editor::Status;
+    let t = Tokens::of(theme);
+    let (border_color, border_width) = match status {
+        Status::Focused { .. } => (t.accent, size::FOCUS_RING),
+        Status::Hovered => (t.text_secondary, size::DIVIDER),
+        _ => (t.border_strong, size::DIVIDER),
+    };
+    iced::widget::text_editor::Style {
+        background: Background::Color(t.bg_input),
+        border: control_border(border_color, border_width),
+        placeholder: t.text_secondary,
+        value: if matches!(status, Status::Disabled) { t.text_disabled } else { t.text_primary },
         selection: t.bg_selected,
     }
 }

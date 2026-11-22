@@ -22,6 +22,7 @@ use crate::rss::AutoAdd;
 pub enum Page {
     #[default]
     Transfers,
+    Search,
     Rss,
 }
 
@@ -69,10 +70,16 @@ pub enum RssMessage {
     RefreshAll,
     MarkRead,
     CopyFeedUrl,
+    /// 「Feed 選項…」：網址與更新間隔。
+    FeedOptions,
+    /// 「移到資料夾…」。
+    MoveTo,
     ToggleWidget,
     /// 開啟 RSS 下載器（規則編輯器）。
     OpenDownloader,
     Fetched(String, Result<Vec<u8>, FetchError>),
+    /// 網站圖示下載完成（feed uid, 內容）。
+    IconFetched(String, Result<Vec<u8>, String>),
     /// Menu 鍵／Shift+F10：先查有焦點的列表在哪裡，再開啟它的右鍵選單。
     OpenContextMenu,
     /// 查到列表的位置與捲動量（`None`：沒找到，選單放在預設位置）。
@@ -310,6 +317,25 @@ impl App {
                     return self.open_dialog(Dialog::Prompt { kind: PromptKind::RssRename, ids: Vec::new(), value });
                 }
             }
+            RssMessage::FeedOptions => {
+                if let RssSelection::Item(path) = &self.rss_page.selection {
+                    if let Some(crate::rss::session::Node::Feed(feed)) = self.rss.session.node(path) {
+                        let dialog = Dialog::RssFeedOptions {
+                            path: path.clone(),
+                            url: feed.url.clone(),
+                            interval: feed.refresh_interval.to_string(),
+                        };
+                        return self.open_dialog(dialog);
+                    }
+                }
+            }
+            RssMessage::MoveTo => {
+                if let RssSelection::Item(path) = &self.rss_page.selection {
+                    self.rss_page.target = path.clone();
+                    let value = session::parent_path(path).to_string();
+                    return self.open_dialog(Dialog::Prompt { kind: PromptKind::RssMove, ids: Vec::new(), value });
+                }
+            }
             RssMessage::Delete => {
                 if let RssSelection::Item(path) = &self.rss_page.selection {
                     self.rss_page.target = path.clone();
@@ -348,12 +374,26 @@ impl App {
                 self.report_result(result);
             }
             RssMessage::Fetched(uid, result) => {
+                let ok = result.is_ok();
                 let (adds, error) = self.rss.on_fetched(&uid, result, unix_ms());
                 if let Some(error) = error {
                     self.report(&error);
                 }
                 self.run_auto_adds(adds);
+                // 同 qBittorrent：feed 載入後如果還沒有圖示，就下載網站的 favicon。
+                if ok {
+                    if let Some(url) = self.rss.wants_icon(&uid) {
+                        return Task::perform(crate::rss::icon::fetch_icon(url), move |r| {
+                            Message::Rss(RssMessage::IconFetched(uid.clone(), r))
+                        });
+                    }
+                }
             }
+            RssMessage::IconFetched(uid, result) => match result {
+                Ok(bytes) => self.rss.on_icon(&uid, &bytes),
+                // 很多網站沒有 favicon；沒有就用預設圖示，不必通知使用者。
+                Err(detail) => eprintln!("RSS 網站圖示下載失敗：{detail}"),
+            },
             RssMessage::OpenContextMenu => {
                 let feeds = self.rss_page.focus_feeds;
                 if !feeds && self.rss_page.article.is_none() {
@@ -431,6 +471,11 @@ impl App {
                 }
                 let path = self.rss.add_folder(&target, value)?;
                 self.rss_page.selection = RssSelection::Item(path);
+                Ok(())
+            }
+            PromptKind::RssMove => {
+                let dest = self.rss.move_to_folder(&target, value)?;
+                self.rss_page.selection = RssSelection::Item(dest);
                 Ok(())
             }
             PromptKind::RssRename => {

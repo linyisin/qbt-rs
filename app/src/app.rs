@@ -20,8 +20,12 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::{operation, pane_grid, scrollable, Id};
 
+pub mod creator;
 mod rss_page;
 mod rss_rules;
+mod search_page;
+pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
+pub use search_page::{JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange};
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
 pub use rss_page::unix_ms;
 pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
@@ -50,7 +54,11 @@ pub const SEARCH_ID: &str = "search-input";
 /// RSS 分頁的 feed 列表與文章列表（鍵盤開啟右鍵選單時要查它們的位置）。
 pub const RSS_FEED_LIST_ID: &str = "rss-feed-list";
 pub const RSS_ARTICLE_LIST_ID: &str = "rss-article-list";
+/// 搜尋分頁的關鍵字輸入框。
+pub const SEARCH_QUERY_ID: &str = "search-query";
 pub const DIALOG_INPUT_ID: &str = "dialog-input";
+/// 「HTTP 來源」分頁的網址輸入框。
+pub const WEB_SEED_INPUT_ID: &str = "web-seed-input";
 
 /// 可見範圍上下各多畫幾列，捲動時才不會看到空白。
 const OVERSCAN_ROWS: usize = 6;
@@ -204,6 +212,8 @@ pub enum StartDialog {
     Settings,
     About,
     RssDownloader,
+    SearchPlugins,
+    Creator,
 }
 
 impl Default for Options {
@@ -243,6 +253,8 @@ pub enum PromptKind {
     RssNewFolder,
     /// RSS：重新命名 feed 或資料夾。
     RssRename,
+    /// RSS：搬到另一個資料夾（輸入資料夾路徑；空白是最上層）。
+    RssMove,
 }
 
 impl PromptKind {
@@ -259,6 +271,7 @@ impl PromptKind {
             PromptKind::RssNewFeed => "新增 RSS 訂閱",
             PromptKind::RssNewFolder => "新增資料夾",
             PromptKind::RssRename => "重新命名",
+            PromptKind::RssMove => "移到資料夾",
         }
     }
 
@@ -271,6 +284,7 @@ impl PromptKind {
             PromptKind::RssNewFeed => "RSS feed 的網址，例如 https://example.com/rss",
             PromptKind::RssNewFolder => "資料夾名稱",
             PromptKind::RssRename => "新的名稱",
+            PromptKind::RssMove => "目的資料夾；子資料夾用反斜線（\\）分隔，留空表示最上層",
             _ => "單位是 KiB/s，輸入 0 表示不限制",
         }
     }
@@ -340,6 +354,7 @@ pub struct SettingsForm {
     /// 加密模式；後端不能選時是 `None`。
     pub encryption: Option<EncryptionMode>,
     pub rss: RssForm,
+    pub search: SearchForm,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -366,6 +381,12 @@ pub enum Dialog {
     ConfirmRssRemove { path: String },
     /// RSS 下載器（自動下載規則編輯器）。
     RssDownloader(Box<RuleEditor>),
+    /// 搜尋外掛（安裝、啟用、移除）。
+    SearchPlugins(PluginDialog),
+    /// 製作 torrent。
+    Creator(Box<CreatorForm>),
+    /// RSS「Feed 選項」：網址與更新間隔（秒，0＝預設）。
+    RssFeedOptions { path: String, url: String, interval: String },
     Settings(SettingsForm),
     About,
 }
@@ -474,6 +495,14 @@ pub enum Message {
     MenuPick(Box<Message>),
     Rss(RssMessage),
     RuleEditor(RuleMessage),
+    Search(SearchMessage),
+    /// 「HTTP 來源」分頁的新增／編輯／移除。
+    WebSeed(WebSeedMessage),
+    /// 製作 torrent 對話框。
+    Creator(CreatorMessage),
+    /// 「Feed 選項」對話框的兩個欄位。
+    RssFeedOptionsUrl(String),
+    RssFeedOptionsInterval(String),
     SetPage(Page),
 
     DismissNotice,
@@ -508,6 +537,28 @@ pub struct ColumnState {
     pub column: Column,
     pub width: f32,
     pub visible: bool,
+}
+
+/// 「HTTP 來源」分頁的操作（qBittorrent PropertiesWidget 的 HTTP 來源右鍵選單：新增網頁種子、
+/// 複製網址、編輯網址、移除）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebSeedMessage {
+    Input(String),
+    /// 新增（或編輯中時：換成輸入的網址）。
+    Submit,
+    /// 把這個網址放進輸入框編輯。
+    Edit(String),
+    CancelEdit,
+    Remove(String),
+    Copy(String),
+}
+
+/// 「HTTP 來源」分頁的輸入框。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebSeedForm {
+    pub input: String,
+    /// 正在編輯的網址（送出時先移除它再新增輸入的網址）。
+    pub editing: Option<String>,
 }
 
 /// 目前選取的 torrent 的詳細資料（只在選取改變或 Tick 時向後端取一次）。
@@ -597,8 +648,20 @@ pub struct App {
     /// RSS（里程碑 6）。
     pub rss: crate::rss::Rss,
     pub rss_page: RssPageState,
-    /// 目前顯示的分頁（傳輸／RSS）。
+    /// 目前顯示的分頁（傳輸／搜尋／RSS）。
     pub page: Page,
+
+    /// 搜尋引擎（里程碑 6）。
+    pub search_engine: crate::search::SearchEngine,
+    pub search_page: SearchPageState,
+    pub web_seed_form: WebSeedForm,
+    /// 搜尋設定與搜尋紀錄（qBittorrent 的 SearchUI/）。
+    pub search_settings: crate::search::storage::SearchSettings,
+    pub search_history: Vec<String>,
+    /// 主視窗顯示搜尋分頁（「檢視 → 搜尋引擎」，同 qBittorrent 預設關閉）。
+    pub search_widget: bool,
+    /// 存「顯示搜尋分頁」設定的資料夾（mock 模式不存）。
+    search_data_dir: Option<PathBuf>,
 }
 
 impl App {
@@ -606,6 +669,19 @@ impl App {
         let backend: Arc<dyn TorrentBackend> = match &options.backend {
             BackendChoice::Mock => Arc::new(MockBackend::new(options.seed, options.mock_count)),
             BackendChoice::Librqbit(config) => Arc::new(LibrqbitBackend::start(config.clone())),
+        };
+        // 搜尋引擎：nova3 放在資料資料夾；mock 模式不執行 Python，用範例結果。
+        let (search, search_error, search_widget) = match &options.backend {
+            BackendChoice::Mock => (crate::search::SearchEngine::new(None).0, None, true),
+            BackendChoice::Librqbit(config) => {
+                let (engine, error) = crate::search::SearchEngine::new(Some(&config.data_dir));
+                let widget = std::fs::read_to_string(config.data_dir.join("search_widget.txt")).is_ok_and(|t| t.trim() == "true");
+                (engine, error, widget)
+            }
+        };
+        let search_data_dir = match &options.backend {
+            BackendChoice::Librqbit(config) => Some(config.data_dir.clone()),
+            BackendChoice::Mock => None,
         };
         // RSS 和引擎無關，存在資料資料夾的 rss.sqlite；mock 模式用範例資料、不存檔。
         let (rss, rss_error) = match &options.backend {
@@ -667,13 +743,33 @@ impl App {
             rss,
             rss_page: RssPageState::default(),
             page: Page::Transfers,
+            search_engine: search,
+            search_page: SearchPageState::default(),
+            web_seed_form: WebSeedForm::default(),
+            search_settings: Default::default(),
+            search_history: Vec::new(),
+            search_widget,
+            search_data_dir: None,
         };
+        if let Some(error) = search_error {
+            app.notice = Some(error);
+        }
+        if matches!(options.backend, BackendChoice::Mock) {
+            app.search_demo();
+        }
         if let Some(error) = rss_error {
             app.report(&error);
         }
         // 同 qBittorrent `AutoDownloader::startProcessing`：啟動時處理還沒讀過的文章。
         app.rss_process_unread();
-        if app.rss.settings.show_widget {
+        app.search_data_dir = search_data_dir;
+        app.load_search_state();
+        let page_available = match options.page {
+            Page::Transfers => true,
+            Page::Search => app.search_widget,
+            Page::Rss => app.rss.settings.show_widget,
+        };
+        if page_available {
             app.page = options.page;
             // 截圖檢查用：RSS 分頁時 `--select` 選「全部」裡的第幾篇文章。
             if let (Page::Rss, Some(index)) = (app.page, options.select) {
@@ -732,6 +828,8 @@ impl App {
                 StartDialog::Settings => Some(app.new_settings_dialog()),
                 StartDialog::About => Some(Dialog::About),
                 StartDialog::RssDownloader => Some(Dialog::RssDownloader(Box::new(RuleEditor::new(&app.rss)))),
+                StartDialog::SearchPlugins => Some(Dialog::SearchPlugins(PluginDialog::default())),
+                StartDialog::Creator => Some(Dialog::Creator(Box::default())),
             };
             app.dialog = dialog;
         }
@@ -740,6 +838,9 @@ impl App {
         let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme)];
         if options.dialog == Some(StartDialog::AddLink) {
             tasks.push(app.update(Message::AddLoadFiles));
+        }
+        if !matches!(options.backend, BackendChoice::Mock) {
+            tasks.push(app.load_search_plugins());
         }
         if startup_menu.is_some() {
             tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(800)).await }, |_| {
@@ -776,6 +877,11 @@ impl App {
     /// 通知區域圖示是否已經出現。
     pub fn tray_available(&self) -> bool {
         self.tray.is_some()
+    }
+
+    /// 目前按著的修飾鍵（畫面依此決定按一下是單選還是多選）。
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
     }
 
     pub fn tokens(&self) -> &'static Tokens {
@@ -991,6 +1097,12 @@ impl App {
                 return self.open_dialog(Dialog::Prompt { kind, ids: Vec::new(), value: (current / 1024).to_string() });
             }
             Message::CloseDialog => {
+                // 製作 torrent 中關閉對話框＝取消製作（不留下做到一半的結果）。
+                if let Some(Dialog::Creator(form)) = &self.dialog {
+                    if let Some(job) = &form.job {
+                        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 // RSS 下載器關閉時要先存檔（同 qBittorrent：只有「關閉」按鈕，改過的規則已經存好）。
                 if matches!(self.dialog, Some(Dialog::RssDownloader(_))) {
                     return self.update_rule_editor(RuleMessage::Close);
@@ -1160,9 +1272,27 @@ impl App {
             }
             Message::Rss(message) => return self.update_rss(message),
             Message::RuleEditor(message) => return self.update_rule_editor(message),
+            Message::Search(message) => return self.update_search(message),
+            Message::WebSeed(message) => return self.update_web_seed(message),
+            Message::Creator(message) => return self.update_creator(message),
+            Message::RssFeedOptionsUrl(text) => {
+                if let Some(Dialog::RssFeedOptions { url, .. }) = &mut self.dialog {
+                    *url = text;
+                }
+            }
+            Message::RssFeedOptionsInterval(text) => {
+                if let Some(Dialog::RssFeedOptions { interval, .. }) = &mut self.dialog {
+                    *interval = text;
+                }
+            }
             Message::SetPage(page) => {
-                // RSS 分頁關閉時不能切過去（同 qBittorrent：分頁不存在）。
-                if page == Page::Transfers || self.rss.settings.show_widget {
+                // 分頁關閉時不能切過去（同 qBittorrent：分頁不存在）。
+                let available = match page {
+                    Page::Transfers => true,
+                    Page::Search => self.search_widget,
+                    Page::Rss => self.rss.settings.show_widget,
+                };
+                if available {
                     self.page = page;
                 }
             }
@@ -1486,6 +1616,11 @@ impl App {
         if let Some(task) = self.rule_editor_key(&key, ctrl) {
             return task;
         }
+        if matches!(self.dialog, Some(Dialog::SearchPlugins(_))) {
+            if let Some(task) = self.plugin_dialog_key(&key) {
+                return task;
+            }
+        }
         // 對話框開啟時只處理 Esc、Enter 與 Tab。iced 的輸入框不會自己處理 Tab，
         // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
@@ -1518,6 +1653,7 @@ impl App {
             if let Key::Character(c) = key.as_ref() {
                 match c {
                     "1" => return self.update(Message::SetPage(Page::Transfers)),
+                    "2" => return self.update(Message::SetPage(Page::Search)),
                     "3" => return self.update(Message::SetPage(Page::Rss)),
                     _ => {}
                 }
@@ -1525,6 +1661,11 @@ impl App {
         }
         if self.page == Page::Rss && !ctrl && !alt {
             if let Some(task) = self.rss_key(&key) {
+                return task;
+            }
+        }
+        if self.page == Page::Search && !alt {
+            if let Some(task) = self.search_key(&key, ctrl) {
                 return task;
             }
         }
@@ -1942,6 +2083,43 @@ impl App {
         Task::none()
     }
 
+    fn update_web_seed(&mut self, message: WebSeedMessage) -> Task<Message> {
+        let Some(id) = self.current().map(|t| t.id.clone()) else {
+            return Task::none();
+        };
+        match message {
+            WebSeedMessage::Input(text) => self.web_seed_form.input = text,
+            WebSeedMessage::Submit => match crate::backend::parse_web_seed_url(&self.web_seed_form.input) {
+                Err(error) => self.report(&error),
+                Ok(url) => {
+                    if let Some(old) = self.web_seed_form.editing.take().filter(|old| old != &url) {
+                        if let Err(error) = self.backend.execute(Command::RemoveWebSeeds { id: id.clone(), urls: vec![old] }) {
+                            self.report(&error);
+                            return Task::none();
+                        }
+                    }
+                    self.web_seed_form = WebSeedForm::default();
+                    self.run(Command::AddWebSeeds { id, urls: vec![url] });
+                    self.refresh_details();
+                }
+            },
+            WebSeedMessage::Edit(url) => {
+                self.web_seed_form = WebSeedForm { input: url.clone(), editing: Some(url) };
+                return operation::focus(Id::new(WEB_SEED_INPUT_ID));
+            }
+            WebSeedMessage::CancelEdit => self.web_seed_form = WebSeedForm::default(),
+            WebSeedMessage::Remove(url) => {
+                if self.web_seed_form.editing.as_ref() == Some(&url) {
+                    self.web_seed_form = WebSeedForm::default();
+                }
+                self.run(Command::RemoveWebSeeds { id, urls: vec![url] });
+                self.refresh_details();
+            }
+            WebSeedMessage::Copy(url) => return self.copy(std::iter::once(url)),
+        }
+        Task::none()
+    }
+
     fn copy(&self, lines: impl Iterator<Item = String>) -> Task<Message> {
         let text = lines.collect::<Vec<_>>().join("\n");
         if text.is_empty() {
@@ -1963,6 +2141,7 @@ impl App {
             peer_protocol: self.backend.peer_protocol(),
             encryption: self.backend.encryption(),
             rss: RssForm::from_settings(&self.rss.settings),
+            search: SearchForm::from_settings(&self.search_settings),
         })
     }
 
@@ -2024,6 +2203,32 @@ impl App {
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
             Dialog::ConfirmRssRemove { path } => self.rss_remove_item(path),
+            Dialog::RssFeedOptions { path, url, interval } => {
+                let secs = interval.trim();
+                match if secs.is_empty() { Some(0) } else { secs.parse::<u64>().ok() } {
+                    None => Err(BackendError::new("更新間隔必須是 0 以上的整數", "請輸入秒數；0 表示使用設定裡的預設間隔")),
+                    Some(secs) => {
+                        let now = unix_ms();
+                        self.rss.set_feed_options(path, url, secs, now).map(|()| {
+                            if let Some(new) = self.rss.session.feed_by_url(url.trim()).map(|f| f.uid.clone()) {
+                                if let Some(p) = self.rss.session.path_of(&new) {
+                                    self.rss_page.selection = RssSelection::Item(p.to_string());
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+            Dialog::Creator(_) => {
+                // 按 Enter（焦點不在輸入框時）不做事；用「製作 torrent」按鈕。
+                self.dialog = Some(dialog.clone());
+                Ok(())
+            }
+            Dialog::SearchPlugins(_) => {
+                // 外掛對話框沒有「確定」；保持開啟。
+                self.dialog = Some(dialog.clone());
+                Ok(())
+            }
             Dialog::RssDownloader(_) => {
                 // 規則編輯器沒有「確定」；保持開啟。
                 self.dialog = Some(dialog.clone());
@@ -2034,6 +2239,7 @@ impl App {
                     rss_turned_on_auto = settings.auto_download && !self.rss.settings.auto_download;
                     self.rss.apply_settings(settings)
                 });
+                let rss = rss.and_then(|()| form.search.apply()).and_then(|s| self.apply_search_settings(s));
                 let protocol = match form.peer_protocol {
                     Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
                         self.backend.execute(Command::SetPeerProtocol(protocol))
@@ -2087,8 +2293,16 @@ impl App {
         }
     }
 
+    fn save_search_widget(&mut self) {
+        if let Some(dir) = &self.search_data_dir {
+            if let Err(e) = std::fs::write(dir.join("search_widget.txt"), self.search_widget.to_string()) {
+                self.notice = Some(format!("無法儲存搜尋分頁的設定：{e}"));
+            }
+        }
+    }
+
     fn submit_prompt(&mut self, kind: PromptKind, ids: Vec<TorrentId>, value: &str) -> Result<(), BackendError> {
-        if matches!(kind, PromptKind::RssNewFeed | PromptKind::RssNewFolder | PromptKind::RssRename) {
+        if matches!(kind, PromptKind::RssNewFeed | PromptKind::RssNewFolder | PromptKind::RssRename | PromptKind::RssMove) {
             return self.submit_rss_prompt(kind, value);
         }
         if kind.is_limit() {
@@ -2415,6 +2629,71 @@ mod tests {
         let _ = app.update(key(Named::Escape));
         let _ = app.update(key(Named::Delete));
         assert_eq!(editor(&app).inline, Some(RuleInline::ConfirmDelete));
+    }
+
+    // ───────────────────────────── 搜尋分頁 ─────────────────────────────
+
+    fn search_msg(m: SearchMessage) -> Message {
+        Message::Search(m)
+    }
+
+    #[test]
+    fn search_page_switching_and_results_keyboard() {
+        let mut app = app(10);
+        assert!(app.search_widget, "mock 模式開啟搜尋分頁");
+        let _ = app.update(alt("2"));
+        assert_eq!(app.page, Page::Search);
+        let job = app.search_page.current().unwrap();
+        let visible = job.visible(|s| app.search_engine_name(s));
+        assert_eq!(visible.len(), 4, "範例的四筆名稱都包含「ubuntu」與「26.10」（Kubuntu 也包含 ubuntu）");
+
+        // 上下鍵選結果，Enter 下載（磁力連結直接開新增對話框）。
+        let _ = app.update(key(Named::End));
+        let last = app.search_page.current().unwrap().selected.unwrap();
+        assert_eq!(Some(&last), visible.last());
+        let _ = app.update(key(Named::Home));
+        let first = app.search_page.current().unwrap().selected.unwrap();
+        let _ = app.update(key(Named::Enter));
+        match &app.dialog {
+            Some(Dialog::AddLink(form)) => assert_eq!(form.source, app.search_page.current().unwrap().results[first].file_url),
+            other => panic!("應該開啟新增連結對話框，實際是 {other:?}"),
+        }
+        let _ = app.update(key(Named::Escape));
+
+        // 排序：點同一欄切換方向；篩選：取消「只看名稱」後全部顯示。
+        let _ = app.update(search_msg(SearchMessage::SortBy(SearchColumn::Seeders)));
+        assert_eq!(app.search_page.current().unwrap().sort, (SearchColumn::Seeders, false));
+        let _ = app.update(search_msg(SearchMessage::NamesOnly(false)));
+        let _ = app.update(search_msg(SearchMessage::MinSeeds("500".into())));
+        assert_eq!(app.search_page.current().unwrap().visible(|s| s.to_string()).len(), 2);
+
+        // Ctrl+W 關閉分頁。
+        let _ = app.update(key_with(Key::Character("w".into()), Modifiers::CTRL));
+        assert!(app.search_page.jobs.is_empty());
+    }
+
+    #[test]
+    fn search_reports_why_it_cannot_start() {
+        let mut app = app(10);
+        let _ = app.update(alt("2"));
+        let _ = app.update(search_msg(SearchMessage::QueryChanged("  ".into())));
+        let _ = app.update(search_msg(SearchMessage::Start));
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("關鍵字")), "沒有關鍵字");
+        let _ = app.update(search_msg(SearchMessage::QueryChanged("debian".into())));
+        let _ = app.update(search_msg(SearchMessage::Start));
+        assert!(app.notice.is_some(), "mock 模式不能執行 Python：說明原因");
+        assert_eq!(app.search_page.jobs.len(), 1, "沒有開新的分頁");
+
+        // 外掛對話框：停用外掛後「只用啟用的外掛」沒有外掛可用。
+        let _ = app.update(search_msg(SearchMessage::OpenPlugins));
+        assert!(matches!(app.dialog, Some(Dialog::SearchPlugins(_))));
+        let _ = app.update(key(Named::Space)); // 鍵盤：停用游標所在的外掛
+        assert!(app.search_engine.enabled_plugins().is_empty());
+        let _ = app.update(search_msg(SearchMessage::TogglePlugin("demo".into(), true)));
+        let _ = app.update(search_msg(SearchMessage::TogglePlugin("demo".into(), false)));
+        let _ = app.update(key(Named::Escape));
+        let _ = app.update(search_msg(SearchMessage::ToggleWidget));
+        assert_eq!(app.page, Page::Transfers, "關閉搜尋分頁時回到傳輸");
     }
 
     #[test]
@@ -2978,6 +3257,178 @@ mod tests {
         assert!(!app.detail.files.is_empty());
         let _ = app.update(Message::TabSelected(DetailTab::Peers));
         assert_eq!(app.detail.peers.len() as u32, app.torrents[&id].seeds_connected + app.torrents[&id].leechers_connected);
+    }
+
+    #[test]
+    fn web_seeds_can_be_added_edited_and_removed() {
+        let mut app = app(60);
+        let id = app.order[0].clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+        let _ = app.update(alt("b"));
+        let before: Vec<String> = app.backend.web_seeds(&id).into_iter().map(|s| s.url).collect();
+
+        // 不是 http 網址：不新增，顯示怎麼處理。
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Input("ftp://example.org/a".into())));
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Submit));
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("http://")), "{:?}", app.notice);
+        assert_eq!(app.backend.web_seeds(&id).len(), before.len());
+
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Input(" https://new.example.org/pub/ ".into())));
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Submit));
+        let urls: Vec<String> = app.detail.web_seeds.iter().map(|s| s.url.clone()).collect();
+        assert!(urls.contains(&"https://new.example.org/pub/".to_string()), "{urls:?}");
+        assert_eq!(app.web_seed_form, WebSeedForm::default(), "送出後清空輸入框");
+
+        // 編輯：換成新網址，舊的不見。
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Edit("https://new.example.org/pub/".into())));
+        assert_eq!(app.web_seed_form.editing.as_deref(), Some("https://new.example.org/pub/"));
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Input("https://other.example.org/".into())));
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Submit));
+        let urls: Vec<String> = app.detail.web_seeds.iter().map(|s| s.url.clone()).collect();
+        assert!(urls.contains(&"https://other.example.org/".to_string()));
+        assert!(!urls.contains(&"https://new.example.org/pub/".to_string()));
+
+        let _ = app.update(Message::WebSeed(WebSeedMessage::Remove("https://other.example.org/".into())));
+        let urls: Vec<String> = app.detail.web_seeds.iter().map(|s| s.url.clone()).collect();
+        assert_eq!(urls, before);
+    }
+
+    #[test]
+    fn creator_dialog_from_tools_menu_and_seeding_after_create() {
+        let mut app = app(10);
+        let _ = app.update(Message::Creator(CreatorMessage::Open));
+        assert!(matches!(app.dialog, Some(Dialog::Creator(_))));
+        // 存檔位置跟著來源走，直到使用者自己改。
+        let _ = app.update(Message::Creator(CreatorMessage::Path("/data/作品".into())));
+        let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
+        assert_eq!(form.output, "/data/作品.torrent");
+        let _ = app.update(Message::Creator(CreatorMessage::Output("/tmp/x.torrent".into())));
+        let _ = app.update(Message::Creator(CreatorMessage::Path("/data/別的".into())));
+        let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
+        assert_eq!(form.output, "/tmp/x.torrent");
+        // 找不到來源：顯示怎麼處理，不開始製作。
+        let _ = app.update(Message::Creator(CreatorMessage::Create));
+        let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
+        assert!(form.job.is_none());
+        assert!(matches!(&form.message, Some(Err(e)) if e.contains("找不到")), "{:?}", form.message);
+
+        // 完成後立刻做種：加進 torrent 清單。
+        let before = app.order.len();
+        let created = crate::app::creator::Created {
+            output: "/tmp/作品.torrent".into(),
+            save_path: "/data".into(),
+            piece_count: 3,
+            format: librqbit::torrent_creator::TorrentFormat::Hybrid,
+        };
+        let _ = app.update(Message::Creator(CreatorMessage::Done(Ok(created))));
+        let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
+        assert!(matches!(&form.message, Some(Ok(m)) if m.contains("3 個 piece")));
+        app.refresh();
+        assert_eq!(app.order.len(), before + 1);
+    }
+
+    #[test]
+    fn rule_editor_multi_select_export_and_import() {
+        let mut app = app(5);
+        let _ = app.update(Message::Rss(RssMessage::OpenDownloader));
+        let rss = &app.rss;
+        if let Some(Dialog::RssDownloader(editor)) = &mut app.dialog {
+            editor.rules = ["甲", "乙", "丙"].iter().map(|n| crate::rss::rule::Rule::new(*n)).collect();
+            editor.rules.sort_by(|a, b| a.name.cmp(&b.name));
+            editor.marked.clear();
+            editor.selected = Some(0);
+            let _ = rss;
+        }
+        let editor = |app: &App| match &app.dialog {
+            Some(Dialog::RssDownloader(e)) => (**e).clone(),
+            _ => panic!("rule editor closed"),
+        };
+        let _ = app.update(Message::RuleEditor(RuleMessage::StepExtend(true)));
+        assert_eq!(editor(&app).selection(), vec![0, 1]);
+        let _ = app.update(Message::RuleEditor(RuleMessage::ToggleMark(2)));
+        assert_eq!(editor(&app).selection(), vec![0, 1, 2]);
+        // 多選時不能改內容。
+        let _ = app.update(Message::RuleEditor(RuleMessage::MustContain("x".into())));
+        assert!(editor(&app).rules.iter().all(|r| r.must_contain.is_empty()));
+
+        // 匯出選取的三條，刪掉兩條，再匯入回來。
+        let file = std::env::temp_dir().join(format!("qbt-rs-rules-{}.json", std::process::id()));
+        let _ = app.update(Message::RuleEditor(RuleMessage::IoPath(file.display().to_string())));
+        let _ = app.update(Message::RuleEditor(RuleMessage::Export));
+        assert!(matches!(&editor(&app).io_message, Some(Ok(m)) if m.contains("3 條")), "{:?}", editor(&app).io_message);
+        let _ = app.update(Message::RuleEditor(RuleMessage::Select(0)));
+        let _ = app.update(Message::RuleEditor(RuleMessage::StepExtend(true)));
+        let _ = app.update(Message::RuleEditor(RuleMessage::Delete));
+        let _ = app.update(Message::RuleEditor(RuleMessage::InlineSubmit));
+        assert_eq!(editor(&app).rules.len(), 1);
+        let _ = app.update(Message::RuleEditor(RuleMessage::Import));
+        assert_eq!(editor(&app).rules.len(), 3, "{:?}", editor(&app).io_message);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn rss_feed_options_dialog() {
+        let mut app = app(5);
+        let (path, uid) = app.rss.session.feeds().next().map(|(p, f)| (p.to_string(), f.uid.clone())).unwrap();
+        app.rss_page.selection = RssSelection::Item(path);
+        let _ = app.update(Message::Rss(RssMessage::FeedOptions));
+        assert!(matches!(app.dialog, Some(Dialog::RssFeedOptions { .. })));
+        let _ = app.update(Message::RssFeedOptionsInterval("abc".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("整數")), "{:?}", app.notice);
+        let _ = app.update(Message::Rss(RssMessage::FeedOptions));
+        let _ = app.update(Message::RssFeedOptionsInterval("900".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.rss.session.feed(&uid).unwrap().refresh_interval, 900);
+    }
+
+    #[test]
+    fn search_tabs_and_history_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("qbt-rs-search-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app(3);
+        assert!(!app.search_page.jobs.is_empty(), "mock 有範例分頁");
+        app.search_data_dir = Some(dir.clone());
+        let settings = crate::search::storage::SearchSettings { store_tabs: true, store_results: true, ..Default::default() };
+        app.search_history = vec!["ubuntu".into()];
+        app.apply_search_settings(settings).unwrap();
+        let pattern = app.search_page.jobs[0].pattern.clone();
+        let count = app.search_page.jobs[0].results.len();
+
+        let mut fresh = self::app(3);
+        fresh.search_page.jobs.clear();
+        fresh.search_data_dir = Some(dir.clone());
+        fresh.load_search_state();
+        assert_eq!(fresh.search_history, vec!["ubuntu".to_string()]);
+        assert_eq!(fresh.search_page.jobs.len(), app.search_page.jobs.len());
+        assert_eq!(fresh.search_page.jobs[0].pattern, pattern);
+        assert_eq!(fresh.search_page.jobs[0].results.len(), count);
+        assert_eq!(fresh.search_page.jobs[0].status, JobStatus::Finished);
+
+        // 關掉「記住分頁」：檔案刪掉，下次不恢復。
+        app.apply_search_settings(crate::search::storage::SearchSettings::default()).unwrap();
+        let mut again = self::app(3);
+        again.search_page.jobs.clear();
+        again.search_data_dir = Some(dir.clone());
+        again.load_search_state();
+        assert!(again.search_page.jobs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_dropdowns_by_keyboard_and_history_pick() {
+        let mut app = app(3);
+        let before = app.search_page.category.clone();
+        let _ = app.update(Message::Search(SearchMessage::CycleCategory(true)));
+        assert_ne!(app.search_page.category, before);
+        let _ = app.update(Message::Search(SearchMessage::CycleCategory(false)));
+        // 空字串與 "all" 都是「所有分類」。
+        assert!(matches!(app.search_page.category.as_str(), "" | "all"), "{:?} {before:?}", app.search_page.category);
+        let plugins = app.search_page.plugins.clone();
+        let _ = app.update(Message::Search(SearchMessage::CyclePlugins(true)));
+        assert_ne!(app.search_page.plugins, plugins);
+        let _ = app.update(Message::Search(SearchMessage::History("big buck bunny".into())));
+        assert_eq!(app.search_page.query, "big buck bunny");
     }
 
     #[test]

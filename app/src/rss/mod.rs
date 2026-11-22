@@ -16,8 +16,10 @@
 pub mod entities;
 pub mod fetch;
 pub mod html;
+pub mod icon;
 pub mod parser;
 pub mod rule;
+pub mod rules_json;
 pub mod session;
 pub mod store;
 
@@ -54,6 +56,12 @@ pub struct Rss {
     host_last_fetch: HashMap<String, i64>,
     /// 下載中的 feed。
     in_flight: HashSet<String>,
+    /// 網站圖示的資料夾（`<uid>.ico`，同 qBittorrent）；`None`（mock、測試）不存檔也不下載。
+    pub icon_dir: Option<std::path::PathBuf>,
+    /// 網站圖示（feed uid → 畫面用的 SVG）。
+    pub icons: HashMap<String, String>,
+    /// 這次執行已經試過下載圖示的 feed（沒有圖示的網站不要一直重試）。
+    icon_tried: HashSet<String>,
 }
 
 impl Rss {
@@ -92,10 +100,60 @@ impl Rss {
             next_refresh: HashMap::new(),
             host_last_fetch: HashMap::new(),
             in_flight: HashSet::new(),
+            icon_dir: data_dir.map(|d| d.join("rss-icons")),
+            icons: HashMap::new(),
+            icon_tried: HashSet::new(),
         };
         rule::sort_rules(&mut rss.rules);
         rss.rebuild_smart_filter();
+        rss.load_icons();
         (rss, error)
+    }
+
+    fn icon_path(&self, uid: &str) -> Option<std::path::PathBuf> {
+        self.icon_dir.as_ref().map(|d| d.join(format!("{uid}.ico")))
+    }
+
+    /// 讀已經存好的網站圖示。
+    fn load_icons(&mut self) {
+        let uids: Vec<String> = self.session.feeds().map(|(_, f)| f.uid.clone()).collect();
+        for uid in uids {
+            let svg = self.icon_path(&uid).and_then(|p| std::fs::read(p).ok()).and_then(|b| icon::icon_svg(&b));
+            if let Some(svg) = svg {
+                self.icons.insert(uid, svg);
+            }
+        }
+    }
+
+    /// 這個 feed 要下載圖示嗎（還沒有圖示、這次還沒試過、有地方存）。呼叫後就算試過了。
+    pub fn wants_icon(&mut self, uid: &str) -> Option<String> {
+        if self.icon_dir.is_none() || self.icons.contains_key(uid) || !self.icon_tried.insert(uid.to_string()) {
+            return None;
+        }
+        self.session.feed(uid).map(|f| f.url.clone())
+    }
+
+    /// 圖示下載好了：看得懂就存檔並開始使用（同 qBittorrent：檔名是 feed 的 uid）。
+    pub fn on_icon(&mut self, uid: &str, bytes: &[u8]) {
+        let Some(svg) = icon::icon_svg(bytes) else {
+            return;
+        };
+        if let Some(path) = self.icon_path(uid) {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(&path, bytes) {
+                eprintln!("無法儲存 RSS 圖示：{e}");
+            }
+        }
+        self.icons.insert(uid.to_string(), svg);
+    }
+
+    /// 網址換了或 feed 刪掉了：舊圖示不再適用。
+    fn forget_icon(&mut self, uid: &str) {
+        self.icons.remove(uid);
+        self.icon_tried.remove(uid);
+        if let Some(path) = self.icon_path(uid) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn rebuild_smart_filter(&mut self) {
@@ -408,11 +466,62 @@ impl Rss {
         Ok(dest)
     }
 
+    /// 「Feed 選項」（qBittorrent RSSFeedDialog）：網址與這個 feed 自己的更新間隔（秒，0＝用
+    /// 全域設定）。同 `Session` 的 refreshIntervalChanged：下次更新時間依新舊間隔的差調整，
+    /// 間隔變短時不會比現在晚。
+    pub fn set_feed_options(&mut self, path: &str, url: &str, refresh_secs: u64, now: i64) -> Result<(), BackendError> {
+        let url = url.trim();
+        if url.is_empty() {
+            return Err(BackendError::new("沒有輸入網址", "請輸入 RSS feed 的網址"));
+        }
+        let Some(session::Node::Feed(feed)) = self.session.node(path) else {
+            return Err(BackendError::new("找不到這個 feed", "請重新選擇要設定的 feed"));
+        };
+        let uid = feed.uid.clone();
+        let old_interval = self.interval_ms(feed);
+        let url_changed = feed.url != url;
+        self.session.set_feed_url(&uid, url).map_err(|e| BackendError::new(e, "請換一個網址"))?;
+        if let Some(feed) = self.session.feed_mut(&uid) {
+            feed.refresh_interval = refresh_secs;
+        }
+        let new_interval = self.session.feed(&uid).map(|f| self.interval_ms(f)).unwrap_or(old_interval);
+        if let Some(next) = self.next_refresh.get_mut(&uid).filter(|t| **t != i64::MIN) {
+            *next = (*next + new_interval - old_interval).max(now.min(*next));
+        }
+        if url_changed {
+            self.forget_icon(&uid);
+            self.next_refresh.insert(uid, i64::MIN); // 新網址馬上抓一次
+        }
+        self.save_tree()
+    }
+
+    /// 搬到另一個資料夾（qBittorrent 用拖放；這裡另外提供選單，鍵盤也能用）。回傳新路徑。
+    pub fn move_to_folder(&mut self, path: &str, folder: &str) -> Result<String, BackendError> {
+        let folder = folder.trim().trim_matches(session::SEPARATOR);
+        if !folder.is_empty() && !self.session.is_folder(folder) {
+            return Err(BackendError::new(format!("沒有「{folder}」這個資料夾"), "請從清單裡選一個資料夾，或先新增資料夾"));
+        }
+        let dest = session::join_path(folder, session::relative_name(path));
+        self.session.move_item(path, &dest).map_err(|e| BackendError::new(e, "請換一個資料夾"))?;
+        self.save_tree()?;
+        Ok(dest)
+    }
+
+    /// 所有資料夾的路徑（依名稱）；根資料夾是空字串。
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> =
+            self.session.items().filter(|(_, n)| matches!(n, session::Node::Folder)).map(|(p, _)| p.to_string()).collect();
+        folders.retain(|p| !p.is_empty());
+        folders.sort();
+        folders
+    }
+
     pub fn remove(&mut self, path: &str) -> Result<(), BackendError> {
         let removed = self.session.remove_item(path).map_err(|e| BackendError::new(e, "請重新選擇要刪除的項目"))?;
         for feed in removed {
             self.next_refresh.remove(&feed.uid);
             self.in_flight.remove(&feed.uid);
+            self.forget_icon(&feed.uid);
         }
         self.save_tree()
     }
@@ -595,6 +704,51 @@ mod tests {
         let (rss, _) = Rss::load(Some(&dir));
         assert!(rss.session.node("資料夾\\我的訂閱").is_some());
         assert_eq!(rss.settings.max_articles, 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feed_options_move_and_icons() {
+        let dir = std::env::temp_dir().join(format!("qbt-rs-rss-opts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let (mut rss, _) = Rss::load(Some(&dir));
+            rss.add_folder("", "新聞").unwrap();
+            let uid = rss.add_feed("https://a.example/rss", "").unwrap();
+            let other = rss.add_feed("https://b.example/rss", "").unwrap();
+            let path = rss.session.path_of(&uid).unwrap().to_string();
+
+            // 「Feed 選項」：同網址已經訂閱過 → 錯誤；改間隔與網址。
+            assert!(rss.set_feed_options(&path, "https://b.example/rss", 0, NOW).is_err());
+            rss.set_feed_options(&path, "https://a.example/new", 600, NOW).unwrap();
+            let feed = rss.session.feed(&uid).unwrap();
+            assert_eq!((feed.url.as_str(), feed.refresh_interval), ("https://a.example/new", 600));
+
+            // 移到資料夾，再移回最上層；不存在的資料夾要說明。
+            let path = rss.session.path_of(&uid).unwrap().to_string();
+            let moved = rss.move_to_folder(&path, "新聞").unwrap();
+            assert!(moved.starts_with("新聞\\"), "{moved}");
+            assert!(rss.move_to_folder(&moved, "沒有").unwrap_err().what.contains("沒有"));
+            assert_eq!(rss.folders(), vec!["新聞".to_string()]);
+
+            // 圖示：只試一次；看得懂的才存檔。
+            assert!(rss.wants_icon(&other).is_some());
+            assert!(rss.wants_icon(&other).is_none(), "這次執行已經試過");
+            rss.on_icon(&other, b"<html>404</html>");
+            assert!(!rss.icons.contains_key(&other));
+            let png = {
+                let mut out = Vec::new();
+                let mut e = png::Encoder::new(&mut out, 1, 1);
+                e.set_color(png::ColorType::Rgba);
+                e.write_header().unwrap().write_image_data(&[9, 9, 9, 255]).unwrap();
+                out
+            };
+            rss.on_icon(&other, &png);
+            assert!(rss.icons[&other].contains("#090909"));
+        }
+        // 重新啟動後從檔案讀回來。
+        let (rss, _) = Rss::load(Some(&dir));
+        assert_eq!(rss.icons.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -149,7 +149,7 @@ def find_rqbit_payload(out, name):
     return cand if os.path.isdir(cand) else out
 
 
-def scenario_lt_seeds_rqbit_downloads(name, flags):
+def scenario_lt_seeds_rqbit_downloads(name, flags, magnet_kind=None):
     src = os.path.join(WORK, name, "src")
     out = os.path.join(WORK, name, "rqbit-out")
     _, files = make_data(src, name)
@@ -163,8 +163,12 @@ def scenario_lt_seeds_rqbit_downloads(name, flags):
     ok = wait_lt(ses, h, log, lambda s: s.is_seeding, 30)
     if not ok:
         return False, ["libtorrent did not start seeding"] + log[-10:]
+    source = tor
+    if magnet_kind == "btmh":
+        # 純 v2 磁力連結：rqbit 要用 ut_metadata 拿 metadata、用雜湊請求拿 piece layers。
+        source = f"magnet:?xt=urn:btmh:1220{atp.ti.info_hashes().v2}&dn={name}"
     p = start_rqbit(
-        ["download", "-e", "-o", out, "--initial-peers", f"127.0.0.1:{port}", tor],
+        ["download", "-e", "-o", out, "--initial-peers", f"127.0.0.1:{port}", source],
         name + "-rqbit-download.log",
     )
     try:
@@ -226,6 +230,9 @@ def scenario_rqbit_seeds_lt_downloads(name, flags, magnet_kind=None):
 SCENARIOS = {
     "v2-lt-to-rqbit": lambda: scenario_lt_seeds_rqbit_downloads(
         "v2a", lt.create_torrent.v2_only
+    ),
+    "v2-lt-to-rqbit-magnet": lambda: scenario_lt_seeds_rqbit_downloads(
+        "v2d", lt.create_torrent.v2_only, magnet_kind="btmh"
     ),
     "v2-rqbit-to-lt": lambda: scenario_rqbit_seeds_lt_downloads(
         "v2b", lt.create_torrent.v2_only

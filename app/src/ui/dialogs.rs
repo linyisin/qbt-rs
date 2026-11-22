@@ -34,13 +34,39 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         }
         Dialog::Prompt { kind, value, .. } => frame(
             kind.title(),
-            column![note(kind.hint()), input("", value, Message::DialogValue, true)]
-                .spacing(size::SPACE_2)
-                .into(),
+            {
+                let mut col = column![note(kind.hint()), input("", value, Message::DialogValue, true)].spacing(size::SPACE_2);
+                if *kind == crate::app::PromptKind::RssMove {
+                    // 可以選的資料夾（一行一個）。
+                    let folders = app.rss.folders();
+                    let list = if folders.is_empty() { "目前沒有資料夾，只能放在最上層".to_string() } else { format!("現有的資料夾：{}", folders.join("、")) };
+                    col = col.push(note(list));
+                }
+                col.into()
+            },
             vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         ),
         Dialog::ConfirmRssRemove { path } => confirm_rss_remove(app, path),
         Dialog::RssDownloader(editor) => super::rss_rules::view(app, editor),
+        Dialog::SearchPlugins(d) => super::search_plugins::view(app, d),
+        Dialog::Creator(form) => super::creator::view(app, form),
+        Dialog::RssFeedOptions { url, interval, .. } => {
+            let default_min = app.rss.settings.refresh_interval_min;
+            frame(
+                "Feed 選項",
+                column![
+                    labeled("網址", input("https://example.com/rss", url, Message::RssFeedOptionsUrl, true)),
+                    labeled(
+                        "更新間隔（秒）",
+                        input("0", interval, Message::RssFeedOptionsInterval, false),
+                    ),
+                    note(format!("0 表示使用設定裡的預設間隔（目前是 {default_min} 分鐘）。")),
+                ]
+                .spacing(size::SPACE_3)
+                .into(),
+                vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
+            )
+        }
         Dialog::Settings(form) => settings(app, form),
         Dialog::About => about(app),
     }
@@ -88,6 +114,23 @@ fn input<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Messa
 
 pub(super) fn labeled<'a>(name: &'a str, field: Element<'a, Message>) -> Element<'a, Message> {
     column![small(name).style(theme::text_secondary), field].spacing(size::SPACE_1).into()
+}
+
+/// 核取方塊；`on_toggle` 是 `None` 時停用。
+pub(super) fn check_box<'a>(
+    caption: &'a str,
+    checked: bool,
+    on_toggle: Option<Box<dyn Fn(bool) -> Message + 'a>>,
+) -> Element<'a, Message> {
+    checkbox(checked)
+        .label(caption)
+        .on_toggle_maybe(on_toggle)
+        .size(size::ICON)
+        .text_size(size::TEXT_BODY)
+        .font(theme::FONT_UI)
+        .spacing(size::SPACE_2)
+        .style(theme::check)
+        .into()
 }
 
 fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) -> Element<'a, Message> {
@@ -405,6 +448,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         ));
     }
     content = content.push(rss_settings(form));
+    content = content.push(search_settings(form));
     content = content.push(note("速度、BitTorrent 等其他引擎設定之後提供。"));
 
     // 項目越來越多，內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
@@ -425,6 +469,33 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
 const SETTINGS_MAX_HEIGHT: f32 = 520.0;
 
 /// 對照 qBittorrent「選項 → RSS」：RSS 閱讀器與 RSS torrent 自動下載器。
+/// 「搜尋」區塊（對照 qBittorrent「選項 → 進階」的搜尋紀錄筆數、搜尋分頁的「記住分頁」，以及
+/// 「連線 → Proxy」裡給搜尋用的部分）。
+fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
+    use crate::app::{SearchMessage, SearchSettingChange};
+    let s = &form.search;
+    fn set(c: SearchSettingChange) -> Message {
+        Message::Search(SearchMessage::Setting(c))
+    }
+    let proxy = text_input("http://127.0.0.1:8080 或 socks5://127.0.0.1:1080", &s.proxy)
+        .on_input(move |v| set(SearchSettingChange::Proxy(v)))
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    let mut col = column![
+        small("搜尋").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+        labeled("保留幾筆搜尋紀錄（0 表示不保存）", number_field(&s.history_length, |v| set(SearchSettingChange::HistoryLength(v)))),
+        check("記住開著的搜尋分頁，下次啟動時恢復", s.store_tabs, |v| set(SearchSettingChange::StoreTabs(v))),
+    ]
+    .spacing(size::SPACE_2);
+    if s.store_tabs {
+        col = col.push(check("連同搜尋結果一起記住", s.store_results, |v| set(SearchSettingChange::StoreResults(v))));
+    }
+    col.push(labeled("搜尋外掛使用的 proxy（留空表示不用）", proxy.into())).into()
+}
+
 fn rss_settings(form: &SettingsForm) -> Element<'_, Message> {
     let rss = &form.rss;
     column![

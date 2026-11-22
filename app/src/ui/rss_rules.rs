@@ -41,7 +41,7 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     content = content.push(
         row![
             // 有鍵盤焦點的清單畫 2px accent 焦點框（←／→ 切換）。
-            container(rule_list(editor))
+            container(rule_list(app, editor))
                 .width(Length::Fixed(size::RULE_LIST_WIDTH))
                 .height(Length::Fill)
                 .padding(size::SPACE_1)
@@ -60,8 +60,39 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
         .spacing(size::SPACE_3)
         .height(Length::Fixed(size::RULE_EDITOR_HEIGHT)),
     );
+    // 匯入／匯出（qBittorrent 的 JSON 格式）。
+    let mut io = column![row![
+        small("匯入／匯出規則（JSON 檔的完整路徑）").style(theme::text_secondary),
+        text_input("/home/使用者/rss-rules.json", &editor.io_path)
+            .on_input(|v| msg(RuleMessage::IoPath(v)))
+            .font(theme::FONT_UI)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .width(Length::Fill)
+            .style(theme::text_field),
+        secondary_button("匯入", (!editor.io_path.trim().is_empty()).then(|| msg(RuleMessage::Import))),
+        secondary_button(
+            if editor.selection().is_empty() { "匯出全部" } else { "匯出選取的" },
+            (!editor.io_path.trim().is_empty()).then(|| msg(RuleMessage::Export)),
+        ),
+    ]
+    .spacing(size::SPACE_2)
+    .align_y(Alignment::Center)]
+    .spacing(size::SPACE_1);
+    match &editor.io_message {
+        Some(Ok(text)) => {
+            io = io.push(
+                row![icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)), small(text.clone()).style(theme::status_text(StatusGroup::Seeding))]
+                    .spacing(size::SPACE_1)
+                    .align_y(Alignment::Center),
+            );
+        }
+        Some(Err(text)) => io = io.push(error_line(text.clone())),
+        None => {}
+    }
+    content = content.push(io);
     content = content.push(note(
-        "鍵盤（輸入框以外）：↑↓ 移動、←→ 切換規則清單與 feed 清單、空白鍵勾選、Ctrl+N 新增規則、F2 重新命名、Delete 刪除、Esc 關閉。",
+        "鍵盤（輸入框以外）：↑↓ 移動、Shift+↑↓ 多選、Ctrl+A 全選、←→ 切換規則清單與 feed 清單、空白鍵勾選、Ctrl+N 新增規則、F2 重新命名、Delete 刪除、Esc 關閉。滑鼠：Ctrl＋按多選。",
     ));
     frame_sized(
         "RSS 下載器",
@@ -110,10 +141,12 @@ fn inline_row<'a>(editor: &'a RuleEditor, inline: &'a RuleInline) -> Element<'a,
             col.into()
         }
         RuleInline::ConfirmDelete | RuleInline::ConfirmClearEpisodes => {
-            let question = if *inline == RuleInline::ConfirmDelete {
-                format!("確定要刪除規則「{current}」嗎？")
-            } else {
-                format!("確定要清除規則「{current}」已下載的集數清單嗎？之後同一集會再下載一次。")
+            let count = editor.selection().len();
+            let question = match (*inline == RuleInline::ConfirmDelete, count > 1) {
+                (true, false) => format!("確定要刪除規則「{current}」嗎？"),
+                (true, true) => format!("確定要刪除選取的 {count} 條規則嗎？"),
+                (false, false) => format!("確定要清除規則「{current}」已下載的集數清單嗎？之後同一集會再下載一次。"),
+                (false, true) => format!("確定要清除選取的 {count} 條規則已下載的集數清單嗎？之後同一集會再下載一次。"),
             };
             let action = if *inline == RuleInline::ConfirmDelete { "刪除" } else { "清除" };
             row![
@@ -143,7 +176,7 @@ fn error_line<'a>(text: String) -> Element<'a, Message> {
 
 // ───────────────────────────── 規則清單 ─────────────────────────────
 
-fn rule_list(editor: &RuleEditor) -> Element<'_, Message> {
+fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     let has = editor.selected.is_some();
     let header = row![
         section_title("下載規則"),
@@ -157,8 +190,9 @@ fn rule_list(editor: &RuleEditor) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let mut list: Column<'_, Message> = column![].spacing(1.0);
+    let selection = editor.selection();
     for (index, rule) in editor.rules.iter().enumerate() {
-        let selected = editor.selected == Some(index);
+        let selected = selection.contains(&index);
         let available = size::RULE_LIST_WIDTH - size::SPACE_2 * 2.0 - 28.0;
         let (shown, cut) = ellipsize(&rule.name, available, size::TEXT_TABLE, false);
         let name = if rule.enabled { label(shown.into_owned()) } else { label(shown.into_owned()).style(theme::text_secondary) };
@@ -167,7 +201,8 @@ fn rule_list(editor: &RuleEditor) -> Element<'_, Message> {
             .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
             .padding([0.0, size::SPACE_1])
             .style(theme::sidebar_item(selected))
-            .on_press(msg(RuleMessage::Select(index)));
+            // Ctrl＋按：加入或移出多選；一般按：只選這一條。
+            .on_press(msg(if app.modifiers().command() { RuleMessage::ToggleMark(index) } else { RuleMessage::Select(index) }));
         let state = if rule.enabled { "已啟用" } else { "已停用" };
         let hint = if cut { format!("{}（{state}）", rule.name) } else { format!("勾選表示啟用（目前{state}）") };
         list = list.push(
@@ -199,6 +234,25 @@ fn field<'a>(value: &'a str, placeholder: &'a str, on_input: fn(String) -> Messa
 }
 
 fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
+    if editor.multi() {
+        // 同 qBittorrent：選了多條規則時不能編輯內容，只能刪除、清除集數、匯出或啟用／停用。
+        return container(
+            column![
+                body(format!("選了 {} 條規則", editor.selection().len())),
+                note("一次只能編輯一條規則。可以一起刪除（Delete）、清除已下載的集數，或匯出選取的規則。"),
+                row![
+                    secondary_button("刪除選取的規則", Some(msg(RuleMessage::Delete))),
+                    secondary_button("清除已下載的集數", Some(msg(RuleMessage::ClearEpisodes))),
+                ]
+                .spacing(size::SPACE_2),
+            ]
+            .spacing(size::SPACE_2)
+            .align_x(Alignment::Center),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into();
+    }
     let Some(rule) = editor.current() else {
         return container(
             column![body("選一條規則來編輯，或新增一條規則"), primary_button("新增規則…", Some(msg(RuleMessage::Add)))]

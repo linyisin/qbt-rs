@@ -48,6 +48,12 @@ pub struct RuleEditor {
     /// 鍵盤焦點在「套用到這些 feed」（`true`）或規則清單；`feed_cursor` 是 feed 清單裡的第幾項。
     pub focus_feeds: bool,
     pub feed_cursor: usize,
+    /// 多選：除了 `selected` 之外也選取的規則（Ctrl＋按、Shift＋↑↓、Ctrl+A）。刪除與清除集數
+    /// 會套用到全部選取的規則；選了多條時右邊的內容不能編輯（同 qBittorrent）。
+    pub marked: std::collections::BTreeSet<usize>,
+    /// 匯入／匯出的檔案路徑與上次的結果。
+    pub io_path: String,
+    pub io_message: Option<Result<String, String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +87,15 @@ pub enum RuleMessage {
     FeedCursor(bool),
     /// 鍵盤（空白鍵）：勾選或取消有焦點的項目。
     ToggleFocused,
+    /// Ctrl＋按：加入或移出多選。
+    ToggleMark(usize),
+    /// Shift＋↑↓：延伸多選。
+    StepExtend(bool),
+    /// Ctrl+A：全選。
+    MarkAll,
+    IoPath(String),
+    Export,
+    Import,
     Close,
 }
 
@@ -114,6 +129,9 @@ impl RuleEditor {
             preview: Vec::new(),
             focus_feeds: false,
             feed_cursor: 0,
+            marked: Default::default(),
+            io_path: String::new(),
+            io_message: None,
         };
         editor.select(if editor.rules.is_empty() { None } else { Some(0) }, rss);
         editor
@@ -127,7 +145,20 @@ impl RuleEditor {
         self.selected.and_then(|i| self.rules.get_mut(i))
     }
 
+    /// 選取的所有規則（多選時包含 `selected`）。
+    pub fn selection(&self) -> Vec<usize> {
+        let mut all: std::collections::BTreeSet<usize> = self.marked.clone();
+        all.extend(self.selected);
+        all.into_iter().filter(|i| *i < self.rules.len()).collect()
+    }
+
+    /// 選了不只一條規則。
+    pub fn multi(&self) -> bool {
+        self.selection().len() > 1
+    }
+
     fn select(&mut self, index: Option<usize>, rss: &Rss) {
+        self.marked.clear();
         self.selected = index.filter(|i| *i < self.rules.len());
         let (priority, ignore) = self.current().map_or((String::new(), String::new()), |r| {
             (r.priority.to_string(), r.ignore_days.to_string())
@@ -192,15 +223,18 @@ impl RuleEditor {
                 self.resort_and_select(&name, rss);
             }
             RuleInline::ConfirmDelete => {
-                if let Some(index) = self.selected {
-                    self.rules.remove(index);
-                    let next = if self.rules.is_empty() { None } else { Some(index.min(self.rules.len() - 1)) };
+                let selection = self.selection();
+                if let Some(first) = selection.first().copied() {
+                    for index in selection.iter().rev() {
+                        self.rules.remove(*index);
+                    }
+                    let next = if self.rules.is_empty() { None } else { Some(first.min(self.rules.len() - 1)) };
                     self.select(next, rss);
                 }
             }
             RuleInline::ConfirmClearEpisodes => {
-                if let Some(rule) = self.current_mut() {
-                    rule.previously_matched.clear();
+                for index in self.selection() {
+                    self.rules[index].previously_matched.clear();
                 }
                 self.refresh_preview(rss);
             }
@@ -340,6 +374,112 @@ impl App {
                     None => Task::none(),
                 };
             }
+            RuleMessage::ToggleMark(index) => {
+                let Some(editor) = self.rule_editor() else { return Task::none() };
+                if index >= editor.rules.len() || editor.inline.is_some() {
+                    return Task::none();
+                }
+                if editor.selected.is_none() {
+                    return self.update_rule_editor(RuleMessage::Select(index));
+                }
+                if editor.selected == Some(index) {
+                    // 取消目前這條：改由多選裡的另一條當目前的規則。
+                    if let Some(other) = editor.marked.iter().next().copied() {
+                        editor.marked.remove(&other);
+                        editor.selected = Some(other);
+                    }
+                } else if !editor.marked.remove(&index) {
+                    editor.marked.insert(index);
+                }
+                editor.preview.clear();
+                return Task::none();
+            }
+            RuleMessage::StepExtend(forward) => {
+                let Some(editor) = self.rule_editor() else { return Task::none() };
+                if editor.inline.is_some() || editor.rules.is_empty() {
+                    return Task::none();
+                }
+                let Some(current) = editor.selected else {
+                    return self.update_rule_editor(RuleMessage::Select(0));
+                };
+                let last = editor.rules.len() - 1;
+                let next = if forward { (current + 1).min(last) } else { current.saturating_sub(1) };
+                editor.marked.insert(current);
+                editor.marked.remove(&next);
+                editor.selected = Some(next);
+                editor.preview.clear();
+                return Task::none();
+            }
+            RuleMessage::MarkAll => {
+                if let Some(editor) = self.rule_editor() {
+                    if editor.selected.is_none() && !editor.rules.is_empty() {
+                        editor.selected = Some(0);
+                    }
+                    editor.marked = (0..editor.rules.len()).filter(|i| Some(*i) != editor.selected).collect();
+                    editor.preview.clear();
+                }
+                return Task::none();
+            }
+            RuleMessage::IoPath(text) => {
+                if let Some(editor) = self.rule_editor() {
+                    editor.io_path = text;
+                    editor.io_message = None;
+                }
+                return Task::none();
+            }
+            RuleMessage::Export => {
+                self.save_rules_from_editor();
+                let Some(editor) = self.rule_editor() else { return Task::none() };
+                let path = std::path::PathBuf::from(editor.io_path.trim());
+                // 同 qBittorrent：沒有選規則就匯出全部，有選就只匯出選取的。
+                let selection = editor.selection();
+                let rules: Vec<_> = if selection.is_empty() {
+                    editor.rules.clone()
+                } else {
+                    selection.iter().map(|i| editor.rules[*i].clone()).collect()
+                };
+                editor.io_message = Some(if editor.io_path.trim().is_empty() || !path.is_absolute() {
+                    Err("請輸入要存檔的完整路徑，例如「/home/使用者/rss-rules.json」".into())
+                } else if rules.is_empty() {
+                    Err("沒有規則可以匯出，請先新增規則".into())
+                } else {
+                    match std::fs::write(&path, crate::rss::rules_json::export_rules(&rules)) {
+                        Ok(()) => Ok(format!("已匯出 {} 條規則到「{}」", rules.len(), path.display())),
+                        Err(e) => {
+                            eprintln!("匯出規則失敗：{e}");
+                            Err("無法寫入檔案，請確認資料夾存在而且可以寫入".into())
+                        }
+                    }
+                });
+                return Task::none();
+            }
+            RuleMessage::Import => {
+                let Some(editor) = self.rule_editor() else { return Task::none() };
+                let path = std::path::PathBuf::from(editor.io_path.trim());
+                let loaded = std::fs::read_to_string(&path)
+                    .map_err(|_| format!("讀不到「{}」，請確認路徑正確、檔案可以讀取", path.display()))
+                    .and_then(|text| crate::rss::rules_json::import_rules(&text));
+                match loaded {
+                    Err(error) => editor.io_message = Some(Err(error)),
+                    Ok(imported) => {
+                        // 同 qBittorrent 的 importRulesFromJSON：同名的規則會被取代。
+                        let count = imported.len();
+                        for rule in imported {
+                            editor.rules.retain(|r| r.name != rule.name);
+                            editor.rules.push(rule);
+                        }
+                        editor.rules.sort_by(|a, b| a.name.cmp(&b.name));
+                        editor.io_message = Some(Ok(format!("已匯入 {count} 條規則")));
+                        let rss = &self.rss;
+                        if let Some(Dialog::RssDownloader(editor)) = &mut self.dialog {
+                            let first = if editor.rules.is_empty() { None } else { Some(0) };
+                            editor.select(first, rss);
+                        }
+                        self.save_rules_from_editor();
+                    }
+                }
+                return Task::none();
+            }
             RuleMessage::InlineCancel => {
                 if let Some(editor) = self.rule_editor() {
                     editor.inline = None;
@@ -385,6 +525,10 @@ impl App {
                 }
             }
             other => {
+                // 多選時不能編輯內容（同 qBittorrent：只有選一條時右邊才能改）；啟用勾選例外。
+                if self.rule_editor().is_some_and(|e| e.multi()) {
+                    return Task::none();
+                }
                 if let Some(rule) = self.rule_editor().and_then(RuleEditor::current_mut) {
                     match other {
                         RuleMessage::UseRegex(v) => rule.use_regex = v,
@@ -420,6 +564,7 @@ impl App {
     pub(super) fn rule_editor_key(&mut self, key: &iced::keyboard::Key, ctrl: bool) -> Option<Task<Message>> {
         use iced::keyboard::key::Named;
         use iced::keyboard::Key;
+        let shift = self.modifiers.shift();
         let editor = self.rule_editor()?;
         let inline = editor.inline.is_some();
         let feeds = editor.focus_feeds;
@@ -432,8 +577,11 @@ impl App {
             _ if inline => return None,
             Key::Named(Named::ArrowDown) if feeds => RuleMessage::FeedCursor(true),
             Key::Named(Named::ArrowUp) if feeds => RuleMessage::FeedCursor(false),
+            Key::Named(Named::ArrowDown) if shift => RuleMessage::StepExtend(true),
+            Key::Named(Named::ArrowUp) if shift => RuleMessage::StepExtend(false),
             Key::Named(Named::ArrowDown) => RuleMessage::Step(true),
             Key::Named(Named::ArrowUp) => RuleMessage::Step(false),
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") && !feeds => RuleMessage::MarkAll,
             Key::Named(Named::ArrowRight) => RuleMessage::FocusFeeds(true),
             Key::Named(Named::ArrowLeft) => RuleMessage::FocusFeeds(false),
             Key::Named(Named::Space) => RuleMessage::ToggleFocused,
