@@ -14,8 +14,8 @@
 //   - 全域速率限制拆成下載、上傳兩項，沿用工具選單現有的兩個對話框。
 //
 // Linux 用 StatusNotifierItem（D-Bus，ksni）：KDE、COSMIC、GNOME（裝 AppIndicator 擴充）都支援。
-// 其他平台還沒做，`subscription` 會直接回報「無法使用」，App 就照沒有通知區域的方式運作
-// （關閉視窗＝結束）。
+// Windows 用 Shell_NotifyIconW（tray_windows.rs）。其他平台（macOS）還沒做，`subscription` 會直接
+// 回報「無法使用」，App 就照沒有通知區域的方式運作（關閉視窗＝結束）。
 
 use iced::Subscription;
 
@@ -349,7 +349,14 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+use iced::futures;
+
+#[cfg(windows)]
+#[path = "tray_windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use super::*;
     use iced::futures::Stream;

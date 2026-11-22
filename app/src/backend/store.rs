@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::BackendError;
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -51,6 +51,12 @@ const MIGRATIONS: &[&str] = &[
     // 第 3 版：檔案下載優先度（librqbit 不保存，由這裡記住、重新啟動後再設定一次）。
     // 以逗號分隔的數字，索引是檔案編號；NULL 表示全部「一般」。
     "ALTER TABLE torrents ADD COLUMN file_priorities TEXT;",
+    // 第 4 版：個別速率限制（bytes/s，0 不限）與跨重新啟動的累計下載／上傳量。
+    "ALTER TABLE torrents ADD COLUMN download_limit INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN upload_limit INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN total_downloaded INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN total_uploaded INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN web_seeds TEXT;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -77,6 +83,16 @@ pub struct TorrentMeta {
     pub forced: bool,
     /// 每個檔案的下載優先度（0 不下載、1 一般、6 高、7 最高，同 libtorrent）；`None` 表示全部一般。
     pub file_priorities: Option<Vec<u8>>,
+    /// 個別下載限速（bytes/s）；0 表示不限。
+    pub download_limit: u64,
+    /// 個別上傳限速（bytes/s）；0 表示不限。
+    pub upload_limit: u64,
+    /// 跨重新啟動的累計下載量（從 peer 和 web seed 收到的位元組）。
+    pub total_downloaded: u64,
+    /// 跨重新啟動的累計上傳量。
+    pub total_uploaded: u64,
+    /// 使用者改過的 HTTP 來源清單（一行一個網址）；`None` 表示用 torrent 檔裡的。
+    pub web_seeds: Option<Vec<String>>,
 }
 
 /// 優先度存成「1,7,6」；格式不對的整筆當作沒有設定。
@@ -90,6 +106,28 @@ fn decode_priorities(text: Option<String>) -> Option<Vec<u8>> {
         return Some(Vec::new());
     }
     text.split(',').map(|p| p.trim().parse::<u8>().ok()).collect()
+}
+
+/// [`MetadataStore::save_times`] 的一列。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimesRow {
+    pub hash: String,
+    pub active_secs: u64,
+    pub seeding_secs: u64,
+    pub total_downloaded: u64,
+    pub total_uploaded: u64,
+}
+
+impl TimesRow {
+    pub fn of(hash: &str, meta: &TorrentMeta) -> TimesRow {
+        TimesRow {
+            hash: hash.to_string(),
+            active_secs: meta.active_secs,
+            seeding_secs: meta.seeding_secs,
+            total_downloaded: meta.total_downloaded,
+            total_uploaded: meta.total_uploaded,
+        }
+    }
 }
 
 /// SQLite 檔。
@@ -157,7 +195,8 @@ impl MetadataStore {
             .conn
             .prepare(
                 "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
-                        queue_position, user_stopped, forced, file_priorities
+                        queue_position, user_stopped, forced, file_priorities,
+                        download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -177,6 +216,13 @@ impl MetadataStore {
                         user_stopped: r.get::<_, Option<bool>>(8)?,
                         forced: r.get(9)?,
                         file_priorities: decode_priorities(r.get(10)?),
+                        download_limit: r.get::<_, i64>(11)?.max(0) as u64,
+                        upload_limit: r.get::<_, i64>(12)?.max(0) as u64,
+                        total_downloaded: r.get::<_, i64>(13)?.max(0) as u64,
+                        total_uploaded: r.get::<_, i64>(14)?.max(0) as u64,
+                        web_seeds: r
+                            .get::<_, Option<String>>(15)?
+                            .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()),
                     },
                 ))
             })
@@ -201,14 +247,18 @@ impl MetadataStore {
         let tx = self.conn.transaction().map_err(db_error)?;
         tx.execute(
             "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
-                                   queue_position, user_stopped, forced, file_priorities)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                   queue_position, user_stopped, forced, file_priorities,
+                                   download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
                 active_secs = excluded.active_secs, seeding_secs = excluded.seeding_secs,
                 queue_position = excluded.queue_position, user_stopped = excluded.user_stopped,
-                forced = excluded.forced, file_priorities = excluded.file_priorities",
+                forced = excluded.forced, file_priorities = excluded.file_priorities,
+                download_limit = excluded.download_limit, upload_limit = excluded.upload_limit,
+                total_downloaded = excluded.total_downloaded, total_uploaded = excluded.total_uploaded,
+                web_seeds = excluded.web_seeds",
             params![
                 info_hash,
                 meta.name_override,
@@ -220,7 +270,12 @@ impl MetadataStore {
                 meta.queue_position.map(i64::from),
                 meta.user_stopped,
                 meta.forced,
-                encode_priorities(&meta.file_priorities)
+                encode_priorities(&meta.file_priorities),
+                meta.download_limit.min(i64::MAX as u64) as i64,
+                meta.upload_limit.min(i64::MAX as u64) as i64,
+                meta.total_downloaded.min(i64::MAX as u64) as i64,
+                meta.total_uploaded.min(i64::MAX as u64) as i64,
+                meta.web_seeds.as_ref().map(|list| list.join("\n"))
             ],
         )
         .map_err(db_error)?;
@@ -239,13 +294,20 @@ impl MetadataStore {
         tx.commit().map_err(db_error)
     }
 
-    /// 只更新累計時間（後端定期批次寫回用，不動其他欄位）。
-    pub fn save_times(&mut self, times: &[(String, u64, u64)]) -> Result<()> {
+    /// 只更新累計時間與累計傳輸量（後端定期批次寫回用，不動其他欄位）。
+    pub fn save_times(&mut self, times: &[TimesRow]) -> Result<()> {
         let tx = self.conn.transaction().map_err(db_error)?;
-        for (hash, active, seeding) in times {
+        for row in times {
             tx.execute(
-                "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3 WHERE info_hash = ?1",
-                params![hash, *active as i64, *seeding as i64],
+                "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3, total_downloaded = ?4, total_uploaded = ?5
+                 WHERE info_hash = ?1",
+                params![
+                    row.hash,
+                    row.active_secs as i64,
+                    row.seeding_secs as i64,
+                    row.total_downloaded.min(i64::MAX as u64) as i64,
+                    row.total_uploaded.min(i64::MAX as u64) as i64
+                ],
             )
             .map_err(db_error)?;
         }
@@ -374,6 +436,11 @@ mod tests {
             user_stopped: Some(false),
             forced: true,
             file_priorities: Some(vec![1, 7, 0, 6]),
+            download_limit: 100 * 1024,
+            upload_limit: 0,
+            total_downloaded: 123_456_789,
+            total_uploaded: 42,
+            web_seeds: Some(vec!["https://example.org/a/".into(), "http://mirror.example.org/".into()]),
         }
     }
 
@@ -399,9 +466,12 @@ mod tests {
     fn times_and_removal() {
         let mut store = MetadataStore::open_in_memory().unwrap();
         store.save(HASH, &meta()).unwrap();
-        store.save_times(&[(HASH.to_string(), 100, 30)]).unwrap();
+        let mut row = TimesRow::of(HASH, &meta());
+        (row.active_secs, row.seeding_secs, row.total_downloaded, row.total_uploaded) = (100, 30, 5000, 7000);
+        store.save_times(&[row]).unwrap();
         let loaded = &store.load_all().unwrap()[HASH];
         assert_eq!((loaded.active_secs, loaded.seeding_secs), (100, 30));
+        assert_eq!((loaded.total_downloaded, loaded.total_uploaded), (5000, 7000));
         assert_eq!(loaded.category, "影片/電影", "只更新時間，不動其他欄位");
 
         store.remove(HASH).unwrap();

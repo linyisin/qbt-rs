@@ -7,6 +7,7 @@
 | 名稱 | 做種端 | 下載端 | 加入方式 |
 |---|---|---|---|
 | `v2-lt-to-rqbit` | libtorrent | rqbit | 純 v2 .torrent |
+| `v2-lt-to-rqbit-magnet` | libtorrent | rqbit | 純 v2 磁力連結（`btmh`）：rqbit 用 ut_metadata 取得 metadata（SHA-256 檢查），再用雜湊請求取得 piece layers |
 | `v2-rqbit-to-lt` | rqbit | libtorrent | 純 v2 .torrent |
 | `v2-rqbit-to-lt-magnet` | rqbit | libtorrent | 純 v2 磁力連結（`btmh`）：libtorrent 會用雜湊請求向 rqbit 取得 piece layers |
 | `hybrid-lt-to-rqbit` | libtorrent | rqbit | hybrid .torrent |
@@ -62,3 +63,11 @@ cargo build --manifest-path rqbit/Cargo.toml -p rqbit --no-default-features --fe
 - **修正**：rqbit 改為接受這種較短的請求（`Lengths::chunk_info_from_received_data_v2`）。
 
 反方向沒有這個問題：rqbit 當下載端時，請求的區塊包含填充，libtorrent 用完整的 `piece_size` 檢查請求，所以仍然接受。
+
+## 2026-11-22 結果（libtorrent 2.1.1）
+
+七個情境全部通過。這次的變更：
+
+- rqbit 當下載端時，純 v2 torrent 每個檔案最後一個區塊的請求長度只到檔案結尾（同 libtorrent 的 `piece_size_for_req`），只有填充的區塊不再請求、直接補 0。
+- 新增 `v2-lt-to-rqbit-magnet`：rqbit 支援純 v2 磁力連結。
+- rqbit 製作的 v1、v2、混合 torrent 也交給 libtorrent 載入並檢查檔案，三種都通過（`cargo test -p librqbit -- --ignored write_torrents_for_interop` 產生 torrent，再用 libtorrent 的 `torrent_info` 加入、等它檢查完成）。

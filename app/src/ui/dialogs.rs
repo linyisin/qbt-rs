@@ -9,7 +9,11 @@ use std::collections::BTreeSet;
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text_input, Column as Col, Row};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{AddForm, App, Dialog, Message, PreviewState, QueueLimit, SettingsForm, ThemePref, DIALOG_INPUT_ID};
+use crate::app::{
+    AddForm, App, Dialog, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm, ThemePref,
+    DIALOG_INPUT_ID,
+};
+use crate::rss::session::relative_name;
 use crate::backend::{EncryptionMode, PeerProtocol, TorrentPreview};
 use crate::format::{self, UnitSystem};
 use crate::model::StatusGroup;
@@ -30,11 +34,39 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         }
         Dialog::Prompt { kind, value, .. } => frame(
             kind.title(),
-            column![note(kind.hint()), input("", value, Message::DialogValue, true)]
-                .spacing(size::SPACE_2)
-                .into(),
+            {
+                let mut col = column![note(kind.hint()), input("", value, Message::DialogValue, true)].spacing(size::SPACE_2);
+                if *kind == crate::app::PromptKind::RssMove {
+                    // 可以選的資料夾（一行一個）。
+                    let folders = app.rss.folders();
+                    let list = if folders.is_empty() { "目前沒有資料夾，只能放在最上層".to_string() } else { format!("現有的資料夾：{}", folders.join("、")) };
+                    col = col.push(note(list));
+                }
+                col.into()
+            },
             vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         ),
+        Dialog::ConfirmRssRemove { path } => confirm_rss_remove(app, path),
+        Dialog::RssDownloader(editor) => super::rss_rules::view(app, editor),
+        Dialog::SearchPlugins(d) => super::search_plugins::view(app, d),
+        Dialog::Creator(form) => super::creator::view(app, form),
+        Dialog::RssFeedOptions { url, interval, .. } => {
+            let default_min = app.rss.settings.refresh_interval_min;
+            frame(
+                "Feed 選項",
+                column![
+                    labeled("網址", input("https://example.com/rss", url, Message::RssFeedOptionsUrl, true)),
+                    labeled(
+                        "更新間隔（秒）",
+                        input("0", interval, Message::RssFeedOptionsInterval, false),
+                    ),
+                    note(format!("0 表示使用設定裡的預設間隔（目前是 {default_min} 分鐘）。")),
+                ]
+                .spacing(size::SPACE_3)
+                .into(),
+                vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
+            )
+        }
         Dialog::Settings(form) => settings(app, form),
         Dialog::About => about(app),
     }
@@ -46,7 +78,7 @@ fn frame<'a>(title: &'a str, content: Element<'a, Message>, buttons: Vec<Element
 }
 
 /// 同 `frame`，但可以指定寬度（新增對話框要放檔案清單，比較寬）。
-fn frame_sized<'a>(
+pub(super) fn frame_sized<'a>(
     title: &'a str,
     content: Element<'a, Message>,
     buttons: Vec<Element<'a, Message>>,
@@ -80,8 +112,25 @@ fn input<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Messa
     field.into()
 }
 
-fn labeled<'a>(name: &'a str, field: Element<'a, Message>) -> Element<'a, Message> {
+pub(super) fn labeled<'a>(name: &'a str, field: Element<'a, Message>) -> Element<'a, Message> {
     column![small(name).style(theme::text_secondary), field].spacing(size::SPACE_1).into()
+}
+
+/// 核取方塊；`on_toggle` 是 `None` 時停用。
+pub(super) fn check_box<'a>(
+    caption: &'a str,
+    checked: bool,
+    on_toggle: Option<Box<dyn Fn(bool) -> Message + 'a>>,
+) -> Element<'a, Message> {
+    checkbox(checked)
+        .label(caption)
+        .on_toggle_maybe(on_toggle)
+        .size(size::ICON)
+        .text_size(size::TEXT_BODY)
+        .font(theme::FONT_UI)
+        .spacing(size::SPACE_2)
+        .style(theme::check)
+        .into()
 }
 
 fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) -> Element<'a, Message> {
@@ -283,7 +332,7 @@ fn confirm_remove(names: Vec<&str>, delete_files: bool) -> Element<'_, Message> 
 // ───────────────────────────── 設定 ─────────────────────────────
 
 /// 分段選擇：選取中的選項有勾號＋accent 淡底（不只靠顏色）。
-fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
+pub(super) fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
     let mut line: Row<'a, Message> = row![].spacing(size::SPACE_1);
     for (caption, selected, message) in options {
         let mark: Element<'a, Message> = if selected {
@@ -398,12 +447,109 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .into(),
         ));
     }
+    content = content.push(rss_settings(form));
+    content = content.push(search_settings(form));
     content = content.push(note("速度、BitTorrent 等其他引擎設定之後提供。"));
 
+    // 項目越來越多，內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
+    let body = scrollable(container(content).padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }))
+        .height(Length::Shrink)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
+        ))
+        .style(theme::scrollbar);
     frame(
         "設定",
-        content.into(),
+        container(body).max_height(SETTINGS_MAX_HEIGHT).into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
+    )
+}
+
+/// 設定對話框內容區的最大高度（超過就捲動）。
+const SETTINGS_MAX_HEIGHT: f32 = 520.0;
+
+/// 對照 qBittorrent「選項 → RSS」：RSS 閱讀器與 RSS torrent 自動下載器。
+/// 「搜尋」區塊（對照 qBittorrent「選項 → 進階」的搜尋紀錄筆數、搜尋分頁的「記住分頁」，以及
+/// 「連線 → Proxy」裡給搜尋用的部分）。
+fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
+    use crate::app::{SearchMessage, SearchSettingChange};
+    let s = &form.search;
+    fn set(c: SearchSettingChange) -> Message {
+        Message::Search(SearchMessage::Setting(c))
+    }
+    let proxy = text_input("http://127.0.0.1:8080 或 socks5://127.0.0.1:1080", &s.proxy)
+        .on_input(move |v| set(SearchSettingChange::Proxy(v)))
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    let mut col = column![
+        small("搜尋").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+        labeled("保留幾筆搜尋紀錄（0 表示不保存）", number_field(&s.history_length, |v| set(SearchSettingChange::HistoryLength(v)))),
+        check("記住開著的搜尋分頁，下次啟動時恢復", s.store_tabs, |v| set(SearchSettingChange::StoreTabs(v))),
+    ]
+    .spacing(size::SPACE_2);
+    if s.store_tabs {
+        col = col.push(check("連同搜尋結果一起記住", s.store_results, |v| set(SearchSettingChange::StoreResults(v))));
+    }
+    col.push(labeled("搜尋外掛使用的 proxy（留空表示不用）", proxy.into())).into()
+}
+
+fn rss_settings(form: &SettingsForm) -> Element<'_, Message> {
+    let rss = &form.rss;
+    column![
+        small("RSS").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+        check("啟用 RSS feed 抓取", rss.processing_enabled, |v| {
+            Message::Rss(RssMessage::Setting(RssSettingChange::ProcessingEnabled(v)))
+        }),
+        row![
+            labeled(
+                "更新間隔（分鐘）",
+                number_field(&rss.refresh_interval, |v| Message::Rss(RssMessage::Setting(RssSettingChange::RefreshInterval(v)))),
+            ),
+            labeled(
+                "每個 feed 最多保留的文章數",
+                number_field(&rss.max_articles, |v| Message::Rss(RssMessage::Setting(RssSettingChange::MaxArticles(v)))),
+            ),
+        ]
+        .spacing(size::SPACE_3),
+        check("啟用 RSS torrent 自動下載", rss.auto_download, |v| {
+            Message::Rss(RssMessage::Setting(RssSettingChange::AutoDownload(v)))
+        }),
+        check("智慧集數篩選：已下載的集數出現 REPACK／PROPER 版本時再下載", rss.download_repacks, |v| {
+            Message::Rss(RssMessage::Setting(RssSettingChange::DownloadRepacks(v)))
+        }),
+    ]
+    .spacing(size::SPACE_2)
+    .into()
+}
+
+/// 設定裡的短數字欄位（等寬數字）。
+fn number_field(current: &str, on_input: fn(String) -> Message) -> Element<'_, Message> {
+    text_input("", current)
+        .on_input(on_input)
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .width(Length::Fixed(88.0))
+        .style(theme::text_field)
+        .into()
+}
+
+/// 刪除 RSS 項目前確認（qBittorrent `RSSWidget::deleteSelectedItems`）。
+fn confirm_rss_remove<'a>(app: &'a App, path: &'a str) -> Element<'a, Message> {
+    let is_folder = app.rss.session.is_folder(path);
+    let question = if is_folder {
+        format!("確定要刪除資料夾「{}」嗎？裡面的訂閱會一起刪除。", relative_name(path))
+    } else {
+        format!("確定要刪除訂閱「{}」嗎？", relative_name(path))
+    };
+    frame(
+        "刪除 RSS 項目",
+        column![body(question), note("已經下載的 torrent 不受影響。")].spacing(size::SPACE_2).into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("刪除", Some(Message::DialogSubmit))],
     )
 }
 

@@ -99,6 +99,24 @@ pub mod size {
     pub const TAB_BAR_HEIGHT: f32 = 30.0;
     pub const SIDEBAR_WIDTH: f32 = 212.0;
     pub const SIDEBAR_ITEM_HEIGHT: f32 = 26.0;
+    /// RSS 分頁：feed 列表與文章列表的寬度（文章內容佔剩下的空間）。
+    pub const RSS_FEED_LIST_WIDTH: f32 = 232.0;
+    pub const RSS_ARTICLE_LIST_WIDTH: f32 = 380.0;
+    /// 搜尋外掛對話框的寬度。
+    pub const SEARCH_PLUGINS_WIDTH: f32 = 640.0;
+    /// 「製作 torrent」對話框：寬度、內容最高多高（超過就捲動）、多行輸入框的高度。
+    pub const CREATOR_WIDTH: f32 = 640.0;
+    pub const CREATOR_MAX_HEIGHT: f32 = 560.0;
+    pub const CREATOR_EDITOR_HEIGHT: f32 = 72.0;
+    /// 「HTTP 來源」分頁的網址輸入框寬度。
+    pub const WEB_SEED_INPUT_WIDTH: f32 = 420.0;
+    /// RSS 下載器：對話框大小、規則清單與兩個側欄的寬度。
+    pub const RULE_EDITOR_WIDTH: f32 = 1100.0;
+    pub const RULE_EDITOR_HEIGHT: f32 = 520.0;
+    pub const RULE_LIST_WIDTH: f32 = 190.0;
+    pub const RULE_SIDE_WIDTH: f32 = 200.0;
+    /// 未讀文章前面的圓點直徑。
+    pub const UNREAD_DOT: f32 = 6.0;
     pub const SEARCH_WIDTH: f32 = 220.0;
     pub const CONTROL_HEIGHT: f32 = 28.0;
     pub const DIALOG_WIDTH: f32 = 480.0;
@@ -450,6 +468,31 @@ pub fn scrim(theme: &Theme) -> container::Style {
 }
 
 /// tooltip。
+/// 清單裡鍵盤游標所在的列：選取底色＋accent 框（同選單項目的鍵盤焦點）；其他列不加底色。
+pub fn cursor_row(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = Tokens::of(theme);
+        if !active {
+            return container::Style::default();
+        }
+        container::Style {
+            background: Some(Background::Color(t.bg_selected)),
+            border: Border { color: t.accent, width: size::FOCUS_RING, radius: radius(size::RADIUS_CONTROL) },
+            ..container::Style::default()
+        }
+    }
+}
+
+/// 未讀文章前面的圓點：主要文字色（不是狀態色，也不是 accent），搭配 Medium 字重，不只靠顏色表示。
+pub fn unread_dot(theme: &Theme) -> container::Style {
+    let t = Tokens::of(theme);
+    container::Style {
+        background: Some(Background::Color(t.text_primary)),
+        border: Border { radius: radius(size::UNREAD_DOT / 2.0), ..Border::default() },
+        ..container::Style::default()
+    }
+}
+
 pub fn tooltip(theme: &Theme) -> container::Style {
     let t = Tokens::of(theme);
     container::Style {
@@ -721,6 +764,24 @@ pub fn text_field(theme: &Theme, status: text_input::Status) -> text_input::Styl
         icon: t.text_secondary,
         placeholder: t.text_secondary,
         value: if matches!(status, text_input::Status::Disabled) { t.text_disabled } else { t.text_primary },
+        selection: t.bg_selected,
+    }
+}
+
+/// 多行輸入框（tracker 清單等），和單行的 `text_field` 同一套邊框與焦點框。
+pub fn text_area(theme: &Theme, status: iced::widget::text_editor::Status) -> iced::widget::text_editor::Style {
+    use iced::widget::text_editor::Status;
+    let t = Tokens::of(theme);
+    let (border_color, border_width) = match status {
+        Status::Focused { .. } => (t.accent, size::FOCUS_RING),
+        Status::Hovered => (t.text_secondary, size::DIVIDER),
+        _ => (t.border_strong, size::DIVIDER),
+    };
+    iced::widget::text_editor::Style {
+        background: Background::Color(t.bg_input),
+        border: control_border(border_color, border_width),
+        placeholder: t.text_secondary,
+        value: if matches!(status, Status::Disabled) { t.text_disabled } else { t.text_primary },
         selection: t.bg_selected,
     }
 }

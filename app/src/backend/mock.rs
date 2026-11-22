@@ -102,6 +102,8 @@ struct MockTorrent {
     files: Vec<FileEntry>,
     details: TorrentDetails,
     peer_seed: u64,
+    /// 使用者改過的 HTTP 來源清單；`None` 表示沒改過（用產生的假資料）。
+    web_seed_edits: Option<Vec<String>>,
 }
 
 impl MockTorrent {
@@ -518,6 +520,7 @@ impl Inner {
             files: Vec::new(),
             details: TorrentDetails::default(),
             peer_seed: self.rng.next(),
+            web_seed_edits: None,
         };
 
         torrent.files = self.make_files(&torrent.snap);
@@ -931,6 +934,25 @@ pub fn preview_files(name: &str) -> Vec<PreviewFile> {
         .collect()
 }
 
+/// 使用者改過清單時：產生的假資料裡還在的保留原狀態，新加的是「閒置」。
+fn mock_web_seeds(t: &MockTorrent) -> Vec<WebSeedEntry> {
+    let generated = make_web_seeds(t.peer_seed, &t.snap);
+    match &t.web_seed_edits {
+        None => generated,
+        Some(urls) => urls
+            .iter()
+            .map(|url| {
+                generated.iter().find(|g| &g.url == url).cloned().unwrap_or_else(|| WebSeedEntry {
+                    url: url.clone(),
+                    state: WebSeedState::Idle,
+                    downloaded: 0,
+                    message: String::new(),
+                })
+            })
+            .collect(),
+    }
+}
+
 /// 由種子產生固定的假 peer 清單。
 /// 大約四分之一的 torrent 有 HTTP 來源（網址用保留給文件的 example.org，RFC 2606）。
 fn make_web_seeds(seed: u64, snap: &TorrentSnapshot) -> Vec<WebSeedEntry> {
@@ -1062,7 +1084,7 @@ impl TorrentBackend for MockBackend {
 
     fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry> {
         let inner = self.lock();
-        inner.torrents.iter().find(|t| &t.snap.id == id).map(|t| make_web_seeds(t.peer_seed, &t.snap)).unwrap_or_default()
+        inner.torrents.iter().find(|t| &t.snap.id == id).map(mock_web_seeds).unwrap_or_default()
     }
 
     fn files(&self, id: &TorrentId) -> Vec<FileEntry> {
@@ -1151,6 +1173,19 @@ impl TorrentBackend for MockBackend {
                     t.missing_files = false;
                     t.has_error = false;
                 }
+            }),
+            Command::AddWebSeeds { id, urls } => inner.modify(std::slice::from_ref(&id), |t| {
+                let mut list = mock_web_seeds(t).into_iter().map(|s| s.url).collect::<Vec<_>>();
+                for url in &urls {
+                    if !list.contains(url) {
+                        list.push(url.clone());
+                    }
+                }
+                t.web_seed_edits = Some(list);
+            }),
+            Command::RemoveWebSeeds { id, urls } => inner.modify(std::slice::from_ref(&id), |t| {
+                let list = mock_web_seeds(t).into_iter().map(|s| s.url).filter(|u| !urls.contains(u)).collect();
+                t.web_seed_edits = Some(list);
             }),
             Command::Reannounce(ids) => inner.modify(&ids, |t| {
                 t.snap.next_announce_secs = 1_800;

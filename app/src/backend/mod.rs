@@ -17,6 +17,7 @@
  * Rust 介面設計：qbt-rs 作者，2026。
  */
 
+pub mod disk;
 pub mod engine;
 pub mod mock;
 pub mod queue;
@@ -186,6 +187,10 @@ pub enum Command {
     Recheck(Vec<TorrentId>),
     /// 強制重新宣告。
     Reannounce(Vec<TorrentId>),
+    /// 新增 HTTP 來源（web seed，BEP 19）；網址要先經過 [`parse_web_seed_url`]。
+    AddWebSeeds { id: TorrentId, urls: Vec<String> },
+    /// 移除 HTTP 來源。
+    RemoveWebSeeds { id: TorrentId, urls: Vec<String> },
     Rename { id: TorrentId, name: String },
     /// 設定分類；空字串表示取消分類。
     SetCategory { ids: Vec<TorrentId>, category: String },
@@ -264,6 +269,26 @@ impl fmt::Display for BackendError {
 }
 
 impl std::error::Error for BackendError {}
+
+/// 檢查使用者輸入的 HTTP 來源網址，回傳正規化後的網址。同 qBittorrent 的「新增網頁種子」：
+/// 只接受 http／https（librqbit 的 web seed 只會用 HTTP 下載）。
+pub fn parse_web_seed_url(text: &str) -> Result<String, BackendError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(BackendError::new("沒有輸入網址", "請輸入像「https://example.org/pub/」這樣的網址"));
+    }
+    match reqwest::Url::parse(text) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host().is_some() => Ok(url.to_string()),
+        Ok(_) => Err(BackendError::new(
+            format!("「{text}」不是 HTTP 網址"),
+            "HTTP 來源只支援 http:// 或 https:// 開頭的網址",
+        )),
+        Err(_) => Err(BackendError::new(
+            format!("「{text}」不是有效的網址"),
+            "請輸入完整的網址，例如「https://example.org/pub/」",
+        )),
+    }
+}
 
 /// 後端支援哪些功能。GUI 依此停用不支援的操作，而不是讓使用者按了才看到錯誤。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +387,15 @@ mod tests {
         assert_eq!(e.message(), "找不到下載資料夾，請在設定中重新選擇路徑");
         assert_eq!(e.to_string(), e.message());
         assert!(!e.message().contains("os error"), "原始錯誤字串不顯示給使用者");
+    }
+
+    #[test]
+    fn web_seed_urls_are_checked() {
+        assert_eq!(parse_web_seed_url(" https://example.org/pub/ ").unwrap(), "https://example.org/pub/");
+        assert_eq!(parse_web_seed_url("http://Example.org").unwrap(), "http://example.org/");
+        assert!(parse_web_seed_url("").unwrap_err().how.contains("https://"));
+        assert!(parse_web_seed_url("ftp://example.org/a").unwrap_err().what.contains("不是 HTTP"));
+        assert!(parse_web_seed_url("example.org/a").unwrap_err().what.contains("不是有效"));
     }
 
     #[test]

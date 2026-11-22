@@ -9,6 +9,8 @@ mod app;
 mod backend;
 mod format;
 mod model;
+mod rss;
+mod search;
 mod theme;
 mod tray;
 mod ui;
@@ -44,9 +46,11 @@ const USAGE: &str = "\
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁
-  --menu <file|edit|view|tools|help|torrent>
+  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article>
                           啟動時開啟這個選單（除錯用）
-  --dialog <add-link|remove|settings|about>
+  --page <transfers|search|rss>
+                          啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
+  --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
   -h, --help              顯示這段說明";
@@ -155,10 +159,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "tools" => MenuId::Tools,
                     "help" => MenuId::Help,
                     "torrent" => MenuId::Torrent,
+                    "rss-feed" => MenuId::RssFeed,
+                    "rss-article" => MenuId::RssArticle,
                     other => {
-                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help 或 torrent"))
+                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed 或 rss-article"))
                     }
                 });
+            }
+            "--page" => {
+                options.page = match value()?.as_str() {
+                    "transfers" => crate::app::Page::Transfers,
+                    "search" => crate::app::Page::Search,
+                    "rss" => crate::app::Page::Rss,
+                    other => return Err(format!("不認得分頁「{other}」，請改用 transfers、search 或 rss")),
+                };
             }
             "--dialog" => {
                 let raw = value()?;
@@ -167,7 +181,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "remove" => StartDialog::Remove,
                     "settings" => StartDialog::Settings,
                     "about" => StartDialog::About,
-                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings 或 about")),
+                    "rss-downloader" => StartDialog::RssDownloader,
+                    "search-plugins" => StartDialog::SearchPlugins,
+                    "creator" => StartDialog::Creator,
+                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-plugins 或 creator")),
                 });
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),

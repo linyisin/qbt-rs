@@ -21,7 +21,7 @@
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
-use crate::app::{Action, App, Dialog, MenuState, Message, ThemePref};
+use crate::app::{Action, App, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref};
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
@@ -38,6 +38,10 @@ pub enum MenuId {
     Help,
     /// torrent 列表的右鍵選單。不在選單列上，所以不在 [`MenuId::ALL`] 裡。
     Torrent,
+    /// RSS 分頁 feed 列表的右鍵選單（qBittorrent `RSSWidget::displayRSSListMenu`）。
+    RssFeed,
+    /// RSS 分頁文章列表的右鍵選單（`RSSWidget::displayItemsListMenu`）。
+    RssArticle,
 }
 
 impl MenuId {
@@ -51,6 +55,8 @@ impl MenuId {
             MenuId::Tools => "工具(T)",
             MenuId::Help => "說明(H)",
             MenuId::Torrent => "torrent",
+            MenuId::RssFeed => "rss-feed",
+            MenuId::RssArticle => "rss-article",
         }
     }
 
@@ -63,8 +69,13 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent => "",
+            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle => "",
         }
+    }
+
+    /// 右鍵選單（不在選單列上）。
+    pub fn is_context_menu(self) -> bool {
+        !MenuId::ALL.contains(&self)
     }
 
     pub fn index(self) -> usize {
@@ -73,7 +84,7 @@ impl MenuId {
 
     /// 往左右切換選單（循環）。右鍵選單不會切到選單列上的選單。
     pub fn step(self, forward: bool) -> MenuId {
-        if self == MenuId::Torrent {
+        if self.is_context_menu() {
             return self;
         }
         let n = MenuId::ALL.len();
@@ -186,9 +197,21 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
                 ],
             },
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
+            Entry::Separator,
+            // qBittorrent「檢視 → 搜尋引擎」：顯示或隱藏搜尋分頁。
+            Entry::check("搜尋引擎", app.search_widget, Message::Search(SearchMessage::ToggleWidget)),
+            // qBittorrent「檢視 → RSS 閱讀器」：顯示或隱藏 RSS 分頁。
+            Entry::check("RSS 閱讀器", app.rss.settings.show_widget, Message::Rss(RssMessage::ToggleWidget)),
         ],
         MenuId::Tools => vec![
+            // qBittorrent「工具 → Torrent 製作工具」。
+            Entry::action("製作 torrent…", "", Some(Message::Creator(crate::app::CreatorMessage::Open))),
+            Entry::Separator,
             Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(app.new_settings_dialog()))),
+            // qBittorrent 只放在 RSS 分頁的按鈕；放進選單，鍵盤（Alt+T）也開得到。
+            Entry::action("RSS 下載器…", "", Some(Message::Rss(RssMessage::OpenDownloader))),
+            // 同上：qBittorrent 只放在搜尋分頁的按鈕。
+            Entry::action("搜尋外掛…", "", Some(Message::Search(SearchMessage::OpenPlugins))),
             Entry::Separator,
             Entry::action("全域下載速率限制…", "", Some(Message::OpenGlobalLimit { upload: false })),
             Entry::action("全域上傳速率限制…", "", Some(Message::OpenGlobalLimit { upload: true })),
@@ -202,7 +225,64 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         ],
         MenuId::Help => vec![Entry::action("關於 qbt-rs", "", Some(Message::OpenDialog(Dialog::About)))],
         MenuId::Torrent => torrent_entries(app),
+        MenuId::RssFeed => rss_feed_entries(app),
+        MenuId::RssArticle => rss_article_entries(app),
     }
+}
+
+/// RSS feed 列表的右鍵選單。和 qBittorrent 的差異：選到固定的「全部／未讀」時也放「新增資料夾」
+/// （qBittorrent 只在點到空白處時才有），鍵盤使用者才有辦法新增最上層的資料夾。
+fn rss_feed_entries(app: &App) -> Vec<Entry> {
+    let session = &app.rss.session;
+    let path = app.rss_selected_path();
+    let is_item = matches!(app.rss_page.selection, RssSelection::Item(_));
+    let is_folder = session.is_folder(path);
+    let has_feeds = session.feeds_under(path).next().is_some();
+    let rss = |m: RssMessage| Some(Message::Rss(m));
+    let mut list = vec![
+        Entry::with_icon(Icon::Refresh, "更新", "F5", if has_feeds { rss(RssMessage::RefreshSelected) } else { None }),
+        Entry::with_icon(Icon::Check, "標為已讀", "", if session.unread_count(path) > 0 { rss(RssMessage::MarkRead) } else { None }),
+        Entry::Separator,
+    ];
+    if is_item {
+        list.push(Entry::with_icon(Icon::Pencil, "重新命名…", "F2", rss(RssMessage::Rename)));
+        // qBittorrent 用拖放搬移；選單項目讓鍵盤也能做到。
+        list.push(Entry::with_icon(Icon::Move, "移到資料夾…", "", rss(RssMessage::MoveTo)));
+        list.push(Entry::with_icon(Icon::Trash, "刪除…", "Delete", rss(RssMessage::Delete)));
+        list.push(Entry::Separator);
+    }
+    if is_folder {
+        list.push(Entry::with_icon(Icon::Folder, "新增資料夾…", "", rss(RssMessage::NewFolder)));
+    }
+    list.push(Entry::with_icon(Icon::Plus, "新增訂閱…", "", rss(RssMessage::NewFeed)));
+    if is_item && !is_folder {
+        list.push(Entry::Separator);
+        list.push(Entry::with_icon(Icon::Settings, "Feed 選項…", "", rss(RssMessage::FeedOptions)));
+        list.push(Entry::with_icon(Icon::Copy, "複製 feed 網址", "", rss(RssMessage::CopyFeedUrl)));
+    }
+    if !is_item {
+        list.push(Entry::Separator);
+        list.push(Entry::with_icon(Icon::Refresh, "全部更新", "", if has_feeds { rss(RssMessage::RefreshAll) } else { None }));
+    }
+    list
+}
+
+/// RSS 文章的右鍵選單：下載 torrent、開啟新聞網址（各自在文章有對應連結時才能按）。
+fn rss_article_entries(app: &App) -> Vec<Entry> {
+    let Some((feed, article)) = app.rss_current_article() else {
+        return vec![Entry::Note("沒有選取的文章".into())];
+    };
+    let can_open = article.link.starts_with("http://") || article.link.starts_with("https://");
+    vec![
+        Entry::with_icon(
+            Icon::ArrowDown,
+            "下載 torrent",
+            "Enter",
+            (!article.torrent_url.is_empty())
+                .then(|| Message::Rss(RssMessage::DownloadArticle(feed.uid.clone(), article.id.clone()))),
+        ),
+        Entry::with_icon(Icon::Globe, "開啟新聞網址", "", can_open.then(|| Message::Rss(RssMessage::OpenLink(article.link.clone())))),
+    ]
 }
 
 /// 列表的右鍵選單，項目對照 qBittorrent 的 `TransferListWidget::displayListMenu()`。
@@ -334,7 +414,20 @@ fn current_row_bounds(app: &App) -> Rectangle {
 
 /// 滑鼠右鍵開啟的右鍵選單內容（由 iced_aw 的 ContextMenu 放在游標位置）。
 pub fn context_panel(app: &App) -> Element<'_, Message> {
-    panel(&entries(app, MenuId::Torrent), None, None, false)
+    context_panel_for(app, MenuId::Torrent)
+}
+
+pub fn context_panel_for(app: &App, menu: MenuId) -> Element<'_, Message> {
+    panel(&entries(app, menu), None, None, false)
+}
+
+/// RSS 列表裡目前項目所在的列（鍵盤開啟右鍵選單時放在它下面）。`viewport` 是列表的位置與捲動量，
+/// `index` 是第幾列，`row_height` 含列與列之間的 1px 間距。
+fn rss_row_bounds(viewport: Option<(Rectangle, f32)>, index: usize, row_height: f32, window: Size) -> Rectangle {
+    let (view, offset) = viewport.unwrap_or((Rectangle { x: 0.0, y: window.height / 3.0, width: window.width, height: row_height }, 0.0));
+    let top = view.y + size::SPACE_1 + index as f32 * row_height - offset;
+    let top = top.clamp(view.y, (view.y + view.height - row_height).max(view.y));
+    Rectangle { x: view.x, y: top, width: view.width, height: row_height }
 }
 
 // ───────────────────────────── 畫面 ─────────────────────────────
@@ -367,6 +460,20 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
     let list = entries(app, state.root);
     let (x, y) = if state.root == MenuId::Torrent {
         place_below_row(current_row_bounds(app), panel_size(&list), app.window_size)
+    } else if state.root == MenuId::RssFeed {
+        let mut order = vec![RssSelection::All, RssSelection::Unread];
+        order.extend(app.rss.session.tree_order().into_iter().map(|(p, _)| RssSelection::Item(p)));
+        let index = order.iter().position(|s| *s == app.rss_page.selection).unwrap_or(0);
+        let row = rss_row_bounds(app.rss_page.feed_viewport, index, size::SIDEBAR_ITEM_HEIGHT + 1.0, app.window_size);
+        place_below_row(row, panel_size(&list), app.window_size)
+    } else if state.root == MenuId::RssArticle {
+        let index = app
+            .rss_visible_articles()
+            .iter()
+            .position(|(f, a)| app.rss_page.article.as_ref().is_some_and(|(u, i)| *u == f.uid && *i == a.id))
+            .unwrap_or(0);
+        let row = rss_row_bounds(app.rss_page.article_viewport, index, size::ROW_HEIGHT + 1.0, app.window_size);
+        place_below_row(row, panel_size(&list), app.window_size)
     } else {
         (dropdown_x(state.root), size::MENU_BAR_HEIGHT)
     };
