@@ -37,8 +37,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     container(
         row![
-            icon_button(Icon::FilePlus, "新增 torrent 檔案（Ctrl+O）", Some(Message::OpenDialog(app.new_add_dialog(false)))),
-            icon_button(Icon::Link, "新增 torrent 連結（Ctrl+Shift+O）", Some(Message::OpenDialog(app.new_add_dialog(true)))),
+            icon_button(Icon::FilePlus, "新增 torrent 檔案（Ctrl+O）", Some(Message::OpenDialog(Box::new(app.new_add_dialog(false))))),
+            icon_button(Icon::Link, "新增 torrent 連結（Ctrl+Shift+O）", Some(Message::OpenDialog(Box::new(app.new_add_dialog(true))))),
             icon_button(Icon::Trash, "移除（Delete）", on(Action::Remove, true)),
             separator(),
             icon_button(Icon::Play, "開始（Ctrl+S）", on(Action::Start, can_start)),
@@ -49,7 +49,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             icon_button(Icon::ChevronDown, "佇列下移（Ctrl+-）", on(Action::QueueDown, can_queue)),
             icon_button(Icon::ChevronsDown, "移到佇列底端（Ctrl+Shift+-）", on(Action::QueueBottom, can_queue)),
             separator(),
-            icon_button(Icon::Settings, "設定（Alt+O）", Some(Message::OpenDialog(app.new_settings_dialog()))),
+            icon_button(Icon::Settings, "設定（Alt+O）", Some(Message::OpenDialog(Box::new(app.new_settings_dialog())))),
             space().width(Length::Fill),
             search,
         ]

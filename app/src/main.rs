@@ -8,6 +8,7 @@
 mod app;
 mod backend;
 mod format;
+mod geoip;
 mod model;
 mod rss;
 mod search;
@@ -46,11 +47,11 @@ const USAGE: &str = "\
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁
-  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article>
+  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category>
                           啟動時開啟這個選單（除錯用）
   --page <transfers|search|rss>
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
-  --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator>
+  --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator|share-limits|category>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
   -h, --help              顯示這段說明";
@@ -161,8 +162,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "torrent" => MenuId::Torrent,
                     "rss-feed" => MenuId::RssFeed,
                     "rss-article" => MenuId::RssArticle,
+                    "category" => MenuId::Category,
                     other => {
-                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed 或 rss-article"))
+                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article 或 category"))
                     }
                 });
             }
@@ -184,7 +186,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "rss-downloader" => StartDialog::RssDownloader,
                     "search-plugins" => StartDialog::SearchPlugins,
                     "creator" => StartDialog::Creator,
-                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-plugins 或 creator")),
+                    "share-limits" => StartDialog::ShareLimits,
+                    "category" => StartDialog::Category,
+                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-plugins、creator、share-limits 或 category")),
                 });
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),

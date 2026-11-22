@@ -20,6 +20,8 @@ librqbit = { path = "../rqbit/crates/librqbit", default-features = false, featur
 rusqlite = { version = "0.43", features = ["bundled"] }
 # 除錯用的截圖（--screenshot）存成 PNG。
 png = "0.17"
+# 解壓縮 IP 地理位置資料庫（.mmdb.gz）。已經是 librqbit 的依賴（lockfile 裡有）。
+flate2 = "1"
 # RSS（里程碑 6）。這幾個 crate 與版本都已經是 librqbit 的依賴，不會多編譯一份。
 # XML 解析；encoding：依 XML 宣告解碼 Big5、GB2312 等非 UTF-8 的 feed。
 quick-xml = { version = "0.41", features = ["encoding"] }
@@ -40,6 +42,29 @@ ksni = "0.3"
 # 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW（兩者都已經在 lockfile 裡）。
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# macOS：Dock 選單、選單列圖示、Dock 徽章（tray_macos.rs）。這幾個 crate 與版本都已經是 winit 的依賴。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSApplication",
+    "NSResponder",
+    "NSMenu",
+    "NSMenuItem",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSStatusBarButton",
+    "NSButton",
+    "NSControl",
+    "NSView",
+    "NSImage",
+    "NSDockTile",
+    "NSCell",
+] }
+dispatch2 = "0.3"
 
 # 通知區域圖示（Shell_NotifyIconW）也用 windows-sys。
 [target.'cfg(windows)'.dependencies]

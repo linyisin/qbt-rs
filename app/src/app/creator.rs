@@ -9,8 +9,8 @@
 //
 // 和原版的差異：
 //   - 路徑直接輸入（iced 沒有內建的檔案對話框）；存檔位置也在對話框裡填，預設放在來源旁邊。
-//   - 沒有「忽略分享率限制」（qbt-rs 還沒有分享率限制）與「最佳化對齊」（只對 libtorrent 1.x 的 v1
-//     有意義，libtorrent 2 的 v1 也沒有）。
+//   - 沒有「最佳化對齊」（只對 libtorrent 1.x 的 v1 有意義，libtorrent 2 的 v1 也沒有）。
+//   - 「忽略分享率限制」的勾選不記住（qBittorrent 存在設定裡），每次預設不勾。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +22,7 @@ use librqbit::torrent_creator::{create_torrent_file, TorrentCreatorOptions, Torr
 
 use super::{App, Dialog, Message};
 use crate::backend::{AddRequest, AddSource, Command};
+use crate::model::share_limits::{Limit, ShareLimits};
 
 /// piece 大小的選項：`None` 是自動；其他是 16 KiB × 2ⁿ，到 128 MiB（同 qBittorrent）。
 pub const PIECE_SIZES: [Option<u32>; 15] = {
@@ -118,6 +119,8 @@ pub struct CreatorForm {
     pub ignore_dotfiles: bool,
     pub private: bool,
     pub start_seeding: bool,
+    /// 做種時不套用分享限制（qBittorrent「忽略此 torrent 的分享率限制」）。
+    pub ignore_share_limits: bool,
     pub trackers: EditorText,
     pub web_seeds: EditorText,
     pub comment: String,
@@ -139,6 +142,7 @@ impl Default for CreatorForm {
             ignore_dotfiles: false,
             private: false,
             start_seeding: true,
+            ignore_share_limits: false,
             trackers: EditorText::default(),
             web_seeds: EditorText::default(),
             comment: String::new(),
@@ -159,6 +163,7 @@ pub enum CreatorMessage {
     IgnoreDotfiles(bool),
     Private(bool),
     StartSeeding(bool),
+    IgnoreShareLimits(bool),
     Trackers(text_editor::Action),
     WebSeeds(text_editor::Action),
     Comment(String),
@@ -307,6 +312,17 @@ impl App {
                         created.piece_count
                     )));
                     let seed = form.start_seeding;
+                    // 同 qBittorrent：三項都設成「不限制」（不是「預設」），全域設定怎麼改都不會停止做種。
+                    let share_limits = if form.ignore_share_limits {
+                        ShareLimits {
+                            ratio: Limit::Unlimited,
+                            seeding_minutes: Limit::Unlimited,
+                            inactive_minutes: Limit::Unlimited,
+                            ..ShareLimits::default()
+                        }
+                    } else {
+                        ShareLimits::default()
+                    };
                     if seed {
                         // 同 qBittorrent：從來源所在的資料夾做種（會先檢查一次檔案）。
                         let request = AddRequest {
@@ -316,6 +332,7 @@ impl App {
                             tags: vec![],
                             stopped: false,
                             only_files: None,
+                            share_limits,
                         };
                         self.run(Command::Add(request));
                     }
@@ -348,6 +365,7 @@ impl App {
             CreatorMessage::IgnoreDotfiles(v) => form.ignore_dotfiles = v,
             CreatorMessage::Private(v) => form.private = v,
             CreatorMessage::StartSeeding(v) => form.start_seeding = v,
+            CreatorMessage::IgnoreShareLimits(v) => form.ignore_share_limits = v,
             CreatorMessage::Trackers(action) => form.trackers.0.perform(action),
             CreatorMessage::WebSeeds(action) => form.web_seeds.0.perform(action),
             CreatorMessage::Comment(text) => form.comment = text,

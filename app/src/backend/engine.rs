@@ -11,6 +11,7 @@
 // `store::MetadataStore`（SQLite）。librqbit 自己的續傳狀態存在資料夾裡的 session/（JSON）。
 //
 // 佇列（含強制開始）在 App 層實作（`queue.rs`）：librqbit 只負責暫停與執行，誰該執行由這裡決定。
+// 分享限制也是（`model::share_limits`）：每次輪詢檢查，達到後停止、移除或開啟超級做種。
 //
 // 目前做不到、在 `Capabilities` 標成不支援的功能（里程碑 5 會在 fork 裡補）：
 //   個別 torrent 限速、強制重新宣告。
@@ -35,11 +36,12 @@ use librqbit::{
 };
 
 use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
+use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode, ShareStatus};
 use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
     AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
-    PreviewFuture, Revision, TorrentBackend, TorrentPreview,
+    PreviewFuture, Revision, TorrentBackend, TorrentPreview, UploadSlots,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
@@ -359,6 +361,12 @@ struct State {
     /// 引擎啟動完成前收到的新增要求。
     pending_adds: Vec<AddRequest>,
     queue: QueueSettings,
+    /// 全域分享限制。
+    share_limits: ShareLimits,
+    /// 上傳名額（交給 fork 的 choker）。
+    upload_slots: UploadSlots,
+    /// 每個分類自己的分享限制。
+    category_limits: HashMap<String, ShareLimits>,
     /// 排程送出、還沒完成的開始／停止（避免重複送出）。
     pending_ops: HashSet<String>,
     /// 已經把資料庫裡的檔案優先度設定給引擎的 torrent（librqbit 不保存優先度，啟動後要設定一次）。
@@ -489,6 +497,7 @@ impl Shared {
         };
         let category = request.category.trim().to_string();
         let stopped = request.stopped;
+        let share_limits = request.share_limits;
         let tags: BTreeSet<String> = request.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
 
         let session = Arc::clone(&engine.session);
@@ -525,6 +534,7 @@ impl Shared {
                     tags,
                     added_on: Some(now_unix()),
                     user_stopped: Some(stopped),
+                    share_limits,
                     ..TorrentMeta::default()
                 },
             );
@@ -533,6 +543,12 @@ impl Shared {
             Ok(())
         });
         Ok(())
+    }
+
+    fn apply_upload_slots(&self, slots: UploadSlots) {
+        if let Some(engine) = self.engine.get() {
+            engine.session.set_upload_slots(slots.global, slots.per_torrent);
+        }
     }
 
     fn apply_limits(&self, limits: Limits) {
@@ -545,8 +561,8 @@ impl Shared {
 }
 
 /// qBittorrent 的 peer 旗標（`PeerInfo::determineFlags`，src/base/bittorrent/peerinfo.cpp）：
-/// 回傳（以空白分隔的旗標, 每行一個「旗標 = 說明」）。librqbit 沒有 choke 演算法（握手後就
-/// unchoke 每個 peer），所以沒有 O（optimistic unchoke）、S（snubbed）；也沒有 NAT 打洞（h）。
+/// 回傳（以空白分隔的旗標, 每行一個「旗標 = 說明」）。choke 狀態來自 fork 的 choker（上傳 slot 與
+/// optimistic unchoke，照 libtorrent）；沒有 S（snubbed）與 NAT 打洞（h）。
 fn peer_flags(f: &librqbit::PeerFlags, utp: bool) -> (String, String) {
     let mut flags: Vec<(char, &str)> = Vec::new();
     if f.interesting {
@@ -560,6 +576,9 @@ fn peer_flags(f: &librqbit::PeerFlags, utp: bool) -> (String, String) {
     }
     if !f.choked && !f.remote_interested {
         flags.push(('?', "我方 unchoke，但對方不感興趣"));
+    }
+    if f.optimistic {
+        flags.push(('O', "optimistic unchoke（輪流給沒有上傳 slot 的 peer 機會）"));
     }
     if f.incoming {
         flags.push(('I', "對方連進來的連線"));
@@ -639,6 +658,9 @@ impl LibrqbitBackend {
         };
         let stored_port = store.as_ref().and_then(|s| s.setting::<u16>("listen_port"));
         let queue = load_queue_settings(store.as_ref());
+        let share_limits = load_share_limits(store.as_ref());
+        let upload_slots = load_upload_slots(store.as_ref());
+        let category_limits = store.as_ref().and_then(|s| s.category_share_limits().ok()).unwrap_or_default();
         let peer_protocol = store
             .as_ref()
             .and_then(|s| s.setting::<String>("peer_protocol"))
@@ -668,6 +690,9 @@ impl LibrqbitBackend {
             logged_errors: HashSet::new(),
             pending_adds: Vec::new(),
             queue,
+            share_limits,
+            upload_slots,
+            category_limits,
             pending_ops: HashSet::new(),
             priorities_applied: HashSet::new(),
             rates: HashMap::new(),
@@ -680,10 +705,10 @@ impl LibrqbitBackend {
         };
         state.reload_labels();
 
+        // 第一次啟動（沒指定、也沒存過）隨機挑埠，同 qBittorrent `SessionImpl`（1024～65535 隨機，存起來）。
+        // 隨機挑到被占用的埠時換一個再試；成功後才存，免得每次啟動都卡在同一個被占用的埠。
+        let random = config.listen_port.is_none() && stored_port.is_none();
         let port = config.listen_port.or(stored_port).unwrap_or_else(random_port);
-        if stored_port != Some(port) {
-            state.persist(|store| store.set_setting("listen_port", port));
-        }
 
         let shared = Arc::new(Shared {
             runtime,
@@ -695,15 +720,20 @@ impl LibrqbitBackend {
 
         let task = Arc::clone(&shared);
         shared.runtime.spawn(async move {
-            match create_session(&task.config, port, peer_protocol, encryption).await {
-                Ok(session) => {
+            let attempts = if random { RANDOM_PORT_ATTEMPTS } else { 1 };
+            match create_session_retrying(&task.config, port, attempts, random_port, peer_protocol, encryption).await {
+                Ok((session, port)) => {
+                    if stored_port != Some(port) {
+                        task.lock().persist(|store| store.set_setting("listen_port", port));
+                    }
                     let api = Api::new(Arc::clone(&session), None);
                     if task.engine.set(Engine { session, api }).is_ok() {
-                        let (limits, pending) = {
+                        let (limits, pending, slots) = {
                             let mut state = task.lock();
-                            (state.limits, std::mem::take(&mut state.pending_adds))
+                            (state.limits, std::mem::take(&mut state.pending_adds), state.upload_slots)
                         };
                         task.apply_limits(limits);
+                        task.apply_upload_slots(slots);
                         for request in pending {
                             if let Err(error) = task.add(request) {
                                 task.lock().push_error(error);
@@ -721,6 +751,12 @@ impl LibrqbitBackend {
     /// 引擎是否已經啟動完成（測試用）。
     pub fn is_ready(&self) -> bool {
         self.shared.engine.get().is_some()
+    }
+
+    /// 引擎啟動失敗的原因（測試用；不取走錯誤）。
+    #[cfg(test)]
+    fn peek_startup_error(&self) -> Option<BackendError> {
+        self.shared.lock().errors.iter().find(|e| e.what == "BT 引擎無法啟動").cloned()
     }
 
     /// 監聽中的埠（測試用）。
@@ -876,6 +912,17 @@ impl LibrqbitBackend {
                 if handle.ratelimits() != wanted {
                     handle.set_ratelimits(wanted);
                 }
+                // 依順序下載、先下載首尾 piece：同樣以資料庫為準。
+                if handle.sequential_download() != meta.sequential {
+                    handle.set_sequential_download(meta.sequential);
+                }
+                if handle.first_last_piece_priority() != meta.first_last_piece {
+                    handle.set_first_last_piece_priority(meta.first_last_piece);
+                }
+                // 超級做種：同樣以資料庫為準（librqbit 不保存）。
+                if handle.super_seeding() != meta.super_seeding {
+                    handle.set_super_seeding(meta.super_seeding);
+                }
             }
             let (fetched, uploaded) = match &stats.live {
                 Some(live) => (live.snapshot.fetched_bytes, live.snapshot.uploaded_bytes),
@@ -888,6 +935,7 @@ impl LibrqbitBackend {
                 if let Some(meta) = state.meta.get_mut(hash) {
                     meta.total_downloaded += df;
                     meta.total_uploaded += du;
+                    meta.last_activity = Some(now_unix());
                 }
                 let session = state.session_transfer.entry(hash.clone()).or_default();
                 session.0 += df;
@@ -907,6 +955,7 @@ impl LibrqbitBackend {
 
         // ── 5. 快照（只有內容真的改變的才換新的版本號） ──
         let mut seen = HashSet::with_capacity(items.len());
+        let mut reached = Vec::new();
         for (hash, handle, stats) in &items {
             seen.insert(hash.clone());
             let meta = state.meta.get(hash).cloned().unwrap_or_default();
@@ -916,12 +965,21 @@ impl LibrqbitBackend {
                 && !matches!(stats.state, TorrentStatsState::Error);
             let rates = state.rates.get(hash).map(Rates::get).unwrap_or((0, 0));
             let session = state.session_transfer.get(hash).copied().unwrap_or((0, 0));
-            let snapshot = build_snapshot(handle, stats, &meta, info.as_ref(), queued, rates, session);
+            // torrent 的「預設」用分類的設定，分類的「預設」再往上找（qBittorrent `effectiveShareLimits`）。
+            let parent_limits = share_limits::category_limits(&meta.category, &state.category_limits, &state.share_limits);
+            let snapshot = build_snapshot(handle, stats, &meta, info.as_ref(), queued, rates, session, &parent_limits);
+            if let Some((action, why)) = share_limit_reached(&parent_limits, &meta, stats, &snapshot) {
+                reached.push((hash.clone(), Arc::clone(handle), action, why));
+            }
             let changed = state.snapshots.get(hash).map(|(old, _)| old != &snapshot).unwrap_or(true);
             if changed {
                 let revision = state.bump();
                 state.snapshots.insert(hash.clone(), (snapshot, revision));
             }
+        }
+        // ── 6. 分享限制：達到後的動作（同 qBittorrent `processTorrentShareLimits`） ──
+        for (hash, handle, action, message) in reached {
+            self.apply_share_limit_action(engine, state, &hash, &handle, action, message);
         }
 
         let gone: Vec<String> = state.snapshots.keys().filter(|h| !seen.contains(*h)).cloned().collect();
@@ -947,6 +1005,61 @@ impl LibrqbitBackend {
             state.last_flush = now;
             let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
             state.persist(|store| store.save_times(&times));
+        }
+    }
+
+    /// 分享限制達到後的動作（qBittorrent `SessionImpl::processTorrentShareLimits` 的後半）。
+    fn apply_share_limit_action(
+        &self,
+        engine: &Engine,
+        state: &mut State,
+        hash: &str,
+        handle: &Handle,
+        action: ShareLimitAction,
+        why: &str,
+    ) {
+        let name = state.snapshots.get(hash).map(|(t, _)| t.name.clone()).unwrap_or_default();
+        let Some(meta) = state.meta.get_mut(hash) else { return };
+        let stopped = meta.user_stopped.unwrap_or(false);
+        match action {
+            ShareLimitAction::Remove | ShareLimitAction::RemoveWithContent => {
+                // 已經在移除（或正在開始／停止，下一次輪詢再處理）。
+                if !state.pending_ops.insert(hash.to_string()) {
+                    return;
+                }
+                let delete_files = action == ShareLimitAction::RemoveWithContent;
+                let what = if delete_files { "正在移除 torrent 並刪除其內容。" } else { "正在移除 torrent。" };
+                eprintln!("{why}{what}torrent：「{name}」");
+                let Ok(id) = hash_of(&TorrentId(hash.to_string())) else { return };
+                let session = Arc::clone(&engine.session);
+                let shared = Arc::clone(&self.shared);
+                let key = hash.to_string();
+                self.shared.spawn(async move {
+                    let result = session.delete(TorrentIdOrHash::Hash(id), delete_files).await;
+                    let mut state = shared.lock();
+                    state.pending_ops.remove(&key);
+                    result.map_err(|e| {
+                        BackendError::new("達到分享限制，但無法移除 torrent", "請手動移除；若要刪除檔案，請確認檔案沒有被其他程式開啟")
+                            .with_detail(format!("{e:#}"))
+                    })?;
+                    state.meta.remove(&key);
+                    state.persist(|store| store.remove(&key));
+                    Ok(())
+                });
+            }
+            ShareLimitAction::Stop if !stopped => {
+                meta.user_stopped = Some(true);
+                meta.forced = false;
+                state.save_meta(hash);
+                eprintln!("{why}已停止 torrent。torrent：「{name}」");
+            }
+            ShareLimitAction::EnableSuperSeeding if !stopped && !meta.super_seeding => {
+                meta.super_seeding = true;
+                state.save_meta(hash);
+                handle.set_super_seeding(true);
+                eprintln!("{why}已啟用超級做種。torrent：「{name}」");
+            }
+            _ => {}
         }
     }
 
@@ -1088,6 +1201,28 @@ impl LibrqbitBackend {
         Ok(())
     }
 
+    /// 依順序下載／先下載首尾 piece：存進資料庫，馬上套用到引擎（每秒的輪詢也會再對一次）。
+    fn set_piece_order(&self, ids: &[TorrentId], edit: impl Fn(&mut TorrentMeta)) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        let mut apply = Vec::new();
+        for id in ids {
+            let hash = id.as_str().to_string();
+            if let Some(meta) = state.meta.get_mut(&hash) {
+                edit(meta);
+                apply.push((id.clone(), meta.sequential, meta.first_last_piece));
+                state.save_meta(&hash);
+            }
+        }
+        drop(state);
+        for (id, sequential, first_last) in apply {
+            if let Ok((_, handle)) = self.handle(&id) {
+                handle.set_sequential_download(sequential);
+                handle.set_first_last_piece_priority(first_last);
+            }
+        }
+        Ok(())
+    }
+
     fn set_tags(&self, ids: &[TorrentId], edit: impl Fn(&mut BTreeSet<String>)) -> Result<(), BackendError> {
         let mut state = self.shared.lock();
         for id in ids {
@@ -1198,6 +1333,80 @@ fn save_queue_settings(store: &mut MetadataStore, settings: &QueueSettings) -> R
     store.set_setting("max_active_torrents", limit(settings.max_active))
 }
 
+/// 這個 torrent 達到分享限制時，回傳要做的動作與紀錄文字。
+fn share_limit_reached(
+    global: &ShareLimits,
+    meta: &TorrentMeta,
+    stats: &librqbit::TorrentStats,
+    t: &TorrentSnapshot,
+) -> Option<(ShareLimitAction, &'static str)> {
+    let limits = meta.share_limits.resolve(global);
+    let status = ShareStatus {
+        finished: stats.finished,
+        forced: meta.forced,
+        ratio: t.ratio,
+        seeding_secs: meta.seeding_secs,
+        inactive_secs: t.time_since_activity_secs,
+    };
+    share_limits::check(&limits, &status).map(|reached| (limits.action, reached.describe()))
+}
+
+/// 全域分享限制存在 settings 表，數字同 qBittorrent 的設定檔（-1 不限制）。
+fn load_share_limits(store: Option<&MetadataStore>) -> ShareLimits {
+    let defaults = ShareLimits::GLOBAL_DEFAULT;
+    let Some(store) = store else {
+        return defaults;
+    };
+    let minutes = |key: &str, default: Limit<u32>| match store.setting::<i64>(key) {
+        Some(v) if v < 0 => Limit::Unlimited,
+        Some(v) => Limit::Set(v.min(i64::from(u32::MAX)) as u32),
+        None => default,
+    };
+    ShareLimits {
+        ratio: match store.setting::<f64>("share_ratio_limit") {
+            Some(v) if v >= 0.0 => Limit::Set(v),
+            Some(_) => Limit::Unlimited,
+            None => defaults.ratio,
+        },
+        seeding_minutes: minutes("share_seeding_minutes", defaults.seeding_minutes),
+        inactive_minutes: minutes("share_inactive_minutes", defaults.inactive_minutes),
+        mode: match store.setting::<i64>("share_limits_mode").map(ShareLimitsMode::from_code) {
+            Some(ShareLimitsMode::Default) | None => defaults.mode,
+            Some(mode) => mode,
+        },
+        action: match store.setting::<i64>("share_limit_action").map(ShareLimitAction::from_code) {
+            Some(ShareLimitAction::Default) | None => defaults.action,
+            Some(action) => action,
+        },
+    }
+}
+
+/// 上傳名額存在 settings 表；-1 表示不限制（同 qBittorrent 的 MaxUploads／MaxUploadsPerTorrent）。
+fn load_upload_slots(store: Option<&MetadataStore>) -> UploadSlots {
+    let defaults = UploadSlots::default();
+    let Some(store) = store else {
+        return defaults;
+    };
+    let slot = |key: &str, default: Option<u32>| match store.setting::<i64>(key) {
+        Some(v) if v <= 0 => None,
+        Some(v) => Some(v.min(i64::from(u32::MAX)) as u32),
+        None => default,
+    };
+    UploadSlots {
+        global: slot("max_uploads", defaults.global),
+        per_torrent: slot("max_uploads_per_torrent", defaults.per_torrent),
+    }
+}
+
+fn save_share_limits(store: &mut MetadataStore, limits: &ShareLimits) -> Result<(), BackendError> {
+    let minutes = |l: Limit<u32>| l.value().map(i64::from).unwrap_or(-1);
+    store.set_setting("share_ratio_limit", limits.ratio.value().unwrap_or(-1.0))?;
+    store.set_setting("share_seeding_minutes", minutes(limits.seeding_minutes))?;
+    store.set_setting("share_inactive_minutes", minutes(limits.inactive_minutes))?;
+    store.set_setting("share_limits_mode", limits.mode.to_code())?;
+    store.set_setting("share_limit_action", limits.action.to_code())
+}
+
 /// 建立 librqbit 的 session。
 /// 連線協定 → librqbit 的監聽模式。librqbit 只有在有 uTP 監聽 socket 時才會主動用 uTP 連線，
 /// 所以「只用 TCP」時連出去也只用 TCP。
@@ -1214,6 +1423,32 @@ pub fn encryption_policy(mode: EncryptionMode) -> librqbit::EncryptionPolicy {
         EncryptionMode::Allow => librqbit::EncryptionPolicy::Enabled,
         EncryptionMode::Require => librqbit::EncryptionPolicy::Required,
         EncryptionMode::Disable => librqbit::EncryptionPolicy::Disabled,
+    }
+}
+
+/// 隨機挑的埠被占用時最多試幾個。
+const RANDOM_PORT_ATTEMPTS: usize = 5;
+
+/// 啟動引擎；失敗時用 `pick` 換一個埠再試，總共試 `attempts` 次。回傳引擎與實際用的埠。
+async fn create_session_retrying(
+    config: &EngineConfig,
+    mut port: u16,
+    attempts: usize,
+    mut pick: impl FnMut() -> u16,
+    protocol: PeerProtocol,
+    encryption: EncryptionMode,
+) -> Result<(Arc<Session>, u16), BackendError> {
+    let mut tried = 1;
+    loop {
+        match create_session(config, port, protocol, encryption).await {
+            Ok(session) => return Ok((session, port)),
+            Err(error) if tried >= attempts => return Err(error),
+            Err(error) => {
+                eprintln!("連接埠 {port} 無法使用，換一個再試：{}", error.detail.as_deref().unwrap_or_default());
+                port = pick();
+                tried += 1;
+            }
+        }
     }
 }
 
@@ -1250,6 +1485,8 @@ async fn create_session(
             mode: listener_mode(protocol),
             listen_addr: SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], port)),
             enable_upnp_port_forwarding: config.upnp,
+            // qBittorrent 的「使用 UPnP / NAT-PMP 連接埠轉發」同時開啟兩者。
+            enable_natpmp_port_forwarding: config.upnp,
             ..ListenerOptions::default()
         }),
         disable_local_service_discovery: !config.lsd,
@@ -1326,6 +1563,8 @@ fn tracker_entry(url: String, status: &librqbit::TrackerStatus, now: Instant) ->
 }
 
 /// 把 librqbit 的狀態翻成列表上的一列。
+// 參數都是同一個 torrent 的不同來源（引擎、資料庫、速率、全域設定），合成一個 struct 只是換個地方列。
+#[allow(clippy::too_many_arguments)]
 fn build_snapshot(
     handle: &Handle,
     stats: &librqbit::TorrentStats,
@@ -1336,6 +1575,7 @@ fn build_snapshot(
     rates: (u64, u64),
     // 這次執行期間的 (下載, 上傳) 位元組。
     session: (u64, u64),
+    global_limits: &ShareLimits,
 ) -> TorrentSnapshot {
     let hash = handle.info_hash().as_string();
     let has_metadata = handle.metadata.load().is_some();
@@ -1446,6 +1686,15 @@ fn build_snapshot(
     (t.session_downloaded, t.session_uploaded) = session;
     t.download_limit = meta.download_limit;
     t.upload_limit = meta.upload_limit;
+    t.sequential = meta.sequential;
+    t.first_last_piece = meta.first_last_piece;
+    t.super_seeding = meta.super_seeding;
+    t.share_limits = meta.share_limits;
+    // 同 qBittorrent 的「分享率上限」欄：生效的值（個別設定是「預設」時用全域的）。
+    t.ratio_limit = meta.share_limits.resolve(global_limits).ratio.value();
+    t.time_since_activity_secs = meta.last_activity.map(|at| (now_unix() - at).max(0) as u64);
+    // 可得性：libtorrent 的 distributed copies（連線中的 peer 加上自己）；沒在執行時沒有資料。
+    t.availability = handle.distributed_copies();
     t.active_time_secs = meta.active_secs;
     t.seeding_time_secs = meta.seeding_secs;
 
@@ -1471,6 +1720,9 @@ impl TorrentBackend for LibrqbitBackend {
             per_torrent_limits: true,
             reannounce: true,
             alt_speed: true,
+            piece_order: true,
+            super_seeding: true,
+            share_limits: true,
         }
     }
 
@@ -1617,6 +1869,9 @@ impl TorrentBackend for LibrqbitBackend {
         };
         let stats = handle.stats();
         let only: Option<HashSet<usize>> = handle.only_files().map(|v| v.into_iter().collect());
+        // 檔案可得性（qBittorrent `fetchAvailableFileFractions`）：檔案裡有 peer 擁有的 piece 佔幾成；
+        // 做種中（libtorrent 回傳空的）或沒在執行時沒有資料。
+        let availability = if stats.finished { None } else { handle.piece_availability() };
         let levels = self.shared.lock().meta.get(id.as_str()).and_then(|m| m.file_priorities.clone());
         handle
             .with_metadata(|m| {
@@ -1640,7 +1895,15 @@ impl TorrentBackend for LibrqbitBackend {
                                 levels.as_ref().and_then(|l| l.get(index)).map(|l| priority_from_level((*l).max(1))).unwrap_or(DownloadPriority::Normal)
                             },
                             remaining: if wanted { f.len - done } else { 0 },
-                            availability: None,
+                            availability: availability.as_ref().map(|a| {
+                                let range = f.piece_range_usize();
+                                if range.is_empty() {
+                                    1.0
+                                } else {
+                                    let available = range.clone().filter(|&p| a.get(p).is_some_and(|&c| c > 0)).count();
+                                    available as f64 / range.len() as f64
+                                }
+                            }),
                         }
                     })
                     .collect()
@@ -1654,6 +1917,18 @@ impl TorrentBackend for LibrqbitBackend {
 
     fn queue_settings(&self) -> Option<QueueSettings> {
         Some(self.shared.lock().queue)
+    }
+
+    fn global_share_limits(&self) -> Option<ShareLimits> {
+        Some(self.shared.lock().share_limits)
+    }
+
+    fn upload_slots(&self) -> Option<UploadSlots> {
+        Some(self.shared.lock().upload_slots)
+    }
+
+    fn category_share_limits(&self) -> Option<HashMap<String, ShareLimits>> {
+        Some(self.shared.lock().category_limits.clone())
     }
 
     fn preview(&self, source: AddSource) -> PreviewFuture {
@@ -1742,6 +2017,61 @@ impl TorrentBackend for LibrqbitBackend {
             Command::QueueUp(ids) => self.move_queue(&ids, QueueMove::Up),
             Command::QueueDown(ids) => self.move_queue(&ids, QueueMove::Down),
             Command::QueueBottom(ids) => self.move_queue(&ids, QueueMove::Bottom),
+            Command::SetGlobalShareLimits(limits) => {
+                {
+                    let mut state = self.shared.lock();
+                    state.share_limits = limits;
+                    state.persist(|store| save_share_limits(store, &limits));
+                }
+                self.reschedule();
+                Ok(())
+            }
+            Command::SetCategoryShareLimits { category, limits } => {
+                let category = category.trim().trim_matches('/').to_string();
+                if category.is_empty() {
+                    return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
+                }
+                {
+                    let mut state = self.shared.lock();
+                    if limits == ShareLimits::default() {
+                        state.category_limits.remove(&category);
+                    } else {
+                        state.category_limits.insert(category.clone(), limits);
+                    }
+                    state.persist(|store| store.set_category_share_limits(&category, &limits));
+                    state.reload_labels();
+                }
+                self.reschedule();
+                Ok(())
+            }
+            Command::SetUploadSlots(slots) => {
+                // 同 qBittorrent：0 和 -1 都是不限制。
+                let slots = UploadSlots {
+                    global: slots.global.filter(|&n| n > 0),
+                    per_torrent: slots.per_torrent.filter(|&n| n > 0),
+                };
+                {
+                    let mut state = self.shared.lock();
+                    state.upload_slots = slots;
+                    let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
+                    state.persist(|store| {
+                        store.set_setting("max_uploads", limit(slots.global))?;
+                        store.set_setting("max_uploads_per_torrent", limit(slots.per_torrent))
+                    });
+                }
+                self.shared.apply_upload_slots(slots);
+                Ok(())
+            }
+            Command::SetShareLimits { ids, limits } => self.edit_meta(&ids, |m| m.share_limits = limits),
+            Command::SetSuperSeeding { ids, enabled } => {
+                self.edit_meta(&ids, |m| m.super_seeding = enabled)?;
+                for id in &ids {
+                    if let Ok((_, handle)) = self.handle(id) {
+                        handle.set_super_seeding(enabled);
+                    }
+                }
+                Ok(())
+            }
             Command::SetQueueSettings(settings) => {
                 {
                     let mut state = self.shared.lock();
@@ -1806,11 +2136,14 @@ impl TorrentBackend for LibrqbitBackend {
             Command::RemoveCategory(name) => {
                 let mut state = self.shared.lock();
                 let prefix = format!("{name}/");
+                // 同 qBittorrent `removeCategory`：這個分類與子分類的 torrent 改到父分類。
+                let parent = share_limits::parent_category(&name).to_string();
                 for meta in state.meta.values_mut() {
                     if meta.category == name || meta.category.starts_with(&prefix) {
-                        meta.category.clear();
+                        meta.category = parent.clone();
                     }
                 }
+                state.category_limits.retain(|c, _| c != &name && !c.starts_with(&prefix));
                 state.persist(|store| store.remove_category(&name));
                 state.reload_labels();
                 Ok(())
@@ -1931,6 +2264,8 @@ impl TorrentBackend for LibrqbitBackend {
             Command::RemoveWebSeeds { id, urls } => self.edit_web_seeds(&id, &urls, false),
             Command::SetDownloadLimit { ids, limit } => self.set_torrent_limit(&ids, limit, false),
             Command::SetUploadLimit { ids, limit } => self.set_torrent_limit(&ids, limit, true),
+            Command::SetSequential { ids, enabled } => self.set_piece_order(&ids, |m| m.sequential = enabled),
+            Command::SetFirstLastPiece { ids, enabled } => self.set_piece_order(&ids, |m| m.first_last_piece = enabled),
         }
     }
 }
@@ -2040,6 +2375,31 @@ mod tests {
         }
     }
 
+    /// 測試用的監聽埠：讓系統配一個目前沒人用的埠（TCP 與 UDP 都能綁）。
+    /// 原本用 `random_port()`，範圍和系統配給對外連線的臨時埠重疊，完整測試時偶爾撞到被占用的埠，
+    /// 引擎起不來，測試就卡到「等太久：引擎啟動」。
+    fn free_port() -> u16 {
+        loop {
+            let tcp = std::net::TcpListener::bind("[::]:0").unwrap();
+            let port = tcp.local_addr().unwrap().port();
+            if std::net::UdpSocket::bind(("::", port)).is_ok() {
+                return port;
+            }
+        }
+    }
+
+    /// 等引擎啟動；啟動失敗時直接顯示原因（不要等到逾時）。
+    fn wait_ready(backend: &LibrqbitBackend) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !backend.is_ready() {
+            if let Some(error) = backend.peek_startup_error() {
+                panic!("引擎無法啟動：{} {:?}", error.message(), error.detail);
+            }
+            assert!(Instant::now() < deadline, "等太久：引擎啟動");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// 反覆輪詢直到條件成立；逾時就失敗。
     fn wait_for<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -2083,13 +2443,13 @@ mod tests {
         let config = EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: data_dir.clone(),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         };
         let backend = LibrqbitBackend::start(config);
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         assert!(backend.listen_port().is_some(), "一定要有監聽埠，否則不能做種");
 
         // 錯誤的輸入要馬上回報，而且說明怎麼處理。
@@ -2100,6 +2460,7 @@ mod tests {
             tags: vec![],
             stopped: false,
             only_files: None,
+            share_limits: Default::default(),
         }));
         assert!(bad.unwrap_err().message().contains('請'));
 
@@ -2111,6 +2472,7 @@ mod tests {
                 tags: vec!["整合測試".into()],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
 
@@ -2233,7 +2595,7 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
@@ -2248,6 +2610,7 @@ mod tests {
                     tags: vec![],
                     stopped: false,
                     only_files: None,
+                    share_limits: Default::default(),
                 }))
                 .unwrap();
         }
@@ -2298,12 +2661,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: data_dir.clone(),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         assert_eq!(backend.queue_settings(), Some(QueueSettings::default()), "預設同 qBittorrent：佇列關閉");
         backend
             .execute(Command::SetQueueSettings(QueueSettings {
@@ -2325,6 +2688,7 @@ mod tests {
                     tags: vec![],
                     stopped: false,
                     only_files: None,
+                    share_limits: Default::default(),
                 }))
                 .unwrap();
             let id = wait_for("加入", 20, || {
@@ -2413,8 +2777,8 @@ mod tests {
         };
 
         let guard = rt.enter();
-        let backend = LibrqbitBackend::start(config(random_port()));
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        let backend = LibrqbitBackend::start(config(free_port()));
+        wait_ready(&backend);
         backend
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(torrent_path.display().to_string()),
@@ -2423,6 +2787,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
@@ -2469,6 +2834,19 @@ mod tests {
         };
         check(&backend, "優先度設進引擎");
 
+        // 依順序下載、先下載首尾 piece：馬上設進引擎，列表的快照也看得到。
+        backend.execute(Command::SetSequential { ids: vec![id.clone()], enabled: true }).unwrap();
+        backend.execute(Command::SetFirstLastPiece { ids: vec![id.clone()], enabled: true }).unwrap();
+        let piece_order = |backend: &LibrqbitBackend, what: &str| {
+            wait_for(what, 20, || {
+                let t = snapshot(backend, &id)?;
+                let (_, handle) = backend.handle(&id).ok()?;
+                (t.sequential && t.first_last_piece && handle.sequential_download() && handle.first_last_piece_priority())
+                    .then_some(())
+            })
+        };
+        piece_order(&backend, "依順序下載設進引擎");
+
         // 連線協定：預設只用 TCP；改成 TCP 和 μTP，下次啟動才生效（下面重新啟動時檢查）。
         assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpOnly));
         backend.execute(Command::SetPeerProtocol(PeerProtocol::TcpAndUtp)).unwrap();
@@ -2487,11 +2865,138 @@ mod tests {
         drop(session);
         drop(backend);
         let guard = rt.enter();
-        let backend = LibrqbitBackend::start(config(random_port()));
-        wait_for("引擎重新啟動", 20, || backend.is_ready().then_some(()));
+        let backend = LibrqbitBackend::start(config(free_port()));
+        wait_ready(&backend);
         check(&backend, "重新啟動後優先度還在");
+        piece_order(&backend, "重新啟動後依順序下載還在");
         assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
         assert_eq!(backend.encryption(), Some(EncryptionMode::Require), "加密模式的設定也要保存");
+
+        drop(backend);
+        drop(guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 分享限制（App 層，規則同 qBittorrent）：全域的分享率上限達到後開啟超級做種；個別設定的
+    /// 動作優先於全域（停止、移除但保留檔案）；全域設定重新啟動後還在。不連網路。
+    #[test]
+    fn share_limits_act_like_qbittorrent() {
+        let root = TempDir::new("share-limits");
+        let download_dir = root.0.join("下載");
+        let data_dir = root.0.join("資料");
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let mut torrents = Vec::new();
+        for (i, name) in ["甲.bin", "乙.bin", "丙.bin"].iter().enumerate() {
+            let content: Vec<u8> = (0..512 * 1024u32).map(|n| (n.wrapping_mul(2_654_435_761 + i as u32) >> 11) as u8).collect();
+            let file = download_dir.join(name);
+            std::fs::write(&file, &content).unwrap();
+            let bytes = rt.block_on(async {
+                let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+                let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(64 * 1024) };
+                librqbit::create_torrent(&file, options, &spawner).await.unwrap().as_bytes().unwrap()
+            });
+            let path = root.0.join(format!("{i}.torrent"));
+            std::fs::write(&path, &bytes).unwrap();
+            torrents.push((name.to_string(), path, file));
+        }
+        let config = |port| EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: data_dir.clone(),
+            listen_port: Some(port),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        };
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(config(free_port()));
+        wait_ready(&backend);
+        assert_eq!(backend.global_share_limits(), Some(ShareLimits::GLOBAL_DEFAULT));
+        for (_, path, _) in &torrents {
+            backend
+                .execute(Command::Add(AddRequest {
+                    source: AddSource::File(path.display().to_string()),
+                    save_path: download_dir.display().to_string(),
+                    category: String::new(),
+                    tags: vec![],
+                    stopped: false,
+                    only_files: None,
+                    share_limits: Default::default(),
+                }))
+                .unwrap();
+        }
+        let ids: Vec<TorrentId> = torrents
+            .iter()
+            .map(|(name, _, _)| {
+                wait_for("檢查完成並開始做種", 30, || {
+                    backend.poll(0).changed.into_iter().find(|t| &t.name == name && t.progress >= 1.0).map(|t| t.id)
+                })
+            })
+            .collect();
+        let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+        // 沒有限制時什麼都不做；新的 torrent 每一項都是「預設」。
+        let t = snapshot(&backend, a).unwrap();
+        assert_eq!((t.share_limits, t.ratio_limit, t.super_seeding), (ShareLimits::default(), None, false));
+
+        // 乙：自己的動作是停止；丙：移除（保留檔案）。分享率上限還是用全域的（目前不限制）。
+        let own = |action| ShareLimits { action, ..ShareLimits::default() };
+        backend.execute(Command::SetShareLimits { ids: vec![b.clone()], limits: own(ShareLimitAction::Stop) }).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!snapshot(&backend, b).unwrap().stopped, "全域不限制時，個別的動作不會觸發");
+
+        let before = backend.poll(0).revision;
+        let global = ShareLimits {
+            ratio: Limit::Set(0.0),
+            action: ShareLimitAction::EnableSuperSeeding,
+            ..ShareLimits::GLOBAL_DEFAULT
+        };
+        backend.execute(Command::SetShareLimits { ids: vec![c.clone()], limits: own(ShareLimitAction::Remove) }).unwrap();
+        backend.execute(Command::SetGlobalShareLimits(global)).unwrap();
+        // 分享率 0 ≥ 上限 0：都達到了。
+        let t = wait_for("甲開啟超級做種", 10, || snapshot(&backend, a).filter(|t| t.super_seeding));
+        assert_eq!(t.ratio_limit, Some(0.0), "分享率上限欄顯示生效的值");
+        assert!(!t.stopped);
+        assert!(backend.handle(a).unwrap().1.super_seeding(), "引擎也要開啟");
+        wait_for("乙停止", 10, || snapshot(&backend, b).filter(|t| t.stopped && t.state == TorrentState::StoppedUploading));
+        wait_for("丙移除", 10, || backend.poll(before).removed.contains(c).then_some(()));
+        assert!(torrents[2].2.exists(), "「移除 torrent」不刪除檔案");
+
+        // 手動關掉超級做種：限制仍然達到，下一次檢查又會開啟（qBittorrent 每 10 秒檢查一次，也一樣）。
+        backend.execute(Command::SetSuperSeeding { ids: vec![a.clone()], enabled: false }).unwrap();
+        wait_for("又開啟超級做種", 10, || snapshot(&backend, a).filter(|t| t.super_seeding));
+
+        // 分類的分享限制：甲在「影片/電影」，「影片」的動作是停止，其他（分享率上限 0）沿用全域。
+        // 甲自己每一項都是「預設」，所以用分類的，分類沒設定的再往上找（同 qBittorrent）。
+        backend.execute(Command::SetCategory { ids: vec![a.clone()], category: "影片/電影".into() }).unwrap();
+        let movies = ShareLimits { action: ShareLimitAction::Stop, ..ShareLimits::default() };
+        backend.execute(Command::SetCategoryShareLimits { category: "影片".into(), limits: movies }).unwrap();
+        wait_for("甲依分類的設定停止", 10, || snapshot(&backend, a).filter(|t| t.stopped));
+        assert!(backend.categories().contains(&"影片".to_string()));
+
+        // 上傳名額交給 fork 的 choker（預設同 qBittorrent 20／4；0 等於不限制）。
+        let engine_slots = |backend: &LibrqbitBackend| backend.shared.engine.get().unwrap().session.upload_slots();
+        assert_eq!(engine_slots(&backend), (Some(20), Some(4)));
+        backend.execute(Command::SetUploadSlots(UploadSlots { global: Some(8), per_torrent: Some(0) })).unwrap();
+        assert_eq!(engine_slots(&backend), (Some(8), None));
+
+        // 重新啟動：全域設定和個別設定都還在。
+        let session = Arc::clone(&backend.shared.engine.get().unwrap().session);
+        drop(guard);
+        rt.block_on(session.stop());
+        drop(session);
+        drop(backend);
+        let guard = rt.enter();
+        let backend = LibrqbitBackend::start(config(free_port()));
+        wait_ready(&backend);
+        assert_eq!(backend.global_share_limits(), Some(global));
+        assert_eq!(backend.upload_slots(), Some(UploadSlots { global: Some(8), per_torrent: None }));
+        assert_eq!(backend.category_share_limits().unwrap().get("影片"), Some(&movies), "分類的設定也要保存");
+        assert_eq!(engine_slots(&backend), (Some(8), None));
+        let t = wait_for("重新啟動後的乙", 30, || snapshot(&backend, b));
+        assert_eq!(t.share_limits, own(ShareLimitAction::Stop));
+        assert!(t.stopped);
+        let t = wait_for("重新啟動後的甲", 30, || snapshot(&backend, a).filter(|t| t.super_seeding));
+        assert!(t.time_since_activity_secs.is_none(), "沒有 peer，從來沒有傳輸過");
 
         drop(backend);
         drop(guard);
@@ -2523,12 +3028,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
 
         // 和新增對話框一樣，「儲存到」填的是下載資料夾。
         backend
@@ -2539,6 +3044,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
         let seeding = wait_for("找到現有的檔案並做種", 30, || {
@@ -2584,6 +3090,198 @@ mod tests {
 
         drop(backend);
         drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 連網測試：從真的 swarm 下載公開 torrent 的一部分（預設略過）。
+    /// `QBT_ONLINE_TORRENT=/路徑/x.torrent cargo test --release online_public_torrent -- --ignored --nocapture`
+    /// 可以再加 `QBT_GEOIP_GZ=/路徑/dbip-country-lite.mmdb.gz` 一起查 peer 的國家。
+    /// UPnP 關閉（不動路由器）；DHT 開啟，跟一般使用一樣找 peer。下載到 50 MiB 就停並刪除檔案。
+    #[test]
+    #[ignore = "需要網路，用 QBT_ONLINE_TORRENT 指定 .torrent"]
+    fn online_public_torrent() {
+        let Ok(torrent) = std::env::var("QBT_ONLINE_TORRENT") else { panic!("請用 QBT_ONLINE_TORRENT 指定 .torrent") };
+        let geoip = std::env::var("QBT_GEOIP_GZ").ok().map(|p| {
+            let raw = crate::geoip::gunzip(&std::fs::read(p).unwrap()).unwrap();
+            crate::geoip::GeoIpDatabase::load(raw).unwrap()
+        });
+        let root = TempDir::new("engine-online");
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("dl"),
+            data_dir: root.0.join("data"),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: true,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: None,
+                share_limits: Default::default(),
+            }))
+            .unwrap();
+        let started = Instant::now();
+        let target = 50 * 1024 * 1024;
+        let mut last_print = Instant::now();
+        let t = wait_for("下載到 50 MiB", 600, || {
+            let delta = backend.poll(0);
+            if let Some(error) = delta.errors.first() {
+                panic!("{error:?}");
+            }
+            let t = delta.changed.into_iter().next()?;
+            if last_print.elapsed() > Duration::from_secs(5) {
+                last_print = Instant::now();
+                println!(
+                    "{:>5.1}s {:?} {:.1} MiB 下載 {:.1} KiB/s 種子 {} ({:?}) 下載者 {} ({:?})",
+                    started.elapsed().as_secs_f64(),
+                    t.state,
+                    t.completed_size as f64 / 1048576.0,
+                    t.download_rate as f64 / 1024.0,
+                    t.seeds_connected,
+                    t.seeds_total,
+                    t.leechers_connected,
+                    t.leechers_total
+                );
+            }
+            (t.completed_size >= target).then_some(t)
+        });
+        let elapsed = started.elapsed();
+        println!("名稱 {}，{:.1} MiB／{:?}，平均 {:.1} MiB/s", t.name, t.completed_size as f64 / 1048576.0, elapsed,
+            t.completed_size as f64 / 1048576.0 / elapsed.as_secs_f64());
+        for tr in &t.trackers {
+            println!("tracker {} {:?} 種子 {:?} 下載者 {:?} 完成 {:?} 訊息「{}」", tr.url, tr.state, tr.num_seeds, tr.num_leeches, tr.num_downloaded, tr.message);
+        }
+        let peers = backend.peers(&t.id);
+        println!("peer {} 個", peers.len());
+        for p in peers.iter().take(12) {
+            let country = geoip.as_ref().and_then(|db| db.lookup(p.ip.parse().ok()?)).unwrap_or_default();
+            println!(
+                "  {:<40} {:<4} {:<6} {:<12} {:<24} 進度 {:?} 相關性 {:?} ↓{} 國家 {}",
+                p.ip, p.connection, p.flags, p.flags_description.lines().next().unwrap_or(""), p.client, p.progress, p.relevance,
+                p.download_rate, country
+            );
+        }
+        assert!(!peers.is_empty());
+        assert!(peers.iter().any(|p| p.progress.is_some_and(|v| v > 0.99)), "應該有完整的種子");
+        assert!(peers.iter().all(|p| !p.flags.is_empty()));
+        if let Some(db) = &geoip {
+            let resolved = peers.iter().filter(|p| p.ip.parse().ok().and_then(|ip| db.lookup(ip)).is_some()).count();
+            println!("查得到國家的 peer：{resolved}／{}", peers.len());
+        }
+        let session = backend.poll(0).session;
+        println!("外部 IP {:?}，可用空間 {:?}", session.external_ip, session.free_space);
+        assert!(session.free_space.is_some());
+
+        // 個別限速：設 512 KiB/s，量 15 秒的平均。
+        backend.execute(Command::SetDownloadLimit { ids: vec![t.id.clone()], limit: 512 * 1024 }).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        // 用實際收到的位元組數量（不是驗證完成的 piece：限速時頻寬分散到很多 peer，各自的 piece
+        // 都只完成一部分，完成量會落後）。
+        let before = snapshot(&backend, &t.id).unwrap().total_downloaded;
+        std::thread::sleep(Duration::from_secs(15));
+        let after = snapshot(&backend, &t.id).unwrap().total_downloaded;
+        let rate = (after - before) as f64 / 15.0 / 1024.0;
+        println!("限速 512 KiB/s 時的平均：{rate:.1} KiB/s");
+        assert!(rate < 512.0 * 1.25, "限速沒有生效：{rate:.1} KiB/s");
+        assert!(rate > 512.0 * 0.6, "限速太嚴：{rate:.1} KiB/s");
+
+        // 強制重新宣告：tracker 的下次宣告時間要重新開始算。
+        backend.execute(Command::Reannounce(vec![t.id.clone()])).unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        let again = snapshot(&backend, &t.id).unwrap();
+        for tr in &again.trackers {
+            println!(
+                "重新宣告後 tracker {} {:?} 種子 {:?} 下載者 {:?} 下次 {:?} 秒 訊息「{}」",
+                tr.url, tr.state, tr.num_seeds, tr.num_leeches, tr.next_announce_secs, tr.message
+            );
+        }
+
+        let before = backend.poll(0).revision;
+        backend.execute(Command::Remove { ids: vec![t.id.clone()], delete_files: true }).unwrap();
+        wait_for("移除", 30, || backend.poll(before).removed.contains(&t.id).then_some(()));
+        wait_for("刪除下載的檔案", 30, || {
+            (!root.0.join("dl").join("debian-13.8.0-amd64-netinst.iso").exists() || !t.name.starts_with("debian")).then_some(())
+        });
+        drop(backend);
+        drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// 指定的埠被占用：引擎不啟動，說明原因（不換埠，使用者指定的就照用）。
+    #[test]
+    fn occupied_port_reports_why() {
+        let root = TempDir::new("engine-occupied");
+        let blocker = std::net::TcpListener::bind("[::]:0").unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("dl"),
+            data_dir: root.0.join("data"),
+            listen_port: Some(port),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        let error = wait_for("啟動失敗的訊息", 20, || backend.poll(0).errors.into_iter().next());
+        assert_eq!(error.what, "BT 引擎無法啟動");
+        assert!(error.how.contains(&port.to_string()), "{error:?}");
+        assert!(!backend.is_ready());
+        drop(backend);
+        drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 隨機挑的埠被占用時換一個再試。
+    #[test]
+    fn random_port_retries_when_taken() {
+        let root = TempDir::new("engine-retry");
+        let blocker = std::net::TcpListener::bind("[::]:0").unwrap();
+        let taken = blocker.local_addr().unwrap().port();
+        let free = free_port();
+        let config = EngineConfig {
+            download_dir: root.0.join("dl"),
+            data_dir: root.0.join("data"),
+            listen_port: None,
+            upnp: false,
+            dht: false,
+            lsd: false,
+        };
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let mut picked = 0;
+        let result = rt.block_on(create_session_retrying(
+            &config,
+            taken,
+            RANDOM_PORT_ATTEMPTS,
+            || {
+                picked += 1;
+                free
+            },
+            PeerProtocol::default(),
+            EncryptionMode::default(),
+        ));
+        let (session, port) = result.expect("第二個埠可以用");
+        assert_eq!((port, picked), (free, 1));
+        assert_eq!(session.listen_addr().map(|a| a.port()), Some(free));
+        rt.block_on(session.stop());
+        // 只試一次（使用者指定的埠）：直接失敗。
+        let once = rt.block_on(create_session_retrying(
+            &config,
+            taken,
+            1,
+            || unreachable!(),
+            PeerProtocol::default(),
+            EncryptionMode::default(),
+        ));
+        assert!(once.is_err());
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 
@@ -2648,12 +3346,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         backend
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(torrent_path.display().to_string()),
@@ -2662,6 +3360,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
 
@@ -2784,12 +3483,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir,
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         assert_eq!(backend.encryption(), Some(EncryptionMode::Require));
         backend
             .execute(Command::Add(AddRequest {
@@ -2799,6 +3498,7 @@ mod tests {
                 tags: vec![],
                 stopped: true,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
         // 個別下載限速（小於一個 16 KiB 區塊也要能下載，fork 的 Limits 分次取得額度）。
@@ -2889,12 +3589,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         let add = |path: &std::path::Path| {
             backend.execute(Command::Add(AddRequest {
                 source: AddSource::File(path.display().to_string()),
@@ -2903,6 +3603,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
         };
         add(&torrent_path).unwrap();
@@ -2952,6 +3653,11 @@ mod tests {
         assert_eq!(peer_flags(&idle, false).0, "?");
         let waiting = librqbit::PeerFlags { interesting: true, remote_choked: true, plaintext_encrypted: true, from_dht: true, ..Default::default() };
         assert_eq!(peer_flags(&waiting, false).0, "d ? H e");
+        // 對方想下載、我方用 optimistic slot 傳給它；被 choke 的顯示 u。
+        let optimistic = librqbit::PeerFlags { remote_interested: true, optimistic: true, remote_choked: true, ..Default::default() };
+        assert_eq!(peer_flags(&optimistic, false).0, "U O");
+        let choked = librqbit::PeerFlags { remote_interested: true, choked: true, remote_choked: true, ..Default::default() };
+        assert_eq!(peer_flags(&choked, false).0, "u");
     }
 
     #[test]
@@ -3037,12 +3743,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         backend
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(torrent_path.display().to_string()),
@@ -3051,6 +3757,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
         let done = wait_for("從 HTTP 來源下載完成", 60, || {
@@ -3078,7 +3785,7 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: download_dir.clone(),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
@@ -3116,12 +3823,12 @@ mod tests {
         let backend = LibrqbitBackend::start(EngineConfig {
             download_dir: root.0.join("dl"),
             data_dir: root.0.join("data"),
-            listen_port: Some(random_port()),
+            listen_port: Some(free_port()),
             upnp: false,
             dht: false,
             lsd: false,
         });
-        wait_for("引擎啟動", 20, || backend.is_ready().then_some(()));
+        wait_ready(&backend);
         drop(guard);
         let preview = rt.block_on(backend.preview(AddSource::File(torrent_path.display().to_string()))).unwrap();
         let guard = rt.enter();
@@ -3140,6 +3847,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: Some(keep.clone()),
+                share_limits: Default::default(),
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));

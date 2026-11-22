@@ -100,7 +100,7 @@ fn disabled_notice(app: &App) -> Element<'_, Message> {
         row![
             icon(Icon::Info, size::ICON, IconTone::Secondary),
             body("RSS feed 的定時抓取目前是關閉的，新文章不會自動出現；按「全部更新」可以手動更新一次。").width(Length::Fill),
-            secondary_button("開啟設定…", Some(Message::OpenDialog(app.new_settings_dialog()))),
+            secondary_button("開啟設定…", Some(Message::OpenDialog(Box::new(app.new_settings_dialog())))),
         ]
         .spacing(size::SPACE_2)
         .align_y(Alignment::Center),

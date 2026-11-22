@@ -565,7 +565,9 @@ fn web_seed_editor(app: &App) -> Element<'_, Message> {
 
 // ───────────────────────────── 使用者 ─────────────────────────────
 
-const PEER_COLUMNS: [Col_; 12] = [
+/// 第一欄「國家／地區」只在開啟「解析 peer 的國家」時顯示（同 qBittorrent `PeerListWidget`）。
+const PEER_COLUMNS: [Col_; 13] = [
+    col("國家／地區", 120.0, false),
     col("IP", 168.0, false),
     col("埠", 64.0, true),
     col("連線", 64.0, false),
@@ -581,7 +583,9 @@ const PEER_COLUMNS: [Col_; 12] = [
 ];
 
 fn peers(app: &App) -> Element<'_, Message> {
-    let c = PEER_COLUMNS;
+    let country_col = PEER_COLUMNS[0];
+    let c = &PEER_COLUMNS[1..];
+    let columns = if app.resolve_countries { &PEER_COLUMNS[..] } else { c };
     let u = app.settings.units;
     let tokens = app.tokens();
     let rows = app
@@ -602,7 +606,17 @@ fn peers(app: &App) -> Element<'_, Message> {
                 cell(col, text.into())
             };
             let percent = |v: Option<f64>| v.map(format::format_progress).unwrap_or_else(|| format::NO_DATA.to_string());
-            table_row(vec![
+            let mut cells = Vec::with_capacity(columns.len());
+            if app.resolve_countries {
+                // 名稱查不到時顯示代碼；沒有資料（區域網路、資料庫還沒下載）顯示「—」。
+                let name = match crate::geoip::country_name(&p.country) {
+                    Some(name) => name.to_string(),
+                    None if p.country.is_empty() => format::NO_DATA.to_string(),
+                    None => p.country.clone(),
+                };
+                cells.push(text_cell(country_col, name, false));
+            }
+            cells.extend([
                 text_cell(c[0], p.ip.clone(), true),
                 text_cell(c[1], p.port.to_string(), true),
                 text_cell(c[2], p.connection.clone(), false),
@@ -615,10 +629,11 @@ fn peers(app: &App) -> Element<'_, Message> {
                 text_cell(c[9], format::format_size(Some(p.total_downloaded), u), true),
                 text_cell(c[10], format::format_size(Some(p.total_uploaded), u), true),
                 text_cell(c[11], percent(p.relevance), true),
-            ])
+            ]);
+            table_row(cells)
         })
         .collect();
-    table(&c, rows, "目前沒有連線中的使用者")
+    table(columns, rows, "目前沒有連線中的使用者")
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────

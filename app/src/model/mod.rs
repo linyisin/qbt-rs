@@ -3,6 +3,7 @@
 
 pub mod column;
 pub mod filter;
+pub mod share_limits;
 pub mod status_group;
 pub mod torrent;
 pub mod torrent_state;

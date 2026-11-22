@@ -24,6 +24,9 @@ pub mod creator;
 mod rss_page;
 mod rss_rules;
 mod search_page;
+mod share_limits_form;
+pub use share_limits_form::{LimitChoice, ShareLimitKind, ShareLimitsForm};
+pub use share_limits_form::{describe_minutes as share_limits_describe_minutes, describe_ratio as share_limits_describe_ratio};
 pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
 pub use search_page::{JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange};
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
@@ -36,7 +39,7 @@ use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{
     AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
-    TorrentBackend, TorrentPreview,
+    TorrentBackend, TorrentPreview, UploadSlots,
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
@@ -214,6 +217,8 @@ pub enum StartDialog {
     RssDownloader,
     SearchPlugins,
     Creator,
+    ShareLimits,
+    Category,
 }
 
 impl Default for Options {
@@ -355,6 +360,12 @@ pub struct SettingsForm {
     pub encryption: Option<EncryptionMode>,
     pub rss: RssForm,
     pub search: SearchForm,
+    /// 解析 peer 的國家／地區（qBittorrent「選項 → 進階 → 解析 peer 的國家」）。
+    pub resolve_countries: bool,
+    /// 做種限制（全域分享限制）；後端不支援時是 `None`。
+    pub share_limits: Option<ShareLimitsForm>,
+    /// 上傳名額（全部、每個 torrent），文字同佇列上限（-1 不限制）；後端不支援時是 `None`。
+    pub upload_slots: Option<(String, String)>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -388,7 +399,26 @@ pub enum Dialog {
     /// RSS「Feed 選項」：網址與更新間隔（秒，0＝預設）。
     RssFeedOptions { path: String, url: String, interval: String },
     Settings(SettingsForm),
+    /// 個別 torrent 的分享限制（qBittorrent「Torrent 選項」裡的分享限制）。
+    ShareLimits { ids: Vec<TorrentId>, form: ShareLimitsForm },
+    /// 新增或編輯分類（qBittorrent `TorrentCategoryDialog`）；編輯時名稱不能改。
+    Category { name: String, editing: bool, form: ShareLimitsForm },
     About,
+}
+
+/// 側欄分類的右鍵選單項目（qBittorrent `CategoryFilterWidget::showMenu`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CategoryCommand {
+    Add,
+    AddSubcategory,
+    Edit,
+    Remove,
+    RemoveUnused,
+    /// 對目前列表上看得到的 torrent。
+    StartTorrents,
+    ForceStartTorrents,
+    StopTorrents,
+    RemoveTorrents,
 }
 
 /// 對選取的 torrent 做的操作。
@@ -420,6 +450,14 @@ pub enum Action {
     Move,
     LimitDownload,
     LimitUpload,
+    /// 依順序下載（開／關，套用到全部選取的 torrent）。
+    SetSequential(bool),
+    /// 先下載首尾 piece（開／關）。
+    SetFirstLastPiece(bool),
+    /// 超級做種模式（開／關）。
+    SetSuperSeeding(bool),
+    /// 開啟「分享限制」對話框。
+    ShareLimits,
 }
 
 #[derive(Clone, Debug)]
@@ -454,7 +492,7 @@ pub enum Message {
     PaneResized(pane_grid::ResizeEvent),
     FilePriority(usize, DownloadPriority),
 
-    OpenDialog(Dialog),
+    OpenDialog(Box<Dialog>),
     OpenGlobalLimit { upload: bool },
     CloseDialog,
     DialogSource(String),
@@ -473,6 +511,20 @@ pub enum Message {
     SettingsQueueLimit(QueueLimit, String),
     SettingsPeerProtocol(PeerProtocol),
     SettingsEncryption(EncryptionMode),
+    SettingsResolveCountries(bool),
+    /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
+    SettingsUploadSlots(bool, String),
+    /// 側欄分類的右鍵選單（對象是目前選取的分類）。
+    Category(CategoryCommand),
+    /// 分類對話框的名稱。
+    CategoryName(String),
+    /// 分享限制表單（設定頁或「分享限制」對話框，看目前開的是哪一個）。
+    ShareLimitChoice(ShareLimitKind, LimitChoice),
+    ShareLimitValue(ShareLimitKind, String),
+    ShareLimitMode(crate::model::share_limits::ShareLimitsMode),
+    ShareLimitAction(crate::model::share_limits::ShareLimitAction),
+    /// IP 地理位置資料庫下載完成（新的資料庫；沒有比較新時是 `None`）。第二個值：是不是使用者剛開啟設定。
+    GeoIpUpdated(Result<Option<Arc<crate::geoip::GeoIpDatabase>>, crate::geoip::UpdateError>, bool),
     DialogSubmit,
 
     SetTheme(ThemePref),
@@ -662,6 +714,17 @@ pub struct App {
     pub search_widget: bool,
     /// 存「顯示搜尋分頁」設定的資料夾（mock 模式不存）。
     search_data_dir: Option<PathBuf>,
+
+    /// 解析 peer 的國家／地區（預設關閉，同 qBittorrent）；mock 模式開啟，顯示範例國家。
+    pub resolve_countries: bool,
+    /// IP 地理位置資料庫；還沒載入或關閉時是 `None`。
+    geoip: Option<Arc<crate::geoip::GeoIpDatabase>>,
+    /// 資料庫與設定放的資料夾（mock 模式是 `None`，不讀檔也不下載）。
+    geoip_dir: Option<PathBuf>,
+    /// 正在下載資料庫。
+    geoip_updating: bool,
+    /// 設定對話框剛改了「解析 peer 的國家」：送出後要載入或下載資料庫。
+    geoip_changed: bool,
 }
 
 impl App {
@@ -750,6 +813,11 @@ impl App {
             search_history: Vec::new(),
             search_widget,
             search_data_dir: None,
+            resolve_countries: false,
+            geoip: None,
+            geoip_dir: None,
+            geoip_updating: false,
+            geoip_changed: false,
         };
         if let Some(error) = search_error {
             app.notice = Some(error);
@@ -762,6 +830,16 @@ impl App {
         }
         // 同 qBittorrent `AutoDownloader::startProcessing`：啟動時處理還沒讀過的文章。
         app.rss_process_unread();
+        // 截圖模式不下載資料庫（只讀現有的檔案）。
+        let geoip_download = app.screenshot.is_none();
+        match &options.backend {
+            BackendChoice::Mock => app.resolve_countries = true,
+            BackendChoice::Librqbit(config) => {
+                app.geoip_dir = Some(config.data_dir.clone());
+                app.resolve_countries = crate::geoip::load_setting(&config.data_dir);
+            }
+        }
+        let geoip_task = app.geoip_configure(false, geoip_download);
         app.search_data_dir = search_data_dir;
         app.load_search_state();
         let page_available = match options.page {
@@ -790,6 +868,7 @@ impl App {
                 tags: Vec::new(),
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             };
             if let Err(error) = app.backend.execute(Command::Add(request)) {
                 app.report(&error);
@@ -808,6 +887,11 @@ impl App {
                     startup_menu = Some(root);
                 }
                 MenuId::RssArticle => startup_menu = Some(root),
+                MenuId::Category => {
+                    // 截圖檢查用：先選第一個子分類。
+                    app.filter.category = app.categories.iter().find(|c| c.contains('/')).cloned();
+                    app.open_menu_with_keyboard(root);
+                }
                 _ => app.open_menu_with_keyboard(root),
             }
         }
@@ -830,12 +914,23 @@ impl App {
                 StartDialog::RssDownloader => Some(Dialog::RssDownloader(Box::new(RuleEditor::new(&app.rss)))),
                 StartDialog::SearchPlugins => Some(Dialog::SearchPlugins(PluginDialog::default())),
                 StartDialog::Creator => Some(Dialog::Creator(Box::default())),
+                StartDialog::Category => {
+                    // 截圖檢查用：編輯第一個子分類（「預設」說明用父分類的設定）。
+                    app.filter.category = app.categories.iter().find(|c| c.contains('/')).cloned();
+                    let _ = app.category_command(CategoryCommand::Edit);
+                    app.dialog.take()
+                }
+                StartDialog::ShareLimits => {
+                    let ids = app.selected_ids();
+                    let form = ShareLimitsForm::from_limits(&ids.first().and_then(|id| app.torrent(id)).map(|t| t.share_limits).unwrap_or_default());
+                    (!ids.is_empty()).then_some(Dialog::ShareLimits { ids, form })
+                }
             };
             app.dialog = dialog;
         }
 
         // daemon 不會自己開視窗：先開主視窗，後面的工作（焦點、截圖）才有對象。
-        let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme)];
+        let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme), geoip_task];
         if options.dialog == Some(StartDialog::AddLink) {
             tasks.push(app.update(Message::AddLoadFiles));
         }
@@ -979,6 +1074,11 @@ impl App {
         self.selection.iter().filter_map(|id| self.torrents.get(id)).any(predicate)
     }
 
+    /// 選取的 torrent 裡還沒下載完的（同 qBittorrent 右鍵選單的 `oneNotFinished`）。
+    pub fn selection_unfinished(&self) -> impl Iterator<Item = &TorrentSnapshot> {
+        self.selection.iter().filter_map(|id| self.torrents.get(id)).filter(|t| t.progress < 1.0)
+    }
+
     // ───────────────────────────── 更新 ─────────────────────────────
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -1087,7 +1187,7 @@ impl App {
                 }
             }
 
-            Message::OpenDialog(dialog) => return self.open_dialog(dialog),
+            Message::OpenDialog(dialog) => return self.open_dialog(*dialog),
             Message::OpenGlobalLimit { upload } => {
                 let (kind, current) = if upload {
                     (PromptKind::GlobalUploadLimit, self.session.upload_limit)
@@ -1215,7 +1315,54 @@ impl App {
                     form.encryption = Some(mode);
                 }
             }
-            Message::DialogSubmit => self.submit_dialog(),
+            Message::SettingsResolveCountries(enabled) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.resolve_countries = enabled;
+                }
+            }
+            Message::SettingsUploadSlots(per_torrent, text) => {
+                if let Some(Dialog::Settings(SettingsForm { upload_slots: Some(slots), .. })) = &mut self.dialog {
+                    if per_torrent {
+                        slots.1 = text;
+                    } else {
+                        slots.0 = text;
+                    }
+                }
+            }
+            Message::Category(command) => return self.category_command(command),
+            Message::CategoryName(text) => {
+                if let Some(Dialog::Category { name, editing: false, .. }) = &mut self.dialog {
+                    *name = text;
+                }
+            }
+            Message::ShareLimitChoice(kind, choice) => {
+                if let Some(form) = self.share_limits_form() {
+                    form.field_mut(kind).choice = choice;
+                }
+            }
+            Message::ShareLimitValue(kind, text) => {
+                if let Some(form) = self.share_limits_form() {
+                    // 輸入數值就是要設定這一項（只用鍵盤也能操作，見 ui::dialogs::share_line）。
+                    let field = form.field_mut(kind);
+                    field.value = text;
+                    field.choice = LimitChoice::Set;
+                }
+            }
+            Message::ShareLimitMode(mode) => {
+                if let Some(form) = self.share_limits_form() {
+                    form.mode = mode;
+                }
+            }
+            Message::ShareLimitAction(action) => {
+                if let Some(form) = self.share_limits_form() {
+                    form.action = action;
+                }
+            }
+            Message::GeoIpUpdated(result, user) => self.geoip_updated(result, user),
+            Message::DialogSubmit => {
+                self.submit_dialog();
+                return self.geoip_after_settings();
+            }
 
             Message::SetTheme(pref) => self.settings.theme = pref,
             Message::SetUnits(units) => self.settings.units = units,
@@ -1495,7 +1642,10 @@ impl App {
             // 只取目前分頁需要的資料。
             match self.active_tab {
                 DetailTab::General => detail.details = self.backend.details(&id),
-                DetailTab::Peers => detail.peers = self.backend.peers(&id),
+                DetailTab::Peers => {
+                    detail.peers = self.backend.peers(&id);
+                    self.resolve_peer_countries(&mut detail.peers);
+                }
                 DetailTab::Content => detail.files = self.backend.files(&id),
                 DetailTab::HttpSources => detail.web_seeds = self.backend.web_seeds(&id),
                 DetailTab::Trackers | DetailTab::Speed => {}
@@ -1638,7 +1788,7 @@ impl App {
                 }
                 Key::Named(Named::Enter) => {
                     self.submit_dialog();
-                    Task::none()
+                    self.geoip_after_settings()
                 }
                 _ => Task::none(),
             };
@@ -1746,6 +1896,11 @@ impl App {
     fn open_context_menu(&mut self) -> Task<Message> {
         if self.page == Page::Rss {
             return self.update_rss(RssMessage::OpenContextMenu);
+        }
+        // 側欄有焦點、選的是分類：分類的右鍵選單（滑鼠右鍵也是這一份）。
+        if self.focus == FocusArea::Sidebar && self.filter.category.is_some() {
+            self.open_menu_with_keyboard(MenuId::Category);
+            return Task::none();
         }
         self.open_torrent_menu();
         Task::none()
@@ -1940,6 +2095,8 @@ impl App {
             alt_speed: self.capabilities.alt_speed.then_some(self.session.alt_speed_enabled),
             download: format::format_speed(Some(self.session.download_rate), units),
             upload: format::format_speed(Some(self.session.upload_rate), units),
+            downloading: self.session.download_rate > 0,
+            uploading: self.session.upload_rate > 0,
         };
         if self.tray_state.as_ref() == Some(&state) {
             return Task::none();
@@ -1963,13 +2120,14 @@ impl App {
                     self.open_window()
                 }
             }
+            TrayEvent::ShowWindow => self.open_window(),
             TrayEvent::AddFile => {
                 let dialog = self.new_add_dialog(false);
-                with_window(self, Message::OpenDialog(dialog))
+                with_window(self, Message::OpenDialog(Box::new(dialog)))
             }
             TrayEvent::AddLink => {
                 let dialog = self.new_add_dialog(true);
-                with_window(self, Message::OpenDialog(dialog))
+                with_window(self, Message::OpenDialog(Box::new(dialog)))
             }
             TrayEvent::GlobalDownloadLimit => with_window(self, Message::OpenGlobalLimit { upload: false }),
             TrayEvent::GlobalUploadLimit => with_window(self, Message::OpenGlobalLimit { upload: true }),
@@ -2078,6 +2236,18 @@ impl App {
                 let current = self.torrent(&ids[0]).map(|t| t.upload_limit / 1024).unwrap_or(0);
                 return self.open_dialog(Dialog::Prompt { kind: PromptKind::UploadLimit, ids, value: current.to_string() });
             }
+            Action::SetSequential(enabled) => self.run(Command::SetSequential { ids, enabled }),
+            Action::SetFirstLastPiece(enabled) => self.run(Command::SetFirstLastPiece { ids, enabled }),
+            Action::SetSuperSeeding(enabled) => self.run(Command::SetSuperSeeding { ids, enabled }),
+            Action::ShareLimits => {
+                // 選取的設定都一樣就顯示那一組，不一樣就從「全部預設」開始（同 qBittorrent 的
+                // Torrent 選項：不一致的欄位不預先填）。
+                let mut limits = ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.share_limits);
+                let first = limits.next().unwrap_or_default();
+                let same = limits.all(|l| l == first);
+                let form = ShareLimitsForm::from_limits(&if same { first } else { Default::default() });
+                return self.open_dialog(Dialog::ShareLimits { ids, form });
+            }
             Action::SelectAll => {}
         }
         Task::none()
@@ -2142,7 +2312,75 @@ impl App {
             encryption: self.backend.encryption(),
             rss: RssForm::from_settings(&self.rss.settings),
             search: SearchForm::from_settings(&self.search_settings),
+            resolve_countries: self.resolve_countries,
+            share_limits: self.backend.global_share_limits().map(|l| ShareLimitsForm::from_limits(&l)),
+            upload_slots: self.backend.upload_slots().map(|s| (limit_text(s.global), limit_text(s.per_torrent))),
         })
+    }
+
+    /// 目前開著的分享限制表單（設定頁的做種限制或「分享限制」對話框）。
+    fn share_limits_form(&mut self) -> Option<&mut ShareLimitsForm> {
+        match &mut self.dialog {
+            Some(Dialog::Settings(SettingsForm { share_limits: Some(form), .. })) => Some(form),
+            Some(Dialog::ShareLimits { form, .. }) => Some(form),
+            Some(Dialog::Category { form, .. }) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// 側欄分類的右鍵選單（同 qBittorrent `CategoryFilterWidget`）。
+    pub(crate) fn category_command(&mut self, command: CategoryCommand) -> Task<Message> {
+        // 「全部」「未分類」不是真的分類。
+        let current = self.filter.category.clone().filter(|c| !c.is_empty());
+        let visible = self.order.clone();
+        match command {
+            CategoryCommand::Add | CategoryCommand::AddSubcategory => {
+                // 同 qBittorrent `createCategory`：預先填「父分類/新分類」。
+                let parent = if command == CategoryCommand::AddSubcategory { current.unwrap_or_default() } else { String::new() };
+                let name = if parent.is_empty() { "新分類".to_string() } else { format!("{parent}/新分類") };
+                let form = ShareLimitsForm::from_limits(&Default::default());
+                return self.open_dialog(Dialog::Category { name, editing: false, form });
+            }
+            CategoryCommand::Edit => {
+                if let Some(name) = current {
+                    let own = self.backend.category_share_limits().and_then(|m| m.get(&name).copied()).unwrap_or_default();
+                    let form = ShareLimitsForm::from_limits(&own);
+                    return self.open_dialog(Dialog::Category { name, editing: true, form });
+                }
+            }
+            CategoryCommand::Remove => {
+                // qBittorrent 直接移除，不再確認（torrent 會改到父分類）。
+                if let Some(name) = current {
+                    self.run(Command::RemoveCategory(name));
+                    self.filter.category = None;
+                    return self.filter_changed();
+                }
+            }
+            CategoryCommand::RemoveUnused => {
+                // 數量已經包含子分類：是 0 的連子分類都沒有 torrent。
+                let unused: Vec<String> = self.counts.categories.iter().filter(|(_, n)| *n == 0).map(|(c, _)| c.clone()).collect();
+                for name in unused {
+                    self.run(Command::RemoveCategory(name));
+                }
+            }
+            CategoryCommand::StartTorrents => self.run(Command::Start(visible)),
+            CategoryCommand::ForceStartTorrents => self.run(Command::ForceStart(visible)),
+            CategoryCommand::StopTorrents => self.run(Command::Stop(visible)),
+            CategoryCommand::RemoveTorrents => {
+                if !visible.is_empty() {
+                    return self.open_dialog(Dialog::ConfirmRemove { ids: visible, delete_files: false });
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// 「預設」實際用的分享限制：`category` 的設定，再往上是父分類與全域（同 qBittorrent
+    /// `categoryShareLimits`）。後端不支援分享限制時回傳 `None`。
+    pub fn category_limits(&self, category: &str) -> Option<crate::model::share_limits::ShareLimits> {
+        let global = self.backend.global_share_limits()?;
+        let own = self.backend.category_share_limits().unwrap_or_default();
+        Some(crate::model::share_limits::category_limits(category, &own, &global))
     }
 
     pub fn new_add_dialog(&self, link: bool) -> Dialog {
@@ -2196,6 +2434,7 @@ impl App {
                     tags: Vec::new(),
                     stopped: !form.start,
                     only_files,
+                    share_limits: Default::default(),
                 }))
             }
             Dialog::ConfirmRemove { ids, delete_files } => {
@@ -2240,6 +2479,7 @@ impl App {
                     self.rss.apply_settings(settings)
                 });
                 let rss = rss.and_then(|()| form.search.apply()).and_then(|s| self.apply_search_settings(s));
+                let rss = rss.and_then(|()| self.apply_resolve_countries(form.resolve_countries));
                 let protocol = match form.peer_protocol {
                     Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
                         self.backend.execute(Command::SetPeerProtocol(protocol))
@@ -2252,7 +2492,31 @@ impl App {
                     }
                     _ => Ok(()),
                 };
-                rss.and(protocol).and(encryption).and_then(|()| match &form.queue {
+                let share = match &form.share_limits {
+                    Some(limits) => match limits.parse() {
+                        Ok(parsed) if Some(parsed) != self.backend.global_share_limits() => {
+                            self.backend.execute(Command::SetGlobalShareLimits(parsed))
+                        }
+                        Ok(_) => Ok(()),
+                        Err(hint) => Err(BackendError::new("做種限制的數值不正確", hint)),
+                    },
+                    None => Ok(()),
+                };
+                let slots = match &form.upload_slots {
+                    Some((global, per_torrent)) => match (parse_limit(global), parse_limit(per_torrent)) {
+                        (Some(global), Some(per_torrent)) => {
+                            let slots = UploadSlots { global, per_torrent };
+                            if Some(slots) == self.backend.upload_slots() {
+                                Ok(())
+                            } else {
+                                self.backend.execute(Command::SetUploadSlots(slots))
+                            }
+                        }
+                        _ => Err(BackendError::new("上傳名額必須是整數", "請輸入 0 以上的數字，-1 表示不限制")),
+                    },
+                    None => Ok(()),
+                };
+                rss.and(protocol).and(encryption).and(share).and(slots).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -2277,6 +2541,32 @@ impl App {
                 }
                 })
             }
+            Dialog::Category { name, editing, form } => {
+                let name = name.trim().to_string();
+                // 同 qBittorrent `Session::isValidCategoryName`。
+                let valid = !name.is_empty()
+                    && !name.contains('\\')
+                    && !name.starts_with('/')
+                    && !name.ends_with('/')
+                    && !name.contains("//");
+                if !valid {
+                    Err(BackendError::new(
+                        "分類名稱不正確",
+                        "名稱不能是空白、不能有「\\」、不能用「/」開頭或結尾，也不能有連續的「//」",
+                    ))
+                } else if !editing && self.categories.contains(&name) {
+                    Err(BackendError::new("已經有這個分類了", "請換一個名稱再試一次"))
+                } else {
+                    match form.parse() {
+                        Ok(limits) => self.backend.execute(Command::SetCategoryShareLimits { category: name, limits }),
+                        Err(hint) => Err(BackendError::new("分享限制的數值不正確", hint)),
+                    }
+                }
+            }
+            Dialog::ShareLimits { ids, form } => match form.parse() {
+                Ok(limits) => self.backend.execute(Command::SetShareLimits { ids: ids.clone(), limits }),
+                Err(hint) => Err(BackendError::new("分享限制的數值不正確", hint)),
+            },
             Dialog::About => Ok(()),
         };
         match result {
@@ -2290,6 +2580,86 @@ impl App {
         if rss_turned_on_auto {
             // 同 qBittorrent `AutoDownloader::setProcessingEnabled`：開啟時處理所有未讀文章。
             self.rss_process_unread();
+        }
+    }
+
+    /// 依「解析 peer 的國家」設定載入或釋放資料庫（同 qBittorrent `GeoIPManager::configure`／
+    /// `loadDatabase`／`manageDatabaseUpdate`）。`user`：使用者剛在設定裡開啟（下載失敗要顯示訊息）。
+    fn geoip_configure(&mut self, user: bool, download: bool) -> Task<Message> {
+        if !self.resolve_countries {
+            self.geoip = None;
+            return Task::none();
+        }
+        let Some(dir) = self.geoip_dir.clone() else { return Task::none() };
+        if self.geoip.is_none() {
+            let path = crate::geoip::database_path(&dir);
+            if path.exists() {
+                match crate::geoip::load_file(&path) {
+                    Ok(db) => self.geoip = Some(Arc::new(db)),
+                    Err(e) => eprintln!("無法載入 IP 地理位置資料庫（{}）：{e}", path.display()),
+                }
+            }
+        }
+        let epoch = self.geoip.as_ref().map(|db| db.build_epoch);
+        let stale = epoch.is_none_or(|e| crate::geoip::expired(e, chrono::Utc::now()));
+        if !stale || !download || self.geoip_updating {
+            return Task::none();
+        }
+        self.geoip_updating = true;
+        Task::perform(crate::geoip::update(dir, epoch), move |r| Message::GeoIpUpdated(r, user))
+    }
+
+    fn geoip_updated(
+        &mut self,
+        result: Result<Option<Arc<crate::geoip::GeoIpDatabase>>, crate::geoip::UpdateError>,
+        user: bool,
+    ) {
+        self.geoip_updating = false;
+        match result {
+            Ok(Some(db)) if self.resolve_countries => {
+                self.geoip = Some(db);
+                self.refresh_details();
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("IP 地理位置資料庫：{}", error.detail);
+                if user {
+                    self.notice = Some(error.message);
+                }
+            }
+        }
+    }
+
+    /// 設定對話框送出：「解析 peer 的國家」有改就存起來。
+    fn apply_resolve_countries(&mut self, enabled: bool) -> Result<(), BackendError> {
+        if enabled == self.resolve_countries {
+            return Ok(());
+        }
+        self.resolve_countries = enabled;
+        self.geoip_changed = true;
+        let Some(dir) = &self.geoip_dir else { return Ok(()) };
+        crate::geoip::save_setting(dir, enabled)
+            .map_err(|e| BackendError::new("無法儲存「解析 peer 的國家」設定", "請確認資料夾可以寫入").with_detail(e.to_string()))
+    }
+
+    fn geoip_after_settings(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.geoip_changed) {
+            return Task::none();
+        }
+        let task = self.geoip_configure(true, true);
+        self.refresh_details();
+        task
+    }
+
+    /// 用資料庫填 peer 的國家；沒開啟時清空（欄位也會隱藏）。mock 模式沒有資料庫，保留範例國家。
+    fn resolve_peer_countries(&self, peers: &mut [PeerInfo]) {
+        if !self.resolve_countries {
+            peers.iter_mut().for_each(|p| p.country.clear());
+            return;
+        }
+        let Some(db) = &self.geoip else { return };
+        for peer in peers {
+            peer.country = peer.ip.parse().ok().and_then(|ip| db.lookup(ip)).unwrap_or_default();
         }
     }
 
@@ -2713,7 +3083,7 @@ mod tests {
     #[test]
     fn rss_settings_are_validated_and_applied() {
         let mut app = app(10);
-        let _ = app.update(Message::OpenDialog(app.new_settings_dialog()));
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
         let change = |c| Message::Rss(RssMessage::Setting(c));
         let _ = app.update(change(RssSettingChange::RefreshInterval("0".into())));
         let _ = app.update(Message::DialogSubmit);
@@ -3312,7 +3682,8 @@ mod tests {
         assert!(form.job.is_none());
         assert!(matches!(&form.message, Some(Err(e)) if e.contains("找不到")), "{:?}", form.message);
 
-        // 完成後立刻做種：加進 torrent 清單。
+        // 完成後立刻做種：加進 torrent 清單；勾了「不套用分享限制」的三項都是「不限制」。
+        let _ = app.update(Message::Creator(CreatorMessage::IgnoreShareLimits(true)));
         let before = app.order.len();
         let created = crate::app::creator::Created {
             output: "/tmp/作品.torrent".into(),
@@ -3325,6 +3696,12 @@ mod tests {
         assert!(matches!(&form.message, Some(Ok(m)) if m.contains("3 個 piece")));
         app.refresh();
         assert_eq!(app.order.len(), before + 1);
+        let added = app.torrents.values().find(|t| t.name == "作品").expect("新加的 torrent");
+        use crate::model::share_limits::Limit;
+        assert_eq!(
+            (added.share_limits.ratio, added.share_limits.seeding_minutes, added.share_limits.inactive_minutes),
+            (Limit::Unlimited, Limit::Unlimited, Limit::Unlimited)
+        );
     }
 
     #[test]
@@ -3575,5 +3952,229 @@ mod tests {
         let before = app.session.alt_speed_enabled;
         let _ = app.on_tray(TrayEvent::ToggleAltSpeed);
         assert_eq!(app.session.alt_speed_enabled, !before);
+    }
+
+    #[test]
+    fn peer_countries_follow_the_setting_and_database() {
+        use crate::geoip::database::writer::{build, v4};
+        let peer = |ip: &str| PeerInfo {
+            country: "ZZ".into(),
+            ip: ip.into(),
+            port: 6881,
+            connection: "BT".into(),
+            flags: String::new(),
+            flags_description: String::new(),
+            client: String::new(),
+            peer_id_client: String::new(),
+            progress: None,
+            download_rate: 0,
+            upload_rate: 0,
+            total_downloaded: 0,
+            total_uploaded: 0,
+            relevance: None,
+        };
+        let mut app = app(5);
+        assert!(app.resolve_countries, "mock 模式顯示範例國家");
+        // 沒有資料庫（mock）：保留後端給的國家。
+        let mut peers = vec![peer("61.216.1.1")];
+        app.resolve_peer_countries(&mut peers);
+        assert_eq!(peers[0].country, "ZZ");
+
+        // 資料夾裡有這個月的資料庫：開啟設定時直接讀檔，不下載。
+        let dir = std::env::temp_dir().join(format!("qbt-rs-app-geoip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let raw = build(&[(v4([61, 216, 0, 0]), 112, "TW")], 24, chrono::Utc::now().timestamp() as u64);
+        std::fs::create_dir_all(dir.join("GeoDB")).unwrap();
+        std::fs::write(crate::geoip::database_path(&dir), raw).unwrap();
+        app.geoip_dir = Some(dir.clone());
+        app.resolve_countries = false;
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsResolveCountries(true));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert!(app.resolve_countries);
+        assert!(app.geoip.is_some(), "讀到資料夾裡的資料庫");
+        assert!(!app.geoip_updating, "資料庫是這個月的，不用下載");
+        assert!(crate::geoip::load_setting(&dir), "設定要存起來");
+        let mut peers = vec![peer("61.216.1.1"), peer("::ffff:61.216.9.9"), peer("192.168.1.2"), peer("not an ip")];
+        app.resolve_peer_countries(&mut peers);
+        let countries: Vec<&str> = peers.iter().map(|p| p.country.as_str()).collect();
+        assert_eq!(countries, ["TW", "TW", "", ""]);
+
+        // 關閉：釋放資料庫、清空國家。
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsResolveCountries(false));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(!app.resolve_countries && app.geoip.is_none());
+        assert!(!crate::geoip::load_setting(&dir));
+        app.resolve_peer_countries(&mut peers);
+        assert!(peers.iter().all(|p| p.country.is_empty()));
+
+        // 下載失敗：使用者剛開啟時要顯示說明。
+        app.notice = None;
+        let error = crate::geoip::UpdateError { message: "無法下載".into(), detail: "x".into() };
+        app.geoip_updating = true;
+        let _ = app.update(Message::GeoIpUpdated(Err(error.clone()), true));
+        assert!(!app.geoip_updating);
+        assert_eq!(app.notice.as_deref(), Some("無法下載"));
+        app.notice = None;
+        let _ = app.update(Message::GeoIpUpdated(Err(error), false));
+        assert!(app.notice.is_none(), "背景更新失敗只寫記錄");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_limits_dialog_and_super_seeding_menu() {
+        use crate::model::share_limits::{Limit, ShareLimitAction};
+        use crate::ui::menu_bar::{entries, Entry};
+        let mut app = app(30);
+        let find = |app: &App, title: &str| {
+            entries(app, MenuId::Torrent).into_iter().find_map(|e| match e {
+                Entry::Action { title: t, checked, message, .. } if t == title => Some((checked, message)),
+                _ => None,
+            })
+        };
+        // 超級做種模式：只有選取的全部都下載完才顯示（同 qBittorrent）。
+        let todo = app.order.iter().find(|id| app.torrents[*id].progress < 1.0).unwrap().clone();
+        let _ = app.update(Message::RowPressed(todo));
+        assert!(find(&app, "超級做種模式").is_none());
+        let done = app
+            .order
+            .iter()
+            .find(|id| app.torrents[*id].progress >= 1.0 && app.torrents[*id].has_metadata)
+            .unwrap()
+            .clone();
+        let _ = app.update(Message::RowPressed(done.clone()));
+        let (checked, message) = find(&app, "超級做種模式").expect("下載完的要有這一項");
+        assert_eq!(checked, Some(false));
+        let _ = app.update(message.unwrap());
+        app.refresh();
+        assert!(app.torrents[&done].super_seeding);
+
+        // 分享限制：輸入數值就改成「設定為」；數值不對時對話框留著。
+        let (_, message) = find(&app, "分享限制…").unwrap();
+        let _ = app.update(message.unwrap());
+        assert!(matches!(app.dialog, Some(Dialog::ShareLimits { .. })));
+        let _ = app.update(Message::ShareLimitValue(ShareLimitKind::Ratio, "abc".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::ShareLimits { .. })), "數值不對時保留對話框");
+        let _ = app.update(Message::ShareLimitValue(ShareLimitKind::Ratio, "3.5".into()));
+        let _ = app.update(Message::ShareLimitAction(ShareLimitAction::EnableSuperSeeding));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        let t = &app.torrents[&done];
+        assert_eq!(t.share_limits.ratio, Limit::Set(3.5));
+        assert_eq!(t.share_limits.action, ShareLimitAction::EnableSuperSeeding);
+        assert_eq!(t.ratio_limit, Some(3.5), "分享率上限欄顯示生效的值");
+
+        // 設定頁的做種限制：送出後全域設定改變。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::ShareLimitValue(ShareLimitKind::SeedingTime, "90".into()));
+        let _ = app.update(Message::SettingsUploadSlots(true, "-1".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.backend.global_share_limits().unwrap().seeding_minutes, Limit::Set(90));
+        assert_eq!(app.backend.upload_slots(), Some(crate::backend::UploadSlots { global: Some(20), per_torrent: None }));
+    }
+
+    #[test]
+    fn category_menu_and_dialog_follow_qbittorrent() {
+        use crate::model::share_limits::{Limit, ShareLimits};
+        use crate::ui::menu_bar::{entries, Entry};
+        let mut app = app(60);
+        let titles = |app: &App| -> Vec<String> {
+            entries(app, MenuId::Category)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Entry::Action { title, .. } => Some(title.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // 「全部」不是真的分類：沒有新增子分類、編輯、移除。
+        let _ = app.update(Message::CategorySelected(None));
+        assert!(!titles(&app).contains(&"編輯分類…".to_string()));
+        let _ = app.update(Message::CategorySelected(Some("Linux".into())));
+        assert!(titles(&app).iter().any(|t| t == "新增子分類…"));
+        // 側欄有焦點時 Menu 鍵開分類的選單。
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Category));
+        app.menu = None;
+
+        // 新增子分類：預先填「Linux/新分類」；名稱不對或已經有了，對話框留著。
+        let _ = app.update(Message::Category(CategoryCommand::AddSubcategory));
+        assert!(matches!(&app.dialog, Some(Dialog::Category { name, editing: false, .. }) if name == "Linux/新分類"));
+        let _ = app.update(Message::CategoryName("/壞名稱".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Category { .. })), "名稱不能用 / 開頭");
+        let _ = app.update(Message::CategoryName("Linux/桌面版".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Category { .. })), "已經有的分類不能再新增");
+        let _ = app.update(Message::CategoryName("Linux/新的".into()));
+        let _ = app.update(Message::ShareLimitValue(ShareLimitKind::Ratio, "0.25".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        assert!(app.categories.contains(&"Linux/新的".to_string()));
+        assert_eq!(app.backend.category_share_limits().unwrap()["Linux/新的"].ratio, Limit::Set(0.25));
+
+        // 編輯 Linux：分享率上限 5，Linux 與子分類裡沒有自己設定的 torrent 都用這個值。
+        let _ = app.update(Message::CategorySelected(Some("Linux".into())));
+        let _ = app.update(Message::Category(CategoryCommand::Edit));
+        assert!(matches!(&app.dialog, Some(Dialog::Category { name, editing: true, .. }) if name == "Linux"));
+        let _ = app.update(Message::CategoryName("改名".into()));
+        assert!(matches!(&app.dialog, Some(Dialog::Category { name, .. }) if name == "Linux"), "編輯時名稱不能改");
+        let _ = app.update(Message::ShareLimitValue(ShareLimitKind::Ratio, "5".into()));
+        let _ = app.update(Message::DialogSubmit);
+        app.refresh();
+        let inside: Vec<_> = app
+            .torrents
+            .values()
+            .filter(|t| (t.category == "Linux" || t.category.starts_with("Linux/")) && t.share_limits == ShareLimits::default())
+            .collect();
+        assert!(!inside.is_empty());
+        assert!(inside.iter().all(|t| t.ratio_limit == Some(5.0)), "{:?}", inside.iter().map(|t| t.ratio_limit).collect::<Vec<_>>());
+
+        // 移除分類：torrent 改到父分類。
+        let in_child: Vec<TorrentId> = app.torrents.values().filter(|t| t.category == "Linux/桌面版").map(|t| t.id.clone()).collect();
+        let _ = app.update(Message::CategorySelected(Some("Linux/桌面版".into())));
+        let _ = app.update(Message::Category(CategoryCommand::Remove));
+        app.refresh();
+        assert!(!app.categories.contains(&"Linux/桌面版".to_string()));
+        assert!(in_child.iter().all(|id| app.torrents[id].category == "Linux"));
+        // 移除未使用的分類：剛建立、沒有 torrent 的「Linux/新的」會被刪掉。
+        let _ = app.update(Message::Category(CategoryCommand::RemoveUnused));
+        app.refresh();
+        assert!(!app.categories.contains(&"Linux/新的".to_string()));
+        assert!(app.categories.contains(&"Linux".to_string()));
+    }
+
+    #[test]
+    fn piece_order_menu_follows_qbittorrent() {
+        use crate::ui::menu_bar::{entries, Entry};
+        let mut app = app(30);
+        let find = |app: &App, title: &str| {
+            entries(app, MenuId::Torrent).into_iter().find_map(|e| match e {
+                Entry::Action { title: t, checked, message, .. } if t == title => Some((checked, message)),
+                _ => None,
+            })
+        };
+        // 已經下載完的：不顯示（qBittorrent 只在有還沒下載完的時候顯示）。
+        let done = app.order.iter().find(|id| app.torrents[*id].progress >= 1.0).unwrap().clone();
+        let _ = app.update(Message::RowPressed(done));
+        assert!(find(&app, "依順序下載").is_none());
+
+        let todo = app.order.iter().find(|id| app.torrents[*id].progress < 1.0).unwrap().clone();
+        let _ = app.update(Message::RowPressed(todo.clone()));
+        let (checked, message) = find(&app, "依順序下載").expect("沒下載完的要有這一項");
+        assert_eq!(checked, Some(false));
+        let _ = app.update(message.unwrap());
+        app.refresh();
+        assert!(app.torrents[&todo].sequential);
+        assert_eq!(find(&app, "依順序下載").unwrap().0, Some(true));
+        let (_, message) = find(&app, "先下載第一和最後一塊").unwrap();
+        let _ = app.update(message.unwrap());
+        app.refresh();
+        assert!(app.torrents[&todo].first_last_piece);
     }
 }
