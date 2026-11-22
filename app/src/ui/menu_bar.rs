@@ -12,9 +12,14 @@
 //
 // 鍵盤：Alt+F／E／V／T／H 開啟選單（同 Windows 的「檔案(F)」慣例），上下鍵移動，
 // 左右鍵切換選單或開關子選單，Enter／空白鍵執行，Esc 關閉。
+//
+// torrent 列表的右鍵選單（[`MenuId::Torrent`]）也用同一份資料與同一套鍵盤操作：
+// 滑鼠右鍵由 iced_aw 的 ContextMenu 顯示在游標位置；列表有焦點時按 Menu 鍵或 Shift+F10
+// （Windows 與 Qt 開啟右鍵選單的慣例）則由 `ui::root` 疊在目前列的下方。
+// 這樣右鍵選單裡的操作（複製雜湊值、分類、標籤等）不必用滑鼠也能完成（WCAG 2.1.1）。
 
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
 use crate::app::{Action, App, Dialog, MenuState, Message, ThemePref};
 use crate::format::UnitSystem;
@@ -23,7 +28,7 @@ use crate::theme::{self, size, IconTone};
 use super::icons::{icon, Icon};
 use super::widgets::{hline, label, small, text_width};
 
-/// 選單列上的五個選單。
+/// 選單列上的五個選單，加上 torrent 列表的右鍵選單。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuId {
     File,
@@ -31,6 +36,8 @@ pub enum MenuId {
     View,
     Tools,
     Help,
+    /// torrent 列表的右鍵選單。不在選單列上，所以不在 [`MenuId::ALL`] 裡。
+    Torrent,
 }
 
 impl MenuId {
@@ -43,6 +50,7 @@ impl MenuId {
             MenuId::View => "檢視(V)",
             MenuId::Tools => "工具(T)",
             MenuId::Help => "說明(H)",
+            MenuId::Torrent => "torrent",
         }
     }
 
@@ -54,6 +62,8 @@ impl MenuId {
             MenuId::View => "v",
             MenuId::Tools => "t",
             MenuId::Help => "h",
+            // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
+            MenuId::Torrent => "",
         }
     }
 
@@ -61,8 +71,11 @@ impl MenuId {
         MenuId::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
 
-    /// 往左右切換選單（循環）。
+    /// 往左右切換選單（循環）。右鍵選單不會切到選單列上的選單。
     pub fn step(self, forward: bool) -> MenuId {
+        if self == MenuId::Torrent {
+            return self;
+        }
         let n = MenuId::ALL.len();
         let i = self.index();
         MenuId::ALL[if forward { (i + 1) % n } else { (i + n - 1) % n }]
@@ -72,19 +85,32 @@ impl MenuId {
 /// 選單裡的一個項目。
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// 一般項目。`message` 為 `None` 時停用；`checked` 為 `Some` 時是可勾選的項目。
-    Action { title: &'static str, shortcut: &'static str, message: Option<Message>, checked: Option<bool> },
+    /// 一般項目。`message` 為 `None` 時停用；`checked` 為 `Some` 時是可勾選的項目；
+    /// `icon` 畫在勾號的位置（右鍵選單用）。
+    Action {
+        title: &'static str,
+        shortcut: &'static str,
+        message: Option<Message>,
+        checked: Option<bool>,
+        icon: Option<Icon>,
+    },
     Submenu { title: &'static str, entries: Vec<Entry> },
+    /// 不能選的說明文字，例如「已選取 3 個 torrent」。
+    Note(String),
     Separator,
 }
 
 impl Entry {
     fn action(title: &'static str, shortcut: &'static str, message: Option<Message>) -> Entry {
-        Entry::Action { title, shortcut, message, checked: None }
+        Entry::Action { title, shortcut, message, checked: None, icon: None }
+    }
+
+    fn with_icon(glyph: Icon, title: &'static str, shortcut: &'static str, message: Option<Message>) -> Entry {
+        Entry::Action { title, shortcut, message, checked: None, icon: Some(glyph) }
     }
 
     fn check(title: &'static str, checked: bool, message: Message) -> Entry {
-        Entry::Action { title, shortcut: "", message: Some(message), checked: Some(checked) }
+        Entry::Action { title, shortcut: "", message: Some(message), checked: Some(checked), icon: None }
     }
 
     /// 鍵盤可以停在這一項嗎（分隔線與停用的項目跳過）。
@@ -92,7 +118,7 @@ impl Entry {
         match self {
             Entry::Action { message, .. } => message.is_some(),
             Entry::Submenu { .. } => true,
-            Entry::Separator => false,
+            Entry::Note(_) | Entry::Separator => false,
         }
     }
 
@@ -171,10 +197,60 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
                 shortcut: "",
                 message: caps.alt_speed.then_some(Message::ToggleAltSpeed),
                 checked: Some(app.session.alt_speed_enabled),
+                icon: None,
             },
         ],
         MenuId::Help => vec![Entry::action("關於 qbt-rs", "", Some(Message::OpenDialog(Dialog::About)))],
+        MenuId::Torrent => torrent_entries(app),
     }
+}
+
+/// 列表的右鍵選單，項目對照 qBittorrent 的 `TransferListWidget::displayListMenu()`。
+/// 後端不支援的操作直接停用。
+fn torrent_entries(app: &App) -> Vec<Entry> {
+    let caps = app.capabilities;
+    let any = !app.selection.is_empty();
+    let on = |action: Action, enabled: bool| (any && enabled).then(|| Message::Do(action));
+    let can_start = app.selection_any(|t| t.stopped);
+    let can_stop = app.selection_any(|t| !t.stopped);
+    let has_tags = app.selection_any(|t| !t.tags.is_empty());
+    let has_category = app.selection_any(|t| !t.category.is_empty());
+    // 同 qBittorrent：選取的 torrent 裡有任何一個有該版本的雜湊值才能複製。
+    let has_v1 = app.selection_any(|t| t.info_hash_v1.is_some());
+    let has_v2 = app.selection_any(|t| t.info_hash_v2.is_some());
+    let count = app.selection.len();
+
+    let mut list = Vec::new();
+    if count > 1 {
+        list.push(Entry::Note(format!("已選取 {count} 個 torrent")));
+        list.push(Entry::Separator);
+    }
+    list.extend([
+        Entry::with_icon(Icon::Play, "開始", "Ctrl+S", on(Action::Start, can_start)),
+        Entry::with_icon(Icon::Pause, "停止", "Ctrl+P", on(Action::Stop, can_stop)),
+        Entry::with_icon(Icon::Zap, "強制開始", "Ctrl+M", on(Action::ForceStart, caps.force_start)),
+        Entry::Separator,
+        Entry::with_icon(Icon::Trash, "移除…", "Delete", on(Action::Remove, true)),
+        Entry::Separator,
+        Entry::with_icon(Icon::Move, "搬移儲存位置…", "", on(Action::Move, caps.move_storage)),
+        Entry::with_icon(Icon::Pencil, "重新命名…", "F2", on(Action::Rename, count == 1)),
+        Entry::with_icon(Icon::Folder, "設定新分類…", "", on(Action::NewCategory, true)),
+        Entry::with_icon(Icon::Close, "取消分類", "", on(Action::SetCategory(String::new()), has_category)),
+        Entry::with_icon(Icon::Tag, "新增標籤…", "", on(Action::AddTag, true)),
+        Entry::with_icon(Icon::Close, "移除所有標籤", "", on(Action::RemoveAllTags, has_tags)),
+        Entry::Separator,
+        Entry::with_icon(Icon::ArrowDown, "限制下載速率…", "", on(Action::LimitDownload, caps.per_torrent_limits)),
+        Entry::with_icon(Icon::ArrowUp, "限制上傳速率…", "", on(Action::LimitUpload, caps.per_torrent_limits)),
+        Entry::Separator,
+        Entry::with_icon(Icon::Refresh, "強制重新檢查", "Ctrl+R", on(Action::Recheck, caps.recheck)),
+        Entry::with_icon(Icon::Tracker, "強制重新宣告", "", on(Action::Reannounce, caps.reannounce)),
+        Entry::Separator,
+        Entry::with_icon(Icon::Copy, "複製名稱", "", on(Action::CopyName, true)),
+        Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v1", "", on(Action::CopyHash, has_v1)),
+        Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v2", "", on(Action::CopyHashV2, has_v2)),
+        Entry::with_icon(Icon::Copy, "複製儲存路徑", "", on(Action::CopySavePath, true)),
+    ]);
+    list
 }
 
 /// 從 `from` 往前或往後找下一個鍵盤可以停的項目（循環）；沒有就回傳 `None`。
@@ -214,6 +290,53 @@ pub fn entry_offset(entries: &[Entry], index: usize) -> f32 {
     entries[..index.min(entries.len())].iter().map(Entry::height).sum()
 }
 
+/// 選單面板的大小（含上下內距）。
+pub fn panel_size(entries: &[Entry]) -> Size {
+    Size::new(size::MENU_WIDTH, entry_offset(entries, entries.len()) + size::SPACE_1 * 2.0)
+}
+
+/// 用鍵盤開啟的右鍵選單放在哪裡（左上角，視窗座標）。`row` 是目前列在視窗裡的範圍。
+/// 放在列的下方、從列的左邊往右縮一格；下面放不下就改放在列的上方，兩邊都放不下就貼齊視窗
+/// 底部；不會超出視窗左右兩邊。
+pub fn place_below_row(row: Rectangle, menu: Size, window: Size) -> (f32, f32) {
+    let x = (row.x + size::SPACE_4).min(window.width - menu.width).max(0.0);
+    let below = row.y + row.height;
+    let y = if below + menu.height <= window.height {
+        below
+    } else if row.y - menu.height >= 0.0 {
+        row.y - menu.height
+    } else {
+        (window.height - menu.height).max(0.0)
+    };
+    (x, y)
+}
+
+/// 目前列（鍵盤游標所在，沒有就用第一個選取的）在視窗裡的範圍。列捲出畫面時，夾在列表的
+/// 可見範圍內。還不知道列表位置時（還沒收到捲動回報），用選單列下方當作列表的頂端。
+fn current_row_bounds(app: &App) -> Rectangle {
+    let view = app.table_viewport.unwrap_or(Rectangle {
+        x: 0.0,
+        y: size::MENU_BAR_HEIGHT + size::HEADER_HEIGHT,
+        width: app.window_size.width,
+        height: (app.window_size.height - size::MENU_BAR_HEIGHT - size::HEADER_HEIGHT).max(size::ROW_HEIGHT),
+    });
+    let index = app
+        .cursor
+        .as_ref()
+        .filter(|id| app.selection.contains(*id))
+        .or_else(|| app.order.iter().find(|id| app.selection.contains(*id)))
+        .and_then(|id| app.order.iter().position(|o| o == id))
+        .unwrap_or(0);
+    let top = view.y + index as f32 * size::ROW_HEIGHT - app.scroll.y;
+    let top = top.clamp(view.y, (view.y + view.height - size::ROW_HEIGHT).max(view.y));
+    Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT }
+}
+
+/// 滑鼠右鍵開啟的右鍵選單內容（由 iced_aw 的 ContextMenu 放在游標位置）。
+pub fn context_panel(app: &App) -> Element<'_, Message> {
+    panel(&entries(app, MenuId::Torrent), None, None, false)
+}
+
 // ───────────────────────────── 畫面 ─────────────────────────────
 
 /// 選單列。開著選單時，滑鼠移到別的根項目就直接切換過去（桌面選單的慣例）。
@@ -242,8 +365,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// 開著的下拉選單（含子選單），已經放在正確的位置上；由 `ui::root` 疊在最上層。
 pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
     let list = entries(app, state.root);
-    let x = dropdown_x(state.root);
-    let y = size::MENU_BAR_HEIGHT;
+    let (x, y) = if state.root == MenuId::Torrent {
+        place_below_row(current_row_bounds(app), panel_size(&list), app.window_size)
+    } else {
+        (dropdown_x(state.root), size::MENU_BAR_HEIGHT)
+    };
 
     let mut layers: Row<'_, Message> = row![panel(&list, state.highlight, state.sub.map(|s| s.0), false)];
     if let Some((index, sub_highlight)) = state.sub {
@@ -273,12 +399,14 @@ fn panel<'a>(list: &[Entry], highlight: Option<usize>, open_sub: Option<usize>, 
         .into()
 }
 
-/// 項目左邊固定留一格給勾號，文字才會對齊。勾號是圖示，不只靠顏色表示狀態。
-fn check_slot<'a>(checked: bool) -> Element<'a, Message> {
-    if checked {
-        icon(Icon::Check, size::ICON_SMALL, IconTone::Primary).into()
-    } else {
-        space().width(Length::Fixed(size::ICON_SMALL)).into()
+/// 項目左邊固定留一格給勾號或圖示，文字才會對齊。勾號是圖示，不只靠顏色表示狀態。
+fn check_slot<'a>(checked: bool, glyph: Option<Icon>, enabled: bool) -> Element<'a, Message> {
+    match (checked, glyph) {
+        (true, _) => icon(Icon::Check, size::ICON_SMALL, IconTone::Primary).into(),
+        (false, Some(glyph)) => {
+            icon(glyph, size::ICON_SMALL, if enabled { IconTone::Secondary } else { IconTone::Disabled }).into()
+        }
+        (false, None) => space().width(Length::Fixed(size::ICON_SMALL)).into(),
     }
 }
 
@@ -293,9 +421,16 @@ fn item<'a>(entry: Entry, index: usize, active: bool, is_sub: bool) -> Element<'
         Entry::Separator => {
             return container(hline()).padding([size::SPACE_1, size::SPACE_2]).into();
         }
-        Entry::Action { title, shortcut, message, checked } => (
+        Entry::Note(note) => {
+            return container(small(note).style(theme::text_secondary))
+                .padding([0.0, size::SPACE_2])
+                .height(Length::Fixed(size::MENU_ITEM_HEIGHT))
+                .center_y(Length::Fixed(size::MENU_ITEM_HEIGHT))
+                .into();
+        }
+        Entry::Action { title, shortcut, message, checked, icon: glyph } => (
             row![
-                check_slot(checked == Some(true)),
+                check_slot(checked == Some(true), glyph, message.is_some()),
                 label(title).width(Length::Fill),
                 small(shortcut).style(theme::text_secondary),
             ]
@@ -307,7 +442,7 @@ fn item<'a>(entry: Entry, index: usize, active: bool, is_sub: bool) -> Element<'
         ),
         Entry::Submenu { title, .. } => (
             row![
-                check_slot(false),
+                check_slot(false, None, true),
                 label(title).width(Length::Fill),
                 icon(Icon::ChevronRight, size::ICON_SMALL, IconTone::Secondary),
             ]
@@ -361,9 +496,31 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_menu_goes_below_the_row_or_above_when_it_does_not_fit() {
+        let window = Size::new(1000.0, 800.0);
+        let menu = Size::new(size::MENU_WIDTH, 300.0);
+        let row = |y| Rectangle { x: 220.0, y, width: 700.0, height: size::ROW_HEIGHT };
+        assert_eq!(place_below_row(row(100.0), menu, window), (220.0 + size::SPACE_4, 100.0 + size::ROW_HEIGHT));
+        assert_eq!(place_below_row(row(600.0), menu, window), (220.0 + size::SPACE_4, 300.0), "放在列的上方");
+        let tall = Size::new(size::MENU_WIDTH, 790.0);
+        assert_eq!(place_below_row(row(300.0), tall, window).1, 10.0, "上下都放不下：貼齊視窗底部");
+        let narrow = Size::new(300.0, 800.0);
+        assert_eq!(place_below_row(row(100.0), menu, narrow).0, 300.0 - size::MENU_WIDTH, "不超出視窗右邊");
+    }
+
+    #[test]
+    fn notes_take_space_but_not_focus() {
+        let list = vec![Entry::Note("已選取 2 個 torrent".into()), Entry::Separator, Entry::action("a", "", Some(Message::Noop))];
+        assert_eq!(next_focusable(&list, None, true), Some(2));
+        assert_eq!(entry_offset(&list, 2), size::MENU_ITEM_HEIGHT + SEPARATOR_HEIGHT);
+        assert_eq!(panel_size(&list).height, size::MENU_ITEM_HEIGHT * 2.0 + SEPARATOR_HEIGHT + size::SPACE_1 * 2.0);
+    }
+
+    #[test]
     fn step_wraps_around() {
         assert_eq!(MenuId::File.step(false), MenuId::Help);
         assert_eq!(MenuId::Help.step(true), MenuId::File);
         assert_eq!(MenuId::Edit.step(true), MenuId::View);
+        assert_eq!(MenuId::Torrent.step(true), MenuId::Torrent, "右鍵選單不會切到選單列");
     }
 }

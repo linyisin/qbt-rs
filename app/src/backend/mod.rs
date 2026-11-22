@@ -20,14 +20,89 @@
 pub mod engine;
 pub mod mock;
 pub mod queue;
+pub mod rate;
 pub mod store;
 
 use std::fmt;
 
 pub use queue::QueueSettings;
 
+/// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EncryptionMode {
+    /// 連出去先試加密，對方不支援就改用明文；連進來的兩種都接受。
+    #[default]
+    Allow,
+    /// 只接受加密連線。
+    Require,
+    /// 只用明文。
+    Disable,
+}
+
+impl EncryptionMode {
+    pub const ALL: [EncryptionMode; 3] = [EncryptionMode::Allow, EncryptionMode::Require, EncryptionMode::Disable];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EncryptionMode::Allow => "允許加密",
+            EncryptionMode::Require => "要求加密",
+            EncryptionMode::Disable => "停用加密",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            EncryptionMode::Allow => "allow",
+            EncryptionMode::Require => "require",
+            EncryptionMode::Disable => "disable",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<EncryptionMode> {
+        EncryptionMode::ALL.into_iter().find(|m| m.key() == key)
+    }
+}
+
+/// 和 peer 連線用的協定，對應 qBittorrent「連線 → 對等連線協定」。
+///
+/// 預設只用 TCP，和 qBittorrent 的預設（TCP 和 μTP）不同：librqbit 的 uTP 還是實驗性的，
+/// 上游 rqbit 的預設也只開 TCP（listen.rs：「once uTP is stable upgrade default to both」），
+/// 而且還沒有 uTP 該用的 LEDBAT 壅塞控制（librqbit-utp 0.7.0 的 TODO）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeerProtocol {
+    #[default]
+    TcpOnly,
+    TcpAndUtp,
+}
+
+impl PeerProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            PeerProtocol::TcpOnly => "只用 TCP",
+            PeerProtocol::TcpAndUtp => "TCP 和 μTP",
+        }
+    }
+
+    /// 存進資料庫的值。
+    pub fn key(self) -> &'static str {
+        match self {
+            PeerProtocol::TcpOnly => "tcp",
+            PeerProtocol::TcpAndUtp => "tcp_utp",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<PeerProtocol> {
+        match key {
+            "tcp" => Some(PeerProtocol::TcpOnly),
+            "tcp_utp" => Some(PeerProtocol::TcpAndUtp),
+            _ => None,
+        }
+    }
+}
+
 use crate::model::{
     DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
+    WebSeedEntry,
 };
 
 /// 後端的版本號：每次資料有變動就遞增。GUI 記住上次看到的版本，
@@ -69,7 +144,35 @@ pub struct AddRequest {
     pub tags: Vec<String>,
     /// 加入後不要自動開始。
     pub stopped: bool,
+    /// 只下載這些檔案（`preview` 回傳的檔案編號）；`None` 表示全部下載。
+    pub only_files: Option<Vec<usize>>,
 }
+
+/// 新增前預覽的一個檔案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewFile {
+    /// 檔案編號（新增時 `AddRequest::only_files` 用）。
+    pub index: usize,
+    /// torrent 內的相對路徑，以 `/` 分隔。
+    pub path: String,
+    pub size: u64,
+}
+
+/// 新增前預覽的 torrent 內容（新增對話框的檔案清單，對應 qBittorrent 的「新增 torrent」對話框）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TorrentPreview {
+    pub name: String,
+    pub files: Vec<PreviewFile>,
+}
+
+impl TorrentPreview {
+    pub fn total_size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// `preview` 的結果：GUI 用 `Task::perform` 在背景執行，不會卡住畫面。
+pub type PreviewFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<TorrentPreview, BackendError>> + Send>>;
 
 /// GUI 對後端下的指令。
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +215,10 @@ pub enum Command {
     SetAltSpeed(bool),
     /// 佇列設定。
     SetQueueSettings(QueueSettings),
+    /// 和 peer 連線用的協定（重新啟動後生效）。
+    SetPeerProtocol(PeerProtocol),
+    /// 協定加密模式（重新啟動後生效）。
+    SetEncryption(EncryptionMode),
 }
 
 /// 後端錯誤。訊息一律寫成「發生什麼事＋怎麼處理」，不直接顯示錯誤代碼或 Rust 的錯誤字串
@@ -206,6 +313,9 @@ pub trait TorrentBackend: Send + Sync {
     /// 「內容」分頁。
     fn files(&self, id: &TorrentId) -> Vec<FileEntry>;
 
+    /// 「HTTP 來源」分頁：torrent 的 web seed（BEP 19）。
+    fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry>;
+
     /// 所有分類（含沒有任何 torrent 的）。
     fn categories(&self) -> Vec<String>;
 
@@ -215,8 +325,25 @@ pub trait TorrentBackend: Send + Sync {
     /// 預設儲存路徑。
     fn default_save_path(&self) -> String;
 
+    /// 取得 torrent 的檔案清單但不加入（新增對話框讓使用者先選要下載哪些檔案）。
+    /// 磁力連結要先從網路取得 metadata，可能要一段時間。
+    fn preview(&self, source: AddSource) -> PreviewFuture {
+        let _ = source;
+        Box::pin(async { Err(BackendError::unsupported("新增前選擇檔案")) })
+    }
+
     /// 佇列設定；後端沒有佇列時回傳 `None`（設定頁就不顯示佇列的區塊）。
     fn queue_settings(&self) -> Option<QueueSettings> {
+        None
+    }
+
+    /// 和 peer 連線用的協定（儲存的設定值）；後端不能選時回傳 `None`。
+    fn peer_protocol(&self) -> Option<PeerProtocol> {
+        None
+    }
+
+    /// 協定加密模式（儲存的設定值）；後端不能選時回傳 `None`。
+    fn encryption(&self) -> Option<EncryptionMode> {
         None
     }
 

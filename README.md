@@ -39,6 +39,7 @@ cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用�
 - 資料（`qbt-rs.sqlite`、librqbit 的續傳狀態 `session/`、`dht.json`）放在 Linux `~/.local/share/qbt-rs`、Windows `%APPDATA%\qbt-rs`、macOS `~/Library/Application Support/qbt-rs`，`--data-dir` 可以改。
 - 監聽埠第一次執行時隨機挑一個並記住，`--port` 可以改。
 - 預設開啟 UPnP、DHT、LSD；`--no-upnp`、`--no-dht`、`--no-lsd` 可以關閉。
+- 在通知區域（系統匣）顯示圖示，關閉視窗時縮到通知區域、繼續在背景下載（同 qBittorrent 預設）；`--no-tray` 不顯示圖示，關閉視窗就結束。
 
 除錯用的啟動參數可以直接截圖檢查畫面，例如
 `cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`
@@ -68,11 +69,16 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - [ ] **里程碑 3**（進行中，介面已全部接上；剩下需要人工操作確認的部分）
   - 已驗收：`theme.rs`（深淺主題 token、WCAG 對比度單元測試）、`ui/icons.rs`（Lucide SVG）、`backend/`（`TorrentBackend` trait、`MockBackend`）、`app.rs`（狀態、訊息、鍵盤與選取邏輯）、`ui/` 全部元件：選單列與下拉選單、工具列、側欄、torrent 列表、詳細面板五個分頁（一般含分塊圖／Tracker／使用者／內容含優先度下拉選單／速度圖）、狀態列、對話框（新增、移除確認、單行輸入、設定、關於）。`main.rs` 已接上 iced 與啟動參數。目前共 135 個單元測試通過，`cargo build` 沒有警告。
   - 已用截圖確認（2026-11-17，Linux）：深淺兩套主題、繁體中文字型、各分頁、選單、對話框都能正確顯示。
-  - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）；`ui-ux-pro-max --domain ux` 的無障礙檢查（這次的工作環境沒有這個 skill，改依 CLAUDE.md §8 自行檢查）。
+  - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）。
+  - 無障礙檢查（2026-11-21，ui-ux-pro-max `--domain ux`）：對比度（`theme.rs` 單元測試）、狀態不只靠顏色（圖示＋文字）、純圖示按鈕都有 tooltip、錯誤訊息有處理方式、「減少動態效果」設定、F6 切換區塊並畫出焦點框，這些原本就符合。這次修正三點：
+    - 右鍵選單原本只能用滑鼠開啟，裡面的複製名稱／雜湊值、分類、標籤等操作沒辦法用鍵盤完成（WCAG 2.1.1）。現在列表有焦點時按 Menu 鍵或 Shift+F10 會在目前列的下方開啟，用上下鍵與 Enter 操作。右鍵選單和選單列共用同一份項目資料（`menu_bar::entries(app, MenuId::Torrent)`）。
+    - 選單裡鍵盤停留的項目原本只用 `bg_hover` 底色，跟背景的差異遠低於 3:1（WCAG 1.4.11），深色主題幾乎看不出來。改成跟列表游標列一樣的選取底色＋2px accent 焦點框。
+    - 對話框裡可以用 Tab／Shift+Tab 在輸入框之間移動（iced 的輸入框不會自己處理 Tab）。
+  - 無障礙的已知限制：iced 0.14 沒有螢幕閱讀器支援（沒有 AccessKit 整合），App 這一層補不了；iced 0.14 只有輸入框能取得鍵盤焦點，核取方塊、下拉選單、按鈕不能用 Tab 停留，只能靠快捷鍵與各區塊的方向鍵操作。
 - [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
   - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試（里程碑 4 完成時），其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
   - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
-  - librqbit 沒有、目前在介面上停用的功能：個別 torrent 限速、強制重新宣告。Tracker 只顯示網址（狀態一律「尚未聯絡」）；peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
+  - librqbit 沒有、目前在介面上停用的功能：個別 torrent 限速、強制重新宣告。peer 沒有進度、旗標、國家；已下載／已上傳是這次執行期間的量；可用空間與外部 IP 不顯示。這些留給里程碑 5。
   - 還沒做：真的連上網路下載一個公開 torrent 的測試（需要網路，這次刻意只做離線測試）。
 - [ ] **里程碑 5**（進行中）：在 rqbit fork 補功能，順序見 CLAUDE.md。
   - [x] 強制重新檢查：fork 新增 `Session::recheck()`（`torrent_state/mod.rs` 的 `reset_for_recheck`，清掉續傳的分塊紀錄後重新雜湊全部檔案；執行中的檢查完繼續，停止的檢查完維持停止，同 qBittorrent）。fork 的測試 `tests/e2e_recheck.rs`；qbt-rs 的整合測試弄壞一個分塊後重新檢查、修好後再檢查。
@@ -80,7 +86,12 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] 檔案優先度：librqbit 原本把檔案下載順序寫死成「依檔名」（上游留了 TODO）。fork 把順序改成可設定：`file_info::file_download_order()`（優先度高的先、同優先度維持檔名順序）、`ManagedTorrent::set_file_priorities()`（執行中立即生效，停止再開始後自動套回）、`Session::update_file_priorities()`。「不下載」仍用原本的 `only_files`。數值同 libtorrent／qBittorrent：0 不下載、1 一般、6 高、7 最高。librqbit 不保存優先度，所以 qbt-rs 存在 SQLite（資料庫第 3 版），啟動後再設定一次。fork 測試：排序函式、分塊挑選順序、`tests/e2e_file_priority.rs`；qbt-rs 整合測試涵蓋設定、只下載選取的檔案、重新啟動後恢復。
   - [x] 搬移儲存位置：fork 新增 `Session::move_storage()`。停止 torrent、關閉檔案後搬移（跨磁碟改用複製再刪除；目的地已有同名檔案時一個都不搬；中途失敗會把已搬的搬回去），搬完用續傳資料抽查後恢復原本的執行／停止狀態；多檔案 torrent 的內容資料夾跟著搬，搬空的舊資料夾會刪掉。搬移中 `is_moving()` 為真，列表顯示「搬移中」，開始／停止會被拒絕。`output_folder` 改成可變（`ManagedTorrent::output_folder()` 回傳 `PathBuf`），新增 `save_path()`（qBittorrent 的儲存路徑，不含內容資料夾）。fork 測試 `tests/e2e_move_storage.rs`。
   - [x] 修正里程碑 4 的問題：新增對話框一定會填「儲存到」，舊版把它當 librqbit 的 `output_folder`，多檔案 torrent 會直接散在下載資料夾裡。fork 新增 `AddTorrentOptions::save_path`（保留以 torrent 命名的子資料夾，同 qBittorrent 的「原始」內容配置），qbt-rs 改用它。
-  - [ ] Tracker 狀態／scrape、MSE/PE、web seed、BT v2。
+  - [x] Tracker 狀態與 scrape：fork 的 `tracker_comms` 新增 `TrackerStatuses`，每次宣告前後記錄狀態（更新中／運作中／Tracker 錯誤／沒有運作）、tracker 的訊息、種子／下載者／回傳的使用者數、下次宣告時間與最短間隔；宣告成功後每 30 分鐘最多 scrape 一次（HTTP 依 BEP 48、UDP 依 BEP 15 action 2，原本 UDP scrape 被註解掉、HTTP 沒有），取得「已下載次數」。librqbit 每個 torrent 保存一份（`ManagedTorrent::tracker_statuses()`）。qbt-rs 的 Tracker 分頁顯示這些資料，列表括號裡的 swarm 數量取各 tracker 的最大值；tracker 自己的訊息照原文顯示（同 qBittorrent），連不上時改成中文說明。測試用本機的假 HTTP／UDP tracker，不連外部網路。
+  - [x] 協定加密（MSE/PE）：fork 新增 `mse.rs`，依 Vuze wiki 的 Message Stream Encryption 規格實作 768-bit Diffie-Hellman、RC4（丟棄前 1024 bytes）、雙方的交握（含 padding 後的同步點搜尋），以及加解密的讀寫層。`ConnectionOptions::encryption`（`EncryptionPolicy`：Disabled／Enabled／Required，librqbit 預設維持 Disabled）。連出去：Enabled 先試加密、失敗就重新以明文連線（同 libtorrent 的 pe_enabled），Required 失敗就放棄；連進來：看前 20 bytes 是不是明文的 BT 交握，不是就走加密交握，用 HASH('req2', info hash) 找出對應的 torrent。雙方都提供時選 RC4（整條連線加密）。qbt-rs 的設定頁新增「協定加密」：允許加密（預設，同 qBittorrent）／要求加密／停用加密，重新啟動後生效。測試：RC4 標準測試向量、DH 雙方算出同一把金鑰、完整交握與 100 KB 雙向傳輸、三種政策組合；fork 的 `tests/e2e_encryption.rs` 用兩個真的 session 傳檔（雙方要求加密、明文退回、要求加密時拒絕明文）；qbt-rs 的整合測試從要求加密的做種端下載（改成停用加密時確實下載不了）。
+  - [x] web seed（HTTP 來源，BEP 19）：fork 新增 `web_seed.rs`（解析 .torrent 的 `url-list`、組網址、把分塊對應到各檔案的位元組範圍）與 `torrent_state/live/web_seed.rs`（下載迴圈）。每個來源一個工作：透過和使用者共用的 `PieceTracker` 預留分塊（用 RFC 6666 的 100::/64 假位址記錄擁有者），以 HTTP Range 下載，再交給和使用者資料相同的 `write_to_disk` 寫入與驗證，所以校驗、廣播 have、完成判斷都一樣。網址規則照 BEP 19 與 libtorrent `web_peer_connection.cpp`：多檔案時補斜線再接「名稱/路徑」，單檔且網址以斜線結尾時接檔名，每段都做百分比編碼；BEP 47 的填充檔不下載、直接補 0。數值用 libtorrent 預設：每個來源同時 5 個分塊、逾時 20 秒、失敗後 30 秒重試（伺服器有 Retry-After 時照它）、每個 torrent 同時最多 3 個來源；來源不會搶使用者的分塊，使用者可以搶慢的來源的分塊。下載的 bytes 計入速度與速率限制。qbt-rs 的詳細面板新增「HTTP 來源」分頁（Alt+B，位置同 qBittorrent：使用者之後、內容之前），列出網址、狀態（圖示＋文字）、已下載與錯誤說明（中文「發生什麼事＋怎麼處理」）。測試：網址組法、url-list 解析、分塊切割；fork 的 `tests/e2e_web_seed.rs` 用本機 HTTP 伺服器下載多檔案（含 503 後重試）、單檔（資料夾網址）、填充檔（不會請求 .pad）、不支援 Range 的伺服器（回報錯誤）；qbt-rs 的整合測試只靠 HTTP 來源下載中文檔名的檔案。還沒做：手動新增／移除來源、磁力連結的 `ws=`、BEP 17（libtorrent 2.0 也已移除）。
+  - [x] BT v2（純 v2 的 .torrent 檔，BEP 52）：librqbit_core 新增 `file_tree.rs`（把巢狀的 `file tree` 攤平成檔案清單，順序同 libtorrent `extract_files2`）與 `merkle.rs`（SHA-256 Merkle 樹：16 KiB 區塊的雜湊為葉節點、不足補零；piece 的雜湊是它那棵子樹的根；`piece layers` 補上全零子樹的根後要等於檔案的 `pieces root`，演算法照 libtorrent `merkle.cpp`）。純 v2 torrent 的 info hash 是 info 字典的 SHA-256，握手、DHT、tracker 用截短成 20 bytes 的值；hybrid 照舊用 SHA-1 檢查，另外記下 v2 雜湊值。每個檔案在 v2 都從 piece 邊界開始，fork 在檔案之間補上不會寫到磁碟的填充檔，沿用 BEP 47 的處理，所以儲存、分塊預留、web seed 都不必改；檢查分塊時改用 Merkle 子樹（填充區不算在樹裡）。peer 協定加上 BEP 52 的 hash request／hashes／hash reject（21–23）：piece layer 以上的雜湊值照 libtorrent `merkle_tree::get_hashes` 的順序附上證明回覆，更低層（要讀磁碟）或不合法的請求回 hash reject。qbt-rs：一般分頁與欄位分別顯示 v1／v2 雜湊值（純 v2 沒有 v1），右鍵選單照 qBittorrent 加上「複製資訊雜湊值 v2」，各自在有該版本雜湊值時才能按。測試：用 libtorrent 測試套件的 v2 torrent 對照 info hash、pieces root 與 libtorrent 會拒絕的各種錯誤 torrent；fork 的 `tests/e2e_v2.rs` 依規格自己算出 Merkle 樹做成多檔案 v2 torrent，測做種端檢查磁碟、下載端完整下載、直接連線送 hash request、損壞的分塊會被找出來；qbt-rs 的整合測試加入純 v2 torrent 後直接是完成狀態、只有 v2 雜湊值。還沒做：純 v2 的磁力連結（要先用 hash request 向 peer 取得 piece layers，現在會顯示說明）、hybrid torrent 接受用 v2 雜湊值連進來的 peer、建立 v2 torrent。跟 libtorrent 2.1.1（Python 套件）的互傳測試放在 `tools/lt-interop/`：純 v2 與 hybrid、雙向、加上 libtorrent 用純 v2 磁力連結向 rqbit 取得 piece layers，六個情境都通過。這個測試找到一個問題並已修正：純 v2 torrent 中，libtorrent 對檔案最後一個 piece 只請求到檔案結尾（不含填充），rqbit 原本會把這種請求當成不合法並斷線。
+- [x] **新增前選擇要下載的檔案**（使用者提出）：新增對話框可以先「讀取檔案清單」（或在來源欄按 Enter），列出每個檔案的路徑與大小、勾選要下載哪些，並顯示已勾選的數量與大小，同 qBittorrent 的「新增 torrent」對話框。`TorrentBackend::preview()` 回傳 future，GUI 用 `Task::perform` 在背景執行；真正的引擎用 librqbit 的 `list_only` 取得 metadata 但不加入（磁力連結最多等 90 秒），已經在清單裡的 torrent 會直接說明。新增時 `AddRequest::only_files` 傳給 librqbit 的 `only_files`；不讀取清單就下載全部。來源改了之後舊的讀取結果會被丟掉。
+- [x] **通知區域（系統匣）圖示**（使用者提出）：Linux 用 ksni（純 Rust 的 StatusNotifierItem，經 D-Bus 註冊，KDE、COSMIC、裝了 AppIndicator 擴充的 GNOME 都看得到），不需要 GTK 或 libappindicator。選單照 qBittorrent `populateDesktopIntegrationMenu`：顯示／隱藏、新增 torrent 檔案、新增 torrent 連結、替代速率限制（勾選）、全域下載／上傳速率限制、全部開始、全部停止、結束；左鍵點圖示切換視窗；tooltip 顯示下載與上傳速度（每秒更新，有變才送）。設定頁新增「關閉視窗時縮到通知區域」（qBittorrent `CloseToTray`，預設開啟）。Wayland 不能隱藏視窗，所以 App 改用 iced 的 daemon 模式：縮到通知區域＝關掉視窗，再顯示時開一個新視窗（列表、篩選、選取等狀態都保留）。沒有通知區域可用時，關閉視窗照舊結束程式。圖示（藍底＋下載箭頭）在程式裡依 `theme.rs` 的顏色畫出 16～64px 六種大小，視窗圖示也用它。其他平台還沒做（Windows 之後用 tray-icon）。
 - [ ] **里程碑 6**：RSS、搜尋。
 
 ### 已查證、和原始計畫不同的地方
@@ -91,5 +102,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
+- **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
+- **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，`librqbit-utp 0.7.0` 也還沒有 LEDBAT 壅塞控制。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽所有 Esc，按一次就能關閉。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。

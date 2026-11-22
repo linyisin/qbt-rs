@@ -13,7 +13,7 @@ pub use status_group::{StatusGroup, StatusIcon};
 pub use torrent::{
     ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats,
     TorrentDetails, TorrentId, TorrentSnapshot, TrackerEndpoint, TrackerEntry, TrackerState,
-    MAX_RATIO,
+    WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 pub use torrent_state::{derive_state, StateInputs, TorrentState};
 

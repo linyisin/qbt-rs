@@ -7,8 +7,9 @@
 //                         Ctrl+Shift++／Ctrl+Shift+- 移到佇列頂端／底端、Ctrl+F／Ctrl+E 篩選框
 //   transferlistwidget.cpp Delete 移除、Shift+Delete 連同檔案移除、Enter 預設動作、
 //                         Ctrl+R 重新檢查、Ctrl+M 強制開始、F2 重新命名
-//   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+Z 內容、Alt+D 速度
-// 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例）。
+//   properties/proptabbar.cpp Alt+G 一般、Alt+C Tracker、Alt+R 使用者、Alt+B HTTP 來源、Alt+Z 內容、Alt+D 速度
+// 本專案另外加上 F6（在側欄／列表／詳細面板之間切換鍵盤焦點，Windows 的慣例），以及列表有焦點時
+// 用 Menu 鍵或 Shift+F10 開啟右鍵選單（Windows 與 Qt 的慣例；qBittorrent 靠 Qt 內建處理，原始碼裡沒有另外定義）。
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -23,13 +24,17 @@ use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme}
 
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
-use crate::backend::{AddRequest, AddSource, BackendError, Capabilities, Command, QueueSettings, Revision, TorrentBackend};
-use crate::format::UnitSystem;
+use crate::backend::{
+    AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
+    TorrentBackend, TorrentPreview,
+};
+use crate::format::{self, UnitSystem};
 use crate::model::{
     Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
-    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot,
+    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
 use crate::theme::{self, size, Tokens};
+use crate::tray::{self, TrayEvent, TrayHandle, TrayMessage, TrayState};
 use crate::ui;
 use crate::ui::menu_bar::{self, Entry, MenuId};
 
@@ -56,19 +61,29 @@ pub enum DetailTab {
     General,
     Trackers,
     Peers,
+    /// HTTP 來源（web seed）。
+    HttpSources,
     Content,
     Speed,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 5] =
-        [DetailTab::General, DetailTab::Trackers, DetailTab::Peers, DetailTab::Content, DetailTab::Speed];
+    /// 順序同 qBittorrent 的 PropTabBar。
+    pub const ALL: [DetailTab; 6] = [
+        DetailTab::General,
+        DetailTab::Trackers,
+        DetailTab::Peers,
+        DetailTab::HttpSources,
+        DetailTab::Content,
+        DetailTab::Speed,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DetailTab::General => "一般",
             DetailTab::Trackers => "Tracker",
             DetailTab::Peers => "使用者",
+            DetailTab::HttpSources => "HTTP 來源",
             DetailTab::Content => "內容",
             DetailTab::Speed => "速度",
         }
@@ -117,6 +132,9 @@ pub struct Settings {
     pub show_sidebar: bool,
     pub show_details: bool,
     pub show_status_bar: bool,
+    /// 關閉視窗時縮到通知區域，不結束程式（qBittorrent `CloseToTray`，預設開啟）。
+    /// 沒有通知區域可用時，關閉視窗一律結束。
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -129,6 +147,7 @@ impl Default for Settings {
             show_sidebar: true,
             show_details: true,
             show_status_bar: true,
+            close_to_tray: true,
         }
     }
 }
@@ -153,6 +172,8 @@ pub struct Options {
     pub menu: Option<MenuId>,
     /// 除錯用：啟動時開啟這個對話框（截圖檢查用）。
     pub dialog: Option<StartDialog>,
+    /// 在通知區域（系統匣）顯示圖示。
+    pub tray: bool,
 }
 
 /// 要用的後端。
@@ -187,6 +208,7 @@ impl Default for Options {
             add: Vec::new(),
             menu: None,
             dialog: None,
+            tray: false,
         }
     }
 }
@@ -247,6 +269,23 @@ pub struct AddForm {
     pub save_path: String,
     pub category: String,
     pub start: bool,
+    /// 檔案清單（讀取之後才能選要下載哪些檔案；沒讀取就下載全部）。
+    pub preview: PreviewState,
+    /// 每次讀取加一；結果回來時比對，來源改過之後的舊結果就丟掉。
+    pub preview_request: u64,
+}
+
+/// 新增對話框裡的檔案清單。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PreviewState {
+    /// 還沒讀取：新增時下載全部檔案。
+    #[default]
+    NotLoaded,
+    Loading,
+    /// 讀到了；`selected` 是勾選的檔案編號。
+    Ready { preview: TorrentPreview, selected: BTreeSet<usize> },
+    /// 讀取失敗的說明（「發生什麼事＋怎麼處理」）。
+    Failed(String),
 }
 
 /// 設定頁裡佇列區塊的輸入內容（數字先存成文字，送出時才檢查）。
@@ -271,6 +310,10 @@ pub enum QueueLimit {
 pub struct SettingsForm {
     /// 後端沒有佇列時是 `None`（不顯示佇列區塊）。
     pub queue: Option<QueueForm>,
+    /// 和 peer 連線用的協定；後端不能選時是 `None`。
+    pub peer_protocol: Option<PeerProtocol>,
+    /// 加密模式；後端不能選時是 `None`。
+    pub encryption: Option<EncryptionMode>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -316,6 +359,7 @@ pub enum Action {
     SelectAll,
     CopyName,
     CopyHash,
+    CopyHashV2,
     CopySavePath,
     Rename,
     NewCategory,
@@ -368,8 +412,16 @@ pub enum Message {
     DialogStart(bool),
     DialogDeleteFiles(bool),
     DialogValue(String),
+    /// 讀取新增對話框裡那個來源的檔案清單。
+    AddLoadFiles,
+    AddPreviewLoaded(u64, Result<TorrentPreview, BackendError>),
+    AddToggleFile(usize),
+    /// 全選（true）或全不選（false）。
+    AddSelectAll(bool),
     SettingsQueueEnabled(bool),
     SettingsQueueLimit(QueueLimit, String),
+    SettingsPeerProtocol(PeerProtocol),
+    SettingsEncryption(EncryptionMode),
     DialogSubmit,
 
     SetTheme(ThemePref),
@@ -393,6 +445,11 @@ pub enum Message {
 
     DismissNotice,
     Exit,
+    /// 使用者按了視窗的關閉鈕。
+    WindowCloseRequested(window::Id),
+    WindowClosed(window::Id),
+    SetCloseToTray(bool),
+    Tray(TrayMessage),
     TakeScreenshot,
     ScreenshotTaken(window::Screenshot),
     Noop,
@@ -427,6 +484,7 @@ pub struct DetailData {
     pub details: Option<TorrentDetails>,
     pub peers: Vec<PeerInfo>,
     pub files: Vec<FileEntry>,
+    pub web_seeds: Vec<WebSeedEntry>,
 }
 
 /// 正在拖曳調整寬度的欄位。
@@ -468,6 +526,8 @@ pub struct App {
 
     pub scroll: scrollable::AbsoluteOffset,
     table_viewport_height: Option<f32>,
+    /// 列表內容區在視窗裡的位置（捲動時由 iced 回報），用來決定鍵盤開啟的右鍵選單放在哪裡。
+    pub table_viewport: Option<iced::Rectangle>,
     pub window_size: Size,
     resizing: Option<Resize>,
 
@@ -491,6 +551,15 @@ pub struct App {
     screenshot: Option<PathBuf>,
     /// `--select`：真正的引擎啟動需要一點時間，等清單有資料再選取。
     startup_select: Option<usize>,
+
+    /// 主視窗；縮到通知區域時是 `None`。
+    pub window: Option<window::Id>,
+    /// 要不要啟動通知區域圖示（`--no-tray`、截圖模式時關閉）。
+    tray_enabled: bool,
+    /// 通知區域圖示；還沒出現或無法使用時是 `None`。
+    tray: Option<TrayHandle>,
+    /// 上次送給圖示的狀態（有變才再送；`None` 表示還沒送過）。
+    tray_state: Option<TrayState>,
 }
 
 impl App {
@@ -530,6 +599,7 @@ impl App {
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
             table_viewport_height: None,
+            table_viewport: None,
             window_size: options.window_size,
             resizing: None,
             panes,
@@ -544,8 +614,12 @@ impl App {
             notice: None,
             flash: HashMap::new(),
             now: Instant::now(),
+            tray_enabled: options.tray && options.screenshot.is_none(),
             screenshot: options.screenshot,
             startup_select: options.select,
+            window: None,
+            tray: None,
+            tray_state: None,
         };
 
         for source in &options.add {
@@ -558,6 +632,7 @@ impl App {
                 category: String::new(),
                 tags: Vec::new(),
                 stopped: false,
+                only_files: None,
             };
             if let Err(error) = app.backend.execute(Command::Add(request)) {
                 app.report(&error);
@@ -572,7 +647,14 @@ impl App {
         }
         if let Some(start) = options.dialog {
             let dialog = match start {
-                StartDialog::AddLink => Some(app.new_add_dialog(true)),
+                StartDialog::AddLink => {
+                    // 截圖檢查用：填一個範例磁力連結，開啟後自動讀取檔案清單。
+                    let mut dialog = app.new_add_dialog(true);
+                    if let Dialog::AddLink(form) = &mut dialog {
+                        form.source = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=範例影集".into();
+                    }
+                    Some(dialog)
+                }
                 StartDialog::Remove => {
                     let ids = app.selected_ids();
                     (!ids.is_empty()).then_some(Dialog::ConfirmRemove { ids, delete_files: true })
@@ -583,7 +665,11 @@ impl App {
             app.dialog = dialog;
         }
 
-        let mut tasks = vec![iced::system::theme().map(Message::SystemTheme)];
+        // daemon 不會自己開視窗：先開主視窗，後面的工作（焦點、截圖）才有對象。
+        let mut tasks = vec![app.open_window(), iced::system::theme().map(Message::SystemTheme)];
+        if options.dialog == Some(StartDialog::AddLink) {
+            tasks.push(app.update(Message::AddLoadFiles));
+        }
         if app.screenshot.is_some() {
             tasks.push(Task::perform(
                 async { tokio::time::sleep(Duration::from_millis(2500)).await },
@@ -593,13 +679,13 @@ impl App {
         (app, Task::batch(tasks))
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, _window: window::Id) -> String {
         format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))
     }
 
     /// 目前生效的主題：設定為「跟隨系統」時用偵測到的系統明暗；
     /// 偵測不到（`Mode::None`）時預設深色。
-    pub fn theme(&self) -> Option<Theme> {
+    pub fn theme(&self, _window: window::Id) -> Option<Theme> {
         Some(if self.is_dark() { self.dark_theme.clone() } else { self.light_theme.clone() })
     }
 
@@ -609,6 +695,11 @@ impl App {
             ThemePref::Dark => true,
             ThemePref::System => self.system_mode != iced::theme::Mode::Light,
         }
+    }
+
+    /// 通知區域圖示是否已經出現。
+    pub fn tray_available(&self) -> bool {
+        self.tray.is_some()
     }
 
     pub fn tokens(&self) -> &'static Tokens {
@@ -621,7 +712,12 @@ impl App {
             keyboard::listen().map(Message::Keyboard),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+            window::close_requests().map(Message::WindowCloseRequested),
+            window::close_events().map(Message::WindowClosed),
         ];
+        if self.tray_enabled {
+            subscriptions.push(tray::subscription().map(Message::Tray));
+        }
         if self.dialog.is_some() {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
             // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。
@@ -645,7 +741,7 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         ui::root::view(self)
     }
 
@@ -708,6 +804,7 @@ impl App {
             Message::Tick => {
                 self.refresh();
                 self.push_speed_sample();
+                return self.sync_tray();
             }
             Message::Frame(now) => {
                 self.now = now;
@@ -772,6 +869,7 @@ impl App {
                 let x_changed = (offset.x - self.scroll.x).abs() > 0.5;
                 self.scroll = offset;
                 self.table_viewport_height = Some(viewport.bounds().height);
+                self.table_viewport = Some(viewport.bounds());
                 if x_changed {
                     // 表頭跟著內容水平捲動。
                     return operation::scroll_to(
@@ -819,7 +917,58 @@ impl App {
             Message::CloseDialog => self.dialog = None,
             Message::DialogSource(text) => {
                 if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if form.source != text {
+                        // 來源改了，之前讀到的檔案清單不再適用。
+                        form.preview = PreviewState::NotLoaded;
+                        form.preview_request += 1;
+                    }
                     form.source = text;
+                }
+            }
+            Message::AddLoadFiles => {
+                if let Some(dialog @ (Dialog::AddLink(_) | Dialog::AddFile(_))) = &mut self.dialog {
+                    let link = matches!(dialog, Dialog::AddLink(_));
+                    let (Dialog::AddLink(form) | Dialog::AddFile(form)) = dialog else { unreachable!() };
+                    let source = form.source.trim().to_string();
+                    if source.is_empty() || form.preview == PreviewState::Loading {
+                        return Task::none();
+                    }
+                    form.preview = PreviewState::Loading;
+                    form.preview_request += 1;
+                    let request = form.preview_request;
+                    let source = if link { AddSource::Url(source) } else { AddSource::File(source) };
+                    return Task::perform(self.backend.preview(source), move |result| {
+                        Message::AddPreviewLoaded(request, result)
+                    });
+                }
+            }
+            Message::AddPreviewLoaded(request, result) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if form.preview_request == request {
+                        form.preview = match result {
+                            Ok(preview) => {
+                                let selected = preview.files.iter().map(|f| f.index).collect();
+                                PreviewState::Ready { preview, selected }
+                            }
+                            Err(error) => PreviewState::Failed(error.message()),
+                        };
+                    }
+                }
+            }
+            Message::AddToggleFile(index) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if let PreviewState::Ready { selected, .. } = &mut form.preview {
+                        if !selected.remove(&index) {
+                            selected.insert(index);
+                        }
+                    }
+                }
+            }
+            Message::AddSelectAll(all) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    if let PreviewState::Ready { preview, selected } = &mut form.preview {
+                        *selected = if all { preview.files.iter().map(|f| f.index).collect() } else { BTreeSet::new() };
+                    }
                 }
             }
             Message::DialogSavePath(text) => {
@@ -848,18 +997,28 @@ impl App {
                 }
             }
             Message::SettingsQueueEnabled(enabled) => {
-                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form), .. })) = &mut self.dialog {
                     form.enabled = enabled;
                 }
             }
             Message::SettingsQueueLimit(which, text) => {
-                if let Some(Dialog::Settings(SettingsForm { queue: Some(form) })) = &mut self.dialog {
+                if let Some(Dialog::Settings(SettingsForm { queue: Some(form), .. })) = &mut self.dialog {
                     let slot = match which {
                         QueueLimit::Downloads => &mut form.max_downloads,
                         QueueLimit::Uploads => &mut form.max_uploads,
                         QueueLimit::Active => &mut form.max_active,
                     };
                     *slot = text;
+                }
+            }
+            Message::SettingsPeerProtocol(protocol) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.peer_protocol = Some(protocol);
+                }
+            }
+            Message::SettingsEncryption(mode) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.encryption = Some(mode);
                 }
             }
             Message::DialogSubmit => self.submit_dialog(),
@@ -920,6 +1079,38 @@ impl App {
 
             Message::DismissNotice => self.notice = None,
             Message::Exit => return iced::exit(),
+            Message::WindowCloseRequested(id) => {
+                if self.tray.is_some() && self.settings.close_to_tray {
+                    return self.hide_window();
+                }
+                // 沒有通知區域可縮：同 qBittorrent，關閉視窗就結束。
+                let _ = id;
+                return iced::exit();
+            }
+            Message::WindowClosed(id) => {
+                if self.window == Some(id) {
+                    self.window = None;
+                }
+                if self.window.is_none() && self.tray.is_none() {
+                    return iced::exit();
+                }
+                return self.sync_tray();
+            }
+            Message::SetCloseToTray(enabled) => self.settings.close_to_tray = enabled,
+            Message::Tray(TrayMessage::Ready(handle)) => {
+                self.tray = Some(handle);
+                // 圖示剛出現：一定要送一次目前的狀態。
+                self.tray_state = None;
+                return self.sync_tray();
+            }
+            Message::Tray(TrayMessage::Unavailable(reason)) => {
+                eprintln!("qbt-rs：通知區域圖示無法使用（{reason}），關閉視窗會直接結束程式");
+                self.tray = None;
+                if self.window.is_none() {
+                    return iced::exit();
+                }
+            }
+            Message::Tray(TrayMessage::Event(event)) => return self.on_tray(event),
             Message::TakeScreenshot => {
                 return window::latest().and_then(window::screenshot).map(Message::ScreenshotTaken);
             }
@@ -1086,6 +1277,7 @@ impl App {
                 DetailTab::General => detail.details = self.backend.details(&id),
                 DetailTab::Peers => detail.peers = self.backend.peers(&id),
                 DetailTab::Content => detail.files = self.backend.files(&id),
+                DetailTab::HttpSources => detail.web_seeds = self.backend.web_seeds(&id),
                 DetailTab::Trackers | DetailTab::Speed => {}
             }
         }
@@ -1201,9 +1393,17 @@ impl App {
         let shift = modifiers.shift();
         let alt = modifiers.alt();
 
-        // 對話框開啟時只處理 Esc 與 Enter。
+        // 對話框開啟時只處理 Esc、Enter 與 Tab。iced 的輸入框不會自己處理 Tab，
+        // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
             return match key {
+                Key::Named(Named::Tab) => {
+                    if shift {
+                        operation::focus_previous()
+                    } else {
+                        operation::focus_next()
+                    }
+                }
                 Key::Named(Named::Escape) => {
                     self.dialog = None;
                     Task::none()
@@ -1237,6 +1437,8 @@ impl App {
                 };
             }
             Key::Named(Named::F2) => return self.perform(Action::Rename),
+            Key::Named(Named::ContextMenu) => self.open_torrent_menu(),
+            Key::Named(Named::F10) if shift => self.open_torrent_menu(),
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
@@ -1278,6 +1480,7 @@ impl App {
                     ("g", false, false, true) => return self.update(Message::TabSelected(DetailTab::General)),
                     ("c", false, false, true) => return self.update(Message::TabSelected(DetailTab::Trackers)),
                     ("r", false, false, true) => return self.update(Message::TabSelected(DetailTab::Peers)),
+                    ("b", false, false, true) => return self.update(Message::TabSelected(DetailTab::HttpSources)),
                     ("z", false, false, true) => return self.update(Message::TabSelected(DetailTab::Content)),
                     ("d", false, false, true) => return self.update(Message::TabSelected(DetailTab::Speed)),
                     _ => {}
@@ -1286,6 +1489,13 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// 用鍵盤開啟列表的右鍵選單：只在列表有焦點、而且有選取的 torrent 時（不然每一項都是停用的）。
+    fn open_torrent_menu(&mut self) {
+        if self.focus == FocusArea::Table && !self.selection.is_empty() {
+            self.open_menu_with_keyboard(MenuId::Torrent);
+        }
     }
 
     /// 用鍵盤開啟選單：停在第一個可以選的項目。
@@ -1328,6 +1538,7 @@ impl App {
                     (None, Some(index)) => {
                         next.sub = Some((index, menu_bar::next_focusable(&sub_entries(index), None, true)));
                     }
+                    _ if state.root == MenuId::Torrent => {}
                     _ => {
                         self.open_menu_with_keyboard(state.root.step(true));
                         return Task::none();
@@ -1337,7 +1548,7 @@ impl App {
             Key::Named(Named::ArrowLeft) => {
                 if state.sub.is_some() {
                     next.sub = None;
-                } else {
+                } else if state.root != MenuId::Torrent {
                     self.open_menu_with_keyboard(state.root.step(false));
                     return Task::none();
                 }
@@ -1427,6 +1638,101 @@ impl App {
 
     // ───────────────────────────── 操作 ─────────────────────────────
 
+    // ───────────────────────────── 視窗與通知區域 ─────────────────────────────
+
+    /// 主視窗的設定。關閉鈕由 App 處理（可能只是縮到通知區域）。
+    fn window_settings(&self) -> window::Settings {
+        window::Settings {
+            size: self.window_size,
+            icon: tray::window_icon(),
+            exit_on_close_request: false,
+            ..window::Settings::default()
+        }
+    }
+
+    /// 開啟主視窗；已經開著就移到前景。
+    fn open_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.window {
+            return window::gain_focus(id);
+        }
+        let (id, open) = window::open(self.window_settings());
+        self.window = Some(id);
+        Task::batch([open.map(|_| Message::Noop), self.sync_tray()])
+    }
+
+    /// 縮到通知區域。Wayland 不能隱藏視窗，所以直接關掉，要顯示時再開一個新的（App 的狀態都還在）。
+    fn hide_window(&mut self) -> Task<Message> {
+        let Some(id) = self.window.take() else {
+            return Task::none();
+        };
+        self.menu = None;
+        self.resizing = None;
+        Task::batch([window::close(id), self.sync_tray()])
+    }
+
+    /// 把目前的速率、替代速率、視窗狀態送給通知區域圖示（有變才送）。
+    fn sync_tray(&mut self) -> Task<Message> {
+        let Some(handle) = &self.tray else {
+            return Task::none();
+        };
+        let units = self.settings.units;
+        let state = TrayState {
+            window_visible: self.window.is_some(),
+            alt_speed: self.capabilities.alt_speed.then_some(self.session.alt_speed_enabled),
+            download: format::format_speed(Some(self.session.download_rate), units),
+            upload: format::format_speed(Some(self.session.upload_rate), units),
+        };
+        if self.tray_state.as_ref() == Some(&state) {
+            return Task::none();
+        }
+        self.tray_state = Some(state.clone());
+        Task::perform(handle.clone().set_state(state), |_| Message::Noop)
+    }
+
+    fn on_tray(&mut self, event: TrayEvent) -> Task<Message> {
+        // 會開對話框的項目要先把視窗叫出來。
+        let with_window = |app: &mut App, message: Message| {
+            let show = app.open_window();
+            let then = app.update(message);
+            Task::batch([show, then])
+        };
+        let task = match event {
+            TrayEvent::ToggleWindow => {
+                if self.window.is_some() {
+                    self.hide_window()
+                } else {
+                    self.open_window()
+                }
+            }
+            TrayEvent::AddFile => {
+                let dialog = self.new_add_dialog(false);
+                with_window(self, Message::OpenDialog(dialog))
+            }
+            TrayEvent::AddLink => {
+                let dialog = self.new_add_dialog(true);
+                with_window(self, Message::OpenDialog(dialog))
+            }
+            TrayEvent::GlobalDownloadLimit => with_window(self, Message::OpenGlobalLimit { upload: false }),
+            TrayEvent::GlobalUploadLimit => with_window(self, Message::OpenGlobalLimit { upload: true }),
+            TrayEvent::ToggleAltSpeed => {
+                if self.capabilities.alt_speed {
+                    self.update(Message::ToggleAltSpeed)
+                } else {
+                    Task::none()
+                }
+            }
+            TrayEvent::StartAll | TrayEvent::StopAll => {
+                let ids: Vec<TorrentId> = self.torrents.keys().cloned().collect();
+                if !ids.is_empty() {
+                    self.run(if event == TrayEvent::StartAll { Command::Start(ids) } else { Command::Stop(ids) });
+                }
+                Task::none()
+            }
+            TrayEvent::Exit => return iced::exit(),
+        };
+        Task::batch([task, self.sync_tray()])
+    }
+
     /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
     fn run(&mut self, command: Command) {
         match self.backend.execute(command) {
@@ -1473,6 +1779,9 @@ impl App {
             Action::CopyName => return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.name.clone())),
             Action::CopyHash => {
                 return self.copy(ids.iter().filter_map(|id| self.torrent(id)).filter_map(|t| t.info_hash_v1.clone()));
+            }
+            Action::CopyHashV2 => {
+                return self.copy(ids.iter().filter_map(|id| self.torrent(id)).filter_map(|t| t.info_hash_v2.clone()));
             }
             Action::CopySavePath => {
                 return self.copy(ids.iter().filter_map(|id| self.torrent(id)).map(|t| t.save_path.clone()));
@@ -1533,6 +1842,8 @@ impl App {
                 max_uploads: limit_text(q.max_uploads),
                 max_active: limit_text(q.max_active),
             }),
+            peer_protocol: self.backend.peer_protocol(),
+            encryption: self.backend.encryption(),
         })
     }
 
@@ -1542,6 +1853,7 @@ impl App {
             save_path: self.backend.default_save_path(),
             category: self.filter.category.clone().unwrap_or_default(),
             start: true,
+            ..AddForm::default()
         };
         if link {
             Dialog::AddLink(form)
@@ -1571,19 +1883,40 @@ impl App {
                 } else {
                     AddSource::File(form.source.clone())
                 };
+                // 讀了檔案清單就只下載勾選的；全部都勾等於不限制。
+                let only_files = match &form.preview {
+                    PreviewState::Ready { preview, selected } if selected.len() < preview.files.len() => {
+                        Some(selected.iter().copied().collect())
+                    }
+                    _ => None,
+                };
                 self.backend.execute(Command::Add(AddRequest {
                     source,
                     save_path: form.save_path.clone(),
                     category: form.category.trim().to_string(),
                     tags: Vec::new(),
                     stopped: !form.start,
+                    only_files,
                 }))
             }
             Dialog::ConfirmRemove { ids, delete_files } => {
                 self.backend.execute(Command::Remove { ids: ids.clone(), delete_files: *delete_files })
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
-            Dialog::Settings(form) => match &form.queue {
+            Dialog::Settings(form) => {
+                let protocol = match form.peer_protocol {
+                    Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
+                        self.backend.execute(Command::SetPeerProtocol(protocol))
+                    }
+                    _ => Ok(()),
+                };
+                let encryption = match form.encryption {
+                    Some(mode) if Some(mode) != self.backend.encryption() => {
+                        self.backend.execute(Command::SetEncryption(mode))
+                    }
+                    _ => Ok(()),
+                };
+                protocol.and(encryption).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -1606,7 +1939,8 @@ impl App {
                         )),
                     }
                 }
-            },
+                })
+            }
             Dialog::About => Ok(()),
         };
         match result {
@@ -1758,6 +2092,55 @@ mod tests {
     }
 
     #[test]
+    fn menu_key_opens_the_torrent_menu_for_keyboard_users() {
+        let mut app = app(10);
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.selection.len(), 1);
+
+        let _ = app.update(key(Named::ContextMenu));
+        let state = app.menu.expect("Menu 鍵開啟右鍵選單");
+        assert_eq!(state.root, MenuId::Torrent);
+        let list = menu_bar::entries(&app, MenuId::Torrent);
+        assert!(state.highlight.is_some_and(|i| list[i].is_focusable()), "停在第一個可以選的項目");
+
+        // 左右鍵不會切到選單列上的選單。
+        let _ = app.update(key(Named::ArrowRight));
+        let _ = app.update(key(Named::ArrowLeft));
+        assert_eq!(app.menu.unwrap().root, MenuId::Torrent);
+        let _ = app.update(key(Named::Escape));
+        assert!(app.menu.is_none());
+
+        // Shift+F10 也可以；用上下鍵走到「重新命名…」，Enter 開啟對話框。
+        let _ = app.update(key_with(Key::Named(Named::F10), Modifiers::SHIFT));
+        let rename = list
+            .iter()
+            .position(|e| matches!(e, menu_bar::Entry::Action { title: "重新命名…", .. }))
+            .unwrap();
+        for _ in 0..list.len() {
+            if app.menu.unwrap().highlight == Some(rename) {
+                break;
+            }
+            let _ = app.update(key(Named::ArrowDown));
+        }
+        assert_eq!(app.menu.unwrap().highlight, Some(rename));
+        let _ = app.update(key(Named::Enter));
+        assert!(app.menu.is_none());
+        assert!(app.dialog.is_some(), "開啟重新命名對話框");
+    }
+
+    #[test]
+    fn menu_key_needs_the_table_focused_and_a_selection() {
+        let mut app = app(10);
+        let _ = app.update(key(Named::ContextMenu));
+        assert!(app.menu.is_none(), "沒有選取的 torrent");
+        let _ = app.update(key(Named::ArrowDown));
+        let _ = app.update(key(Named::F6));
+        assert_ne!(app.focus, FocusArea::Table);
+        let _ = app.update(key(Named::ContextMenu));
+        assert!(app.menu.is_none(), "焦點不在列表");
+    }
+
+    #[test]
     fn left_right_switch_between_menus() {
         let mut app = app(10);
         let _ = app.update(alt("f"));
@@ -1833,12 +2216,98 @@ mod tests {
     }
 
     #[test]
+    fn settings_dialog_saves_peer_protocol() {
+        let mut app = app(10);
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "預設只用 TCP");
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsPeerProtocol(PeerProtocol::TcpAndUtp));
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "按「完成」才送出");
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp));
+
+        let _ = app.update(alt("o"));
+        let _ = app.update(Message::SettingsEncryption(EncryptionMode::Require));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(app.backend.encryption(), Some(EncryptionMode::Require));
+    }
+
+    #[test]
     fn limits_parse_like_qbittorrent() {
         assert_eq!(parse_limit("5"), Some(Some(5)));
         assert_eq!(parse_limit(" -1 "), Some(None));
         assert_eq!(parse_limit(""), Some(None));
         assert_eq!(parse_limit("-2"), None);
         assert_eq!(parse_limit("x"), None);
+    }
+
+    /// 執行 `preview` 的 future（假資料後端馬上就有結果），模擬 Task::perform 回來的訊息。
+    fn load_preview(app: &mut App) -> u64 {
+        let _ = app.update(Message::AddLoadFiles);
+        let (request, source) = match &app.dialog {
+            Some(Dialog::AddLink(form)) => {
+                assert_eq!(form.preview, PreviewState::Loading);
+                (form.preview_request, AddSource::Url(form.source.clone()))
+            }
+            other => panic!("要是新增連結對話框：{other:?}"),
+        };
+        let result = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(app.backend.preview(source));
+        let _ = app.update(Message::AddPreviewLoaded(request, result));
+        request
+    }
+
+    #[test]
+    fn choose_files_before_adding() {
+        let mut app = app(10);
+        let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=影集".into()));
+        load_preview(&mut app);
+        let Some(Dialog::AddLink(AddForm { preview: PreviewState::Ready { preview, selected }, .. })) = app.dialog.clone()
+        else {
+            panic!("要讀到檔案清單");
+        };
+        assert_eq!(selected.len(), preview.files.len(), "預設全部勾選");
+
+        // 不要花絮和海報（編號 4、5）。
+        let _ = app.update(Message::AddToggleFile(4));
+        let _ = app.update(Message::AddToggleFile(5));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "新增成功後關閉對話框：{:?}", app.notice);
+        let added = app.torrents.values().find(|t| t.name == "影集").expect("要加進清單").id.clone();
+        let files = app.backend.files(&added);
+        assert_eq!(files.len(), preview.files.len());
+        for f in &files {
+            let expected = if f.index == 4 || f.index == 5 { DownloadPriority::Ignored } else { DownloadPriority::Normal };
+            assert_eq!(f.priority, expected, "{}", f.path);
+        }
+    }
+
+    #[test]
+    fn stale_previews_and_empty_selection() {
+        let mut app = app(10);
+        let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=甲".into()));
+        let _ = app.update(Message::AddLoadFiles);
+        let old = match &app.dialog {
+            Some(Dialog::AddLink(form)) => form.preview_request,
+            _ => unreachable!(),
+        };
+        // 讀取中改了來源：舊的結果回來時要丟掉。
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:def&dn=乙".into()));
+        let stale = TorrentPreview { name: "甲".into(), files: vec![] };
+        let _ = app.update(Message::AddPreviewLoaded(old, Ok(stale)));
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(form)) if form.preview == PreviewState::NotLoaded));
+
+        // 全不選再按新增：說明原因、保留對話框。
+        load_preview(&mut app);
+        let _ = app.update(Message::AddSelectAll(false));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some());
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("請")), "{:?}", app.notice);
+        // 全選回來就能新增，而且是「全部下載」（不帶 only_files）。
+        let _ = app.update(Message::AddSelectAll(true));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
     }
 
     #[test]
@@ -2120,6 +2589,19 @@ mod tests {
     }
 
     #[test]
+    fn http_sources_tab_with_alt_b() {
+        let mut app = app(60);
+        // 假資料裡大約四分之一的 torrent 有 HTTP 來源：找一個有的。
+        let id = app.order.iter().find(|id| !app.backend.web_seeds(id).is_empty()).expect("要有 HTTP 來源").clone();
+        let _ = app.update(Message::RowPressed(id.clone()));
+        assert!(app.detail.web_seeds.is_empty(), "不是目前分頁的資料不用取");
+        let _ = app.update(alt("b"));
+        assert_eq!(app.active_tab, DetailTab::HttpSources);
+        assert_eq!(app.detail.web_seeds, app.backend.web_seeds(&id));
+        assert_eq!(DetailTab::ALL[3], DetailTab::HttpSources, "順序同 qBittorrent：使用者之後、內容之前");
+    }
+
+    #[test]
     fn column_visibility_and_resize() {
         let mut app = app(5);
         let _ = app.update(Message::ToggleColumn(Column::Tracker));
@@ -2198,5 +2680,57 @@ mod tests {
             app.push_speed_sample();
         }
         assert_eq!(app.speed_history.len(), size::SPEED_HISTORY_SECS);
+    }
+
+    #[test]
+    fn boot_opens_the_main_window_without_tray_in_tests() {
+        let app = app(3);
+        assert!(app.window.is_some(), "daemon 模式要自己開主視窗");
+        assert!(!app.tray_enabled, "Options::default()（測試）不啟動通知區域圖示");
+        assert!(!app.tray_available());
+        assert!(app.settings.close_to_tray, "同 qBittorrent，預設關閉視窗縮到通知區域");
+    }
+
+    #[test]
+    fn tray_toggle_closes_and_reopens_the_window() {
+        let mut app = app(3);
+        let first = app.window.unwrap();
+        app.menu = Some(MenuState::new(MenuId::File));
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        assert_eq!(app.window, None, "縮到通知區域＝關掉視窗");
+        assert!(app.menu.is_none(), "關掉視窗時收起選單");
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        let second = app.window.expect("再點一次要開新視窗");
+        assert_ne!(first, second);
+        // 舊視窗的關閉事件晚到，不會把新視窗當成已關閉。
+        let _ = app.update(Message::WindowClosed(first));
+        assert_eq!(app.window, Some(second));
+    }
+
+    #[test]
+    fn tray_dialog_items_bring_the_window_back() {
+        let mut app = app(3);
+        let _ = app.on_tray(TrayEvent::ToggleWindow);
+        assert!(app.window.is_none());
+        let _ = app.on_tray(TrayEvent::AddLink);
+        assert!(app.window.is_some());
+        assert!(matches!(app.dialog, Some(Dialog::AddLink(_))));
+    }
+
+    #[test]
+    fn tray_start_and_stop_all() {
+        let mut app = app(30);
+        let _ = app.on_tray(TrayEvent::StopAll);
+        assert!(app.torrents.values().all(|t| t.stopped), "全部停止");
+        let _ = app.on_tray(TrayEvent::StartAll);
+        assert!(app.torrents.values().all(|t| !t.stopped), "全部開始");
+    }
+
+    #[test]
+    fn tray_alt_speed_follows_the_session() {
+        let mut app = app(3);
+        let before = app.session.alt_speed_enabled;
+        let _ = app.on_tray(TrayEvent::ToggleAltSpeed);
+        assert_eq!(app.session.alt_speed_enabled, !before);
     }
 }

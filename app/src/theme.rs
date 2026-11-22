@@ -121,6 +121,15 @@ pub const FADE_MS: u64 = 160;
 /// tooltip 出現前的延遲（毫秒）。
 pub const TOOLTIP_DELAY_MS: u64 = 400;
 
+/// 應用程式圖示（通知區域、視窗）要產生的邊長（px）。通知區域常見 16／22／24／32，
+/// 高 DPI 時會挑 48／64。
+pub const APP_ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
+
+/// 應用程式圖示的顏色：(底色, 箭頭)。用淺色主題的強調色，在深淺兩種面板上都清楚。
+pub fn app_icon_colors() -> (Color, Color) {
+    (LIGHT.accent, LIGHT.on_accent)
+}
+
 /// 欄位的預設寬度。
 pub fn column_width(column: Column) -> f32 {
     match column {
@@ -599,13 +608,14 @@ pub fn menu_root_open(theme: &Theme, _status: button::Status) -> button::Style {
 }
 
 /// 鍵盤或滑鼠停在上面的選單項目（停用的項目維持停用樣式）。
+/// 選單裡目前停的項目（鍵盤上下鍵，或滑鼠移過選單列的下拉選單）。這是鍵盤操作選單時的焦點，
+/// 所以跟列表的游標列一樣用選取底色＋2px accent 焦點框（CLAUDE.md §8）；只用 `bg_hover` 的話，
+/// 跟背景的差異遠低於 WCAG 1.4.11 的 3:1，深色主題幾乎看不出來。
 pub fn menu_item_active(theme: &Theme, status: button::Status) -> button::Style {
     let t = Tokens::of(theme);
-    let border = control_border(Color::TRANSPARENT, 0.0);
     match status {
-        button::Status::Disabled => flat_button(None, t.text_disabled, border),
-        button::Status::Pressed => flat_button(Some(t.bg_selected), t.text_primary, border),
-        _ => flat_button(Some(t.bg_hover), t.text_primary, border),
+        button::Status::Disabled => flat_button(None, t.text_disabled, control_border(Color::TRANSPARENT, 0.0)),
+        _ => flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::FOCUS_RING)),
     }
 }
 
@@ -1003,7 +1013,7 @@ mod tests {
     #[test]
     fn dark_theme_is_dark_gray_not_black() {
         let [r, g, b, _] = DARK.bg_base.into_rgba8();
-        assert!(r >= 0x12 && r <= 0x1E && r == g && g == b, "深色底色要在 #121212–#1E1E1E 之間");
+        assert!((0x12..=0x1E).contains(&r) && r == g && g == b, "深色底色要在 #121212–#1E1E1E 之間");
         assert!(DARK.is_dark && !LIGHT.is_dark);
         assert!(relative_luminance(DARK.text_primary) < 1.0, "深色主題的文字不用純白");
     }

@@ -1,16 +1,19 @@
-// qbt-rs — 詳細面板：一般／Tracker／使用者／內容／速度
+// qbt-rs — 詳細面板：一般／Tracker／使用者／HTTP 來源／內容／速度
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // 對照 qBittorrent（ref commit d9aae7f7，2026-11-17）：
 //   src/gui/properties/propertieswidget.ui   「一般」分頁的欄位與順序（傳輸、資訊兩個區塊）
 //   src/gui/trackerlist/trackerlistmodel.h   Tracker 欄位（TrackerListColumn）
 //   src/gui/properties/peerlistwidget.h      使用者欄位（PeerListColumns）
+//   src/gui/properties/proptabbar.cpp        分頁順序與快捷鍵（HTTP 來源＝Alt+B）
 //   src/gui/torrentcontentmodelitem.h        內容欄位（TreeItemColumns）
 //
 // 和 qBittorrent 不同、刻意省略的地方：
 //   - Tracker 分頁沒有 DHT／PEX／LSD 三列固定列（StickyRow）：後端還沒有這些資料。
 //   - 使用者分頁沒有國旗欄（需要 GeoIP 資料庫）、「下載中的分塊」與「貢獻」欄（librqbit 沒有）。
 //   - 內容分頁先用平面清單（依路徑排序），資料夾樹之後再做。
+//   - HTTP 來源分頁：qBittorrent 只列網址；這裡多了狀態、已下載與訊息三欄（引擎有這些資料），
+//     還沒有「新增／移除來源」（fork 只讀 .torrent 的 url-list）。
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry};
 use iced::widget::{
@@ -20,7 +23,7 @@ use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
 use crate::app::{App, DetailTab, Message};
 use crate::format::{self, UnitSystem};
-use crate::model::{DownloadPriority, StatusGroup, TorrentSnapshot, TrackerState};
+use crate::model::{DownloadPriority, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
 use super::icons::{icon, Icon};
@@ -38,6 +41,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (DetailTab::General, Some(t)) => general(app, t),
         (DetailTab::Trackers, Some(t)) => trackers(app, t),
         (DetailTab::Peers, Some(_)) => peers(app),
+        (DetailTab::HttpSources, Some(_)) => http_sources(app),
         (DetailTab::Content, Some(_)) => content(app),
     };
     column![tab_bar(app), hline(), container(body).width(Length::Fill).height(Length::Fill)].into()
@@ -50,6 +54,7 @@ fn tab_meta(tab: DetailTab) -> (Icon, &'static str) {
         DetailTab::General => (Icon::Info, "Alt+G"),
         DetailTab::Trackers => (Icon::Tracker, "Alt+C"),
         DetailTab::Peers => (Icon::Users, "Alt+R"),
+        DetailTab::HttpSources => (Icon::Link, "Alt+B"),
         DetailTab::Content => (Icon::FileText, "Alt+Z"),
         DetailTab::Speed => (Icon::ChartLine, "Alt+D"),
     }
@@ -473,6 +478,50 @@ fn trackers<'a>(_app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         })
         .collect();
     table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）")
+}
+
+// ───────────────────────────── HTTP 來源 ─────────────────────────────
+
+const WEB_SEED_COLUMNS: [Col_; 4] = [
+    col("網址", 360.0, false),
+    col("狀態", 112.0, false),
+    col("已下載", 104.0, true),
+    col("訊息", 420.0, false),
+];
+
+/// HTTP 來源狀態的圖示＋色調＋文字（不只靠顏色）。
+fn web_seed_status(state: WebSeedState) -> (Icon, IconTone) {
+    match state {
+        WebSeedState::Downloading => (Icon::ArrowDown, IconTone::Status(StatusGroup::Downloading)),
+        WebSeedState::Idle => (Icon::Clock, IconTone::Status(StatusGroup::Queued)),
+        WebSeedState::Error => (Icon::Warning, IconTone::Status(StatusGroup::Error)),
+    }
+}
+
+fn http_sources(app: &App) -> Element<'_, Message> {
+    let c = WEB_SEED_COLUMNS;
+    let u = app.settings.units;
+    let rows = app
+        .detail
+        .web_seeds
+        .iter()
+        .map(|s| {
+            let (glyph, tone) = web_seed_status(s.state);
+            let status_text = match tone {
+                IconTone::Status(group) => label(s.state.label()).style(theme::status_text(group)),
+                _ => label(s.state.label()),
+            };
+            let status_cell =
+                row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center);
+            table_row(vec![
+                text_cell(c[0], s.url.clone(), false),
+                cell(c[1], status_cell.into()),
+                text_cell(c[2], format::format_size(Some(s.downloaded), u), true),
+                text_cell(c[3], s.message.clone(), false),
+            ])
+        })
+        .collect();
+    table(&c, rows, "這個 torrent 沒有 HTTP 來源（web seed）")
 }
 
 // ───────────────────────────── 使用者 ─────────────────────────────
