@@ -78,6 +78,12 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
         check("忽略點（.）開頭的檔案與資料夾", form.ignore_dotfiles, CreatorMessage::IgnoreDotfiles),
         check("私人 torrent（不會透過 DHT、PEX、區域網路尋找使用者）", form.private, CreatorMessage::Private),
         check("建立後立刻開始做種", form.start_seeding, CreatorMessage::StartSeeding),
+        // 同 qBittorrent：只有「立刻開始做種」時可以勾。
+        check_box(
+            "這個 torrent 不套用分享限制",
+            form.ignore_share_limits,
+            if busy || !form.start_seeding { None } else { Some(Box::new(|v| msg(CreatorMessage::IgnoreShareLimits(v)))) },
+        ),
     ]
     .spacing(size::SPACE_2);
 

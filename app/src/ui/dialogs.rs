@@ -10,9 +10,11 @@ use iced::widget::{button, checkbox, column, container, row, scrollable, space, 
 use iced::{Alignment, Element, Length};
 
 use crate::app::{
-    AddForm, App, Dialog, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm, ThemePref,
-    DIALOG_INPUT_ID,
+    AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
+    ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
 };
+use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
+use crate::model::TorrentId;
 use crate::rss::session::relative_name;
 use crate::backend::{EncryptionMode, PeerProtocol, TorrentPreview};
 use crate::format::{self, UnitSystem};
@@ -68,6 +70,8 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
             )
         }
         Dialog::Settings(form) => settings(app, form),
+        Dialog::ShareLimits { ids, form } => share_limits_dialog(app, ids, form),
+        Dialog::Category { name, editing, form } => category_dialog(app, name, *editing, form),
         Dialog::About => about(app),
     }
 }
@@ -351,6 +355,191 @@ pub(super) fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a,
     line.into()
 }
 
+/// 分享限制的一列：前面的選擇＋數值欄＋單位；數值不對時整列下面顯示說明。數值欄一直可以輸入，
+/// 輸入後自動改成「設定為」：選擇的按鈕和核取方塊不能用 Tab 移過去，這樣只用鍵盤也能設定。
+fn share_line<'a>(form: &'a ShareLimitsForm, kind: ShareLimitKind, lead: Element<'a, Message>) -> Element<'a, Message> {
+    let field = form.field(kind);
+    let input = text_input(if kind == ShareLimitKind::Ratio { "1" } else { "1440" }, &field.value)
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+        .style(theme::text_field)
+        .on_input(move |text| Message::ShareLimitValue(kind, text));
+    let unit = if kind == ShareLimitKind::Ratio { "" } else { "分鐘" };
+    let line = row![lead, input, small(unit).style(theme::text_secondary)].spacing(size::SPACE_3).align_y(Alignment::Center);
+    let mut col = column![line].spacing(size::SPACE_1);
+    if let Some(error) = form.error(kind) {
+        col = col.push(
+            row![icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)), small(error).style(theme::status_text(StatusGroup::Error))]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
+        );
+    }
+    col.into()
+}
+
+fn share_kind_label(kind: ShareLimitKind) -> &'static str {
+    match kind {
+        ShareLimitKind::Ratio => "分享率",
+        ShareLimitKind::SeedingTime => "做種時間",
+        ShareLimitKind::InactiveTime => "不活動做種時間",
+    }
+}
+
+fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
+    iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
+        .font(theme::FONT_UI)
+        .text_size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::pick_list)
+        .menu_style(theme::pick_list_menu)
+        .into()
+}
+
+/// 設定頁的「做種限制」（qBittorrent「選項 → BitTorrent → 做種限制」）。
+fn seeding_limits(form: &ShareLimitsForm) -> Element<'_, Message> {
+    let line = |caption: &'static str, kind: ShareLimitKind| -> Element<'_, Message> {
+        let checked = form.field(kind).choice == LimitChoice::Set;
+        let lead = container(check_box(
+            caption,
+            checked,
+            Some(Box::new(move |on| {
+                Message::ShareLimitChoice(kind, if on { LimitChoice::Set } else { LimitChoice::Unlimited })
+            })),
+        ))
+        .width(Length::Fixed(size::SEEDING_LIMIT_LABEL_WIDTH));
+        share_line(form, kind, lead.into())
+    };
+    let mode = |m: ShareLimitsMode| (if m == ShareLimitsMode::MatchAll { "以上全部" } else { "以上任一項" }, form.mode == m, Message::ShareLimitMode(m));
+    column![
+        small("做種限制").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+        line("分享率達到", ShareLimitKind::Ratio),
+        line("做種時間總計達到", ShareLimitKind::SeedingTime),
+        line("不活動做種時間達到", ShareLimitKind::InactiveTime),
+        labeled("條件", segment(vec![mode(ShareLimitsMode::MatchAny), mode(ShareLimitsMode::MatchAll)])),
+        labeled("然後", action_pick(ShareLimitAction::CHOICES.to_vec(), form.action)),
+        note("只檢查已下載完的 torrent；「強制開始」的不受限制。超級做種只在擁有全部內容時有效。"),
+    ]
+    .spacing(size::SPACE_2)
+    .into()
+}
+
+/// 「預設」實際用的值，寫成一句話（對話框底下的說明）。
+fn defaults_note(source: &str, g: &ShareLimits) -> String {
+    format!(
+        "「預設」使用{source}：分享率 {}、做種時間 {}、不活動做種時間 {}、{}、{}。",
+        crate::app::share_limits_describe_ratio(g.ratio),
+        crate::app::share_limits_describe_minutes(g.seeding_minutes),
+        crate::app::share_limits_describe_minutes(g.inactive_minutes),
+        g.mode.label(),
+        g.action.label(),
+    )
+}
+
+/// 分享限制的各列（qBittorrent `TorrentShareLimitsWidget`）：每一項是預設／不限制／設定為，模式與
+/// 動作多一個「預設」。個別 torrent 與分類的對話框共用。
+fn share_limits_rows<'a>(form: &'a ShareLimitsForm) -> Col<'a, Message> {
+    let line = |kind: ShareLimitKind| -> Element<'a, Message> {
+        let choice = form.field(kind).choice;
+        let option = |caption: &'a str, c: LimitChoice| (caption, choice == c, Message::ShareLimitChoice(kind, c));
+        labeled(
+            share_kind_label(kind),
+            share_line(
+                form,
+                kind,
+                segment(vec![
+                    option("預設", LimitChoice::Default),
+                    option("不限制", LimitChoice::Unlimited),
+                    option("設定為", LimitChoice::Set),
+                ]),
+            ),
+        )
+    };
+    let mode = |caption: &'a str, m: ShareLimitsMode| (caption, form.mode == m, Message::ShareLimitMode(m));
+    let mut actions = vec![ShareLimitAction::Default];
+    actions.extend(ShareLimitAction::CHOICES);
+    column![
+        line(ShareLimitKind::Ratio),
+        line(ShareLimitKind::SeedingTime),
+        line(ShareLimitKind::InactiveTime),
+        labeled(
+            "條件",
+            segment(vec![
+                mode("預設", ShareLimitsMode::Default),
+                mode("符合任一項", ShareLimitsMode::MatchAny),
+                mode("符合全部", ShareLimitsMode::MatchAll),
+            ]),
+        ),
+        labeled("達到限制時", action_pick(actions, form.action)),
+    ]
+    .spacing(size::SPACE_3)
+}
+
+/// 個別 torrent 的「分享限制」。「預設」用 torrent 所在分類的設定（qBittorrent 的 Torrent 選項也是）。
+fn share_limits_dialog<'a>(app: &'a App, ids: &'a [TorrentId], form: &'a ShareLimitsForm) -> Element<'a, Message> {
+    let categories: BTreeSet<&str> = ids.iter().filter_map(|id| app.torrent(id)).map(|t| t.category.as_str()).collect();
+    let note_text = match categories.iter().next() {
+        Some(category) if categories.len() == 1 => app.category_limits(category).map(|limits| {
+            let source = if category.is_empty() { "設定頁的做種限制".to_string() } else { format!("分類「{category}」的設定") };
+            defaults_note(&source, &limits)
+        }),
+        _ => Some("「預設」使用各 torrent 所在分類的設定；沒有分類的用設定頁的做種限制。".to_string()),
+    };
+    let mut content = share_limits_rows(form);
+    if let Some(text) = note_text {
+        content = content.push(note(text));
+    }
+    frame_sized(
+        "分享限制",
+        content.into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
+        size::SHARE_DIALOG_WIDTH,
+    )
+}
+
+/// 新增或編輯分類（qBittorrent `TorrentCategoryDialog`）：名稱（編輯時不能改）與分享限制。
+/// 「預設」用父分類的設定，沒有父分類時用設定頁的（`resetShareLimitsWidgetDefaults`）。
+fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a ShareLimitsForm) -> Element<'a, Message> {
+    // 編輯時名稱不能改：直接顯示文字（停用的輸入框對比太低，看起來像提示文字）。
+    let name_field: Element<'a, Message> = if editing {
+        body(name).into()
+    } else {
+        column![
+            text_input("影片/電影", name)
+                .id(DIALOG_INPUT_ID)
+                .on_input(Message::CategoryName)
+                .on_submit(Message::DialogSubmit)
+                .font(theme::FONT_UI)
+                .size(size::TEXT_BODY)
+                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                .style(theme::text_field),
+            note("用「/」分隔子分類，例如「影片/電影」。"),
+        ]
+        .spacing(size::SPACE_1)
+        .into()
+    };
+    let parent = parent_category(name.trim());
+    let mut content = column![
+        labeled("名稱", name_field),
+        container(small("分享限制").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary))
+            .padding(iced::Padding { top: size::SPACE_2, ..iced::Padding::ZERO }),
+    ]
+    .spacing(size::SPACE_2)
+    .push(share_limits_rows(form));
+    if let Some(limits) = app.category_limits(parent) {
+        let source = if parent.is_empty() { "設定頁的做種限制".to_string() } else { format!("上層分類「{parent}」的設定") };
+        content = content.push(note(defaults_note(&source, &limits)));
+    }
+    frame_sized(
+        if editing { "編輯分類" } else { "新增分類" },
+        content.into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button(if editing { "儲存" } else { "新增" }, Some(Message::DialogSubmit))],
+        size::SHARE_DIALOG_WIDTH,
+    )
+}
+
 fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     let s = app.settings;
     let mut content: Col<'a, Message> = column![
@@ -374,7 +563,13 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     .spacing(size::SPACE_4);
 
     // 對照 qBittorrent 的「選項 → 行為 → 關閉 qBittorrent 到通知區域」。
-    let mut tray = column![check("關閉視窗時縮到通知區域（程式繼續在背景下載）", s.close_to_tray, Message::SetCloseToTray)]
+    // macOS 同 qBittorrent 沒有通知區域圖示，關閉視窗後從 Dock 叫回來。
+    let close_label = if cfg!(target_os = "macos") {
+        "關閉視窗時縮到 Dock（程式繼續在背景下載）"
+    } else {
+        "關閉視窗時縮到通知區域（程式繼續在背景下載）"
+    };
+    let mut tray = column![check(close_label, s.close_to_tray, Message::SetCloseToTray)]
         .spacing(size::SPACE_1);
     if !app.tray_available() {
         tray = tray.push(small("目前桌面沒有通知區域可用，關閉視窗會直接結束程式").style(theme::text_secondary));
@@ -407,6 +602,32 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
                 ]
                 .spacing(size::SPACE_3),
                 note("-1 表示不限制。「強制開始」的 torrent 不受佇列限制，也不算在上限裡。"),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
+    if let Some((global, per_torrent)) = &form.upload_slots {
+        // 對照 qBittorrent 的「選項 → 連線 → 連線限制」裡的上傳名額（預設 20、每個 torrent 4）。
+        let slot = |name: &'a str, value: &'a str, per: bool| -> Element<'a, Message> {
+            labeled(
+                name,
+                text_input("-1", value)
+                    .on_input(move |text| Message::SettingsUploadSlots(per, text))
+                    .on_submit(Message::DialogSubmit)
+                    .font(theme::FONT_MONO)
+                    .size(size::TEXT_BODY)
+                    .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                    .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+                    .style(theme::text_field)
+                    .into(),
+            )
+        };
+        content = content.push(
+            column![
+                small("上傳名額").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
+                row![slot("全部最多同時上傳給", global, false), slot("每個 torrent 最多", per_torrent, true)]
+                    .spacing(size::SPACE_3),
+                note("同時上傳給幾個 peer；每 15 秒重新挑選，優先給傳最多資料給我們的 peer。-1 表示不限制。"),
             ]
             .spacing(size::SPACE_2),
         );
@@ -446,6 +667,17 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .spacing(size::SPACE_1)
             .into(),
         ));
+    }
+    // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
+    content = content.push(
+        column![
+            check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
+            note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
+        ]
+        .spacing(size::SPACE_1),
+    );
+    if let Some(limits) = &form.share_limits {
+        content = content.push(seeding_limits(limits));
     }
     content = content.push(rss_settings(form));
     content = content.push(search_settings(form));
@@ -565,6 +797,8 @@ fn about(app: &App) -> Element<'_, Message> {
             small("授權：GPL-3.0-or-later"),
             note("介面與功能參考 qBittorrent（GPLv2+）；引擎是 librqbit（Apache-2.0）的 fork。"),
             note("字型：Noto Sans TC、JetBrains Mono（SIL OFL 1.1）。圖示：Lucide（ISC）。"),
+            // 同 qBittorrent 的「關於」：DB-IP 資料庫的授權要求標示出處。
+            note("解析 peer 的國家／地區使用 DB-IP 的免費 IP to Country Lite 資料庫（https://db-ip.com/），授權為 CC BY 4.0。"),
         ]
         .spacing(size::SPACE_2)
         .into(),

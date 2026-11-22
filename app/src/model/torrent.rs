@@ -22,6 +22,7 @@
 
 use std::collections::BTreeSet;
 
+use super::share_limits::ShareLimits;
 use super::torrent_state::TorrentState;
 
 /// torrent 的識別碼（info hash 的十六進位字串）。
@@ -255,6 +256,14 @@ pub struct TorrentSnapshot {
     pub download_limit: u64,
     /// 上傳限速（bytes/s）；0 代表不限。
     pub upload_limit: u64,
+    /// 依順序下載（qBittorrent「依順序下載」）。
+    pub sequential: bool,
+    /// 先下載首尾 piece（qBittorrent「先下載第一和最後一塊」）。
+    pub first_last_piece: bool,
+    /// 超級做種（qBittorrent「超級做種模式」）。
+    pub super_seeding: bool,
+    /// 這個 torrent 自己的分享限制（「預設」的項目用全域設定；生效的分享率上限在 `ratio_limit`）。
+    pub share_limits: ShareLimits,
 
     pub total_downloaded: u64,
     pub total_uploaded: u64,
@@ -315,6 +324,10 @@ impl TorrentSnapshot {
             trackers: Vec::new(),
             download_limit: 0,
             upload_limit: 0,
+            sequential: false,
+            first_last_piece: false,
+            super_seeding: false,
+            share_limits: ShareLimits::default(),
             total_downloaded: 0,
             total_uploaded: 0,
             session_downloaded: 0,

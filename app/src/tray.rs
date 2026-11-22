@@ -14,8 +14,9 @@
 //   - 全域速率限制拆成下載、上傳兩項，沿用工具選單現有的兩個對話框。
 //
 // Linux 用 StatusNotifierItem（D-Bus，ksni）：KDE、COSMIC、GNOME（裝 AppIndicator 擴充）都支援。
-// Windows 用 Shell_NotifyIconW（tray_windows.rs）。其他平台（macOS）還沒做，`subscription` 會直接
-// 回報「無法使用」，App 就照沒有通知區域的方式運作（關閉視窗＝結束）。
+// Windows 用 Shell_NotifyIconW（tray_windows.rs）。macOS 同 qBittorrent 不建立通知區域圖示，改成 Dock 選單、
+// 選單列的速度圖示與 Dock 徽章（tray_macos.rs）。其他平台 `subscription` 會直接回報「無法使用」，
+// App 就照沒有通知區域的方式運作（關閉視窗＝結束）。
 
 use iced::Subscription;
 
@@ -26,6 +27,8 @@ use crate::theme;
 pub enum TrayEvent {
     /// 左鍵點圖示或選單的「顯示／隱藏」。
     ToggleWindow,
+    /// 顯示主視窗（macOS 點 Dock 圖示；已經顯示時只是帶到前面）。
+    ShowWindow,
     AddFile,
     AddLink,
     ToggleAltSpeed,
@@ -45,6 +48,9 @@ pub struct TrayState {
     /// 已經格式化好的速率文字。
     pub download: String,
     pub upload: String,
+    /// 速率大於 0（macOS 的 Dock 徽章只顯示有速度的那一個）。
+    pub downloading: bool,
+    pub uploading: bool,
 }
 
 impl TrayState {
@@ -108,20 +114,45 @@ pub fn subscription() -> Subscription<TrayMessage> {
 
 /// 畫應用程式圖示：藍底圓角方塊＋「下載到底線」的箭頭（同 Lucide `arrow-down-to-line` 的構圖）。
 /// 回傳 RGBA（每像素 4 bytes，未預乘 alpha）。
+/// 圖示裡箭頭的線段（以邊長 1 的座標描述）。
+const ARROW_SEGMENTS: [((f32, f32), (f32, f32)); 5] = [
+    ((0.5, 0.22), (0.5, 0.60)),   // 箭桿
+    ((0.31, 0.43), (0.5, 0.62)),  // 箭頭左
+    ((0.69, 0.43), (0.5, 0.62)),  // 箭頭右
+    ((0.29, 0.77), (0.71, 0.77)), // 底線
+    ((0.5, 0.60), (0.5, 0.62)),   // 箭頭尖端補圓
+];
+/// 箭頭的線寬。
+const ARROW_STROKE: f32 = 0.095;
+
+fn arrow_distance(p: (f32, f32)) -> f32 {
+    ARROW_SEGMENTS.iter().map(|&(a, b)| segment_distance(p, a, b)).fold(f32::MAX, f32::min)
+}
+
+/// 單色的箭頭（黑色，透明度是形狀）：macOS 選單列的 template 圖，系統依選單列深淺自動上色。
+pub fn template_icon_rgba(size: u32) -> Vec<u8> {
+    let s = size as f32;
+    // 選單列的圖示沒有底色，箭頭放大一點、線條粗一點才看得清楚。
+    let scale = 1.25;
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let p = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
+            let p = (0.5 + (p.0 - 0.5) / scale, 0.5 + (p.1 - 0.5) / scale - 0.03);
+            let alpha = coverage((arrow_distance(p) - ARROW_STROKE * 0.6) * scale, s);
+            out.extend_from_slice(&[0, 0, 0, (alpha * 255.0).round() as u8]);
+        }
+    }
+    out
+}
+
 pub fn icon_rgba(size: u32) -> Vec<u8> {
     let (back, fore) = theme::app_icon_colors();
     let s = size as f32;
     // 以邊長 1 的座標描述形狀。
     let inset = 1.0 / 16.0;
     let radius = 0.22;
-    let stroke = 0.095;
-    let segments: [((f32, f32), (f32, f32)); 5] = [
-        ((0.5, 0.22), (0.5, 0.60)),   // 箭桿
-        ((0.31, 0.43), (0.5, 0.62)),  // 箭頭左
-        ((0.69, 0.43), (0.5, 0.62)),  // 箭頭右
-        ((0.29, 0.77), (0.71, 0.77)), // 底線
-        ((0.5, 0.60), (0.5, 0.62)),   // 箭頭尖端補圓
-    ];
+    let stroke = ARROW_STROKE;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -131,7 +162,7 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
             let q = ((p.0 - 0.5).abs() - half, (p.1 - 0.5).abs() - half);
             let outside = (q.0.max(0.0).hypot(q.1.max(0.0))) + q.0.max(q.1).min(0.0);
             let back_alpha = coverage(outside - radius, s);
-            let line = segments.iter().map(|&(a, b)| segment_distance(p, a, b)).fold(f32::MAX, f32::min);
+            let line = arrow_distance(p);
             let fore_alpha = coverage(line - stroke / 2.0, s) * back_alpha;
             let mix = |b: f32, f: f32| b * (1.0 - fore_alpha) + f * fore_alpha;
             let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -349,14 +380,18 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use iced::futures;
+
+#[cfg(target_os = "macos")]
+#[path = "tray_macos.rs"]
+mod platform;
 
 #[cfg(windows)]
 #[path = "tray_windows.rs"]
 mod platform;
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod platform {
     use super::*;
     use iced::futures::Stream;
@@ -379,6 +414,19 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_icon_is_a_black_arrow() {
+        let size = 36;
+        let icon = template_icon_rgba(size);
+        assert_eq!(icon.len(), (size * size * 4) as usize);
+        assert!(icon.chunks(4).all(|p| p[..3] == [0, 0, 0]), "template 圖只能用黑色");
+        let alpha = |x: u32, y: u32| icon[((y * size + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "角落透明（沒有底色）");
+        assert!(alpha(size / 2, size / 3) > 200, "箭桿是實心的");
+        let covered = icon.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(covered > 60 && covered < (size * size / 2) as usize, "{covered}");
+    }
 
     #[test]
     fn menu_follows_qbittorrent_order() {

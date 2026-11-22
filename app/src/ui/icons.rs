@@ -58,6 +58,7 @@ icons! {
     ChevronsDown => "chevrons-down",
     Folder => "folder",
     FolderOpen => "folder-open",
+    FolderPlus => "folder-plus",
     Tag => "tag",
     Tracker => "radio-tower",
     List => "list",

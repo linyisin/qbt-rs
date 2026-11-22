@@ -27,6 +27,7 @@ pub mod store;
 use std::fmt;
 
 pub use queue::QueueSettings;
+pub use crate::model::share_limits::ShareLimits;
 
 /// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,8 +136,21 @@ pub enum AddSource {
     File(String),
 }
 
+/// 同時上傳給幾個 peer（`None` 不限制），預設同 qBittorrent：全部 20、每個 torrent 4。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadSlots {
+    pub global: Option<u32>,
+    pub per_torrent: Option<u32>,
+}
+
+impl Default for UploadSlots {
+    fn default() -> Self {
+        UploadSlots { global: Some(20), per_torrent: Some(4) }
+    }
+}
+
 /// 新增 torrent 的參數（對應 `AddTorrentParams` 的常用欄位）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AddRequest {
     pub source: AddSource,
     /// 儲存路徑；空字串表示用預設路徑。
@@ -147,6 +161,8 @@ pub struct AddRequest {
     pub stopped: bool,
     /// 只下載這些檔案（`preview` 回傳的檔案編號）；`None` 表示全部下載。
     pub only_files: Option<Vec<usize>>,
+    /// 分享限制（qBittorrent `AddTorrentParams::shareLimits`）；預設每一項都用全域設定。
+    pub share_limits: ShareLimits,
 }
 
 /// 新增前預覽的一個檔案。
@@ -202,6 +218,14 @@ pub enum Command {
     SetDownloadLimit { ids: Vec<TorrentId>, limit: u64 },
     /// 個別上傳限速（bytes/s）；0 表示不限。
     SetUploadLimit { ids: Vec<TorrentId>, limit: u64 },
+    /// 依順序下載（qBittorrent `setSequentialDownload`）。
+    SetSequential { ids: Vec<TorrentId>, enabled: bool },
+    /// 先下載首尾 piece（qBittorrent `setFirstLastPiecePriority`）。
+    SetFirstLastPiece { ids: Vec<TorrentId>, enabled: bool },
+    /// 超級做種（qBittorrent `setSuperSeeding`）。
+    SetSuperSeeding { ids: Vec<TorrentId>, enabled: bool },
+    /// 個別分享限制（qBittorrent `Torrent::setShareLimits`）；「預設」的項目用全域設定。
+    SetShareLimits { ids: Vec<TorrentId>, limits: ShareLimits },
     SetFilePriority { id: TorrentId, files: Vec<usize>, priority: DownloadPriority },
     QueueTop(Vec<TorrentId>),
     QueueUp(Vec<TorrentId>),
@@ -220,6 +244,12 @@ pub enum Command {
     SetAltSpeed(bool),
     /// 佇列設定。
     SetQueueSettings(QueueSettings),
+    /// 全域分享限制（qBittorrent「選項 → BitTorrent → 做種限制」）。
+    SetGlobalShareLimits(ShareLimits),
+    /// 分類的分享限制（qBittorrent「編輯分類」裡的分享限制）；「預設」的項目用父分類或全域的。
+    SetCategoryShareLimits { category: String, limits: ShareLimits },
+    /// 上傳名額（qBittorrent「選項 → 連線 → 連線限制」）：同時上傳給幾個 peer；`None` 不限制。
+    SetUploadSlots(UploadSlots),
     /// 和 peer 連線用的協定（重新啟動後生效）。
     SetPeerProtocol(PeerProtocol),
     /// 協定加密模式（重新啟動後生效）。
@@ -301,6 +331,12 @@ pub struct Capabilities {
     pub per_torrent_limits: bool,
     pub reannounce: bool,
     pub alt_speed: bool,
+    /// 依順序下載、先下載首尾 piece。
+    pub piece_order: bool,
+    /// 超級做種。
+    pub super_seeding: bool,
+    /// 分享限制（全域與個別）。
+    pub share_limits: bool,
 }
 
 impl Capabilities {
@@ -313,6 +349,9 @@ impl Capabilities {
         per_torrent_limits: true,
         reannounce: true,
         alt_speed: true,
+        piece_order: true,
+        super_seeding: true,
+        share_limits: true,
     };
 }
 
@@ -359,6 +398,21 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 佇列設定；後端沒有佇列時回傳 `None`（設定頁就不顯示佇列的區塊）。
     fn queue_settings(&self) -> Option<QueueSettings> {
+        None
+    }
+
+    /// 每個分類自己的分享限制（沒列出的分類每一項都是「預設」）；後端不支援時回傳 `None`。
+    fn category_share_limits(&self) -> Option<std::collections::HashMap<String, ShareLimits>> {
+        None
+    }
+
+    /// 上傳名額；後端不支援時回傳 `None`。
+    fn upload_slots(&self) -> Option<UploadSlots> {
+        None
+    }
+
+    /// 全域分享限制；後端不支援時回傳 `None`（設定頁就不顯示做種限制的區塊）。
+    fn global_share_limits(&self) -> Option<ShareLimits> {
         None
     }
 

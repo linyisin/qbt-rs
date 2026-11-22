@@ -589,6 +589,57 @@ fn save_disabled(dir: &Path, disabled: &BTreeSet<String>) -> std::io::Result<()>
 mod tests {
     use super::*;
 
+    /// 連網測試：從 qBittorrent 的外掛庫安裝 torrentscsv 外掛，用系統的 Python 真的搜尋一次，
+    /// 再檢查更新。`cargo test online_search_plugin -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要網路與 Python"]
+    fn online_search_plugin() {
+        use iced::futures::StreamExt;
+        let dir = std::env::temp_dir().join(format!("qbt-rs-online-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let (mut engine, error) = SearchEngine::new(Some(&dir));
+        assert!(error.is_none(), "{error:?}");
+        engine.readiness().expect("要有可以用的 Python");
+        let source = rt.block_on(async {
+            reqwest::get(format!("{UPDATE_URL}torrentscsv.py")).await.unwrap().error_for_status().unwrap().text().await.unwrap()
+        });
+        println!("外掛版本 {:?}", plugin_version(&source));
+        assert_eq!(engine.install("torrentscsv.py", &source).unwrap(), "torrentscsv");
+        engine.plugins = rt.block_on(engine.load_plugins_task()).unwrap();
+        let plugin = engine.plugins.iter().find(|p| p.name == "torrentscsv").expect("nova2 認得這個外掛");
+        println!("{} {} {} 分類 {:?}", plugin.full_name, plugin.url, plugin.version, plugin.categories);
+
+        let events: Vec<SearchEvent> =
+            rt.block_on(engine.search(vec!["torrentscsv".into()], "all".into(), "debian".into()).collect());
+        let mut results = Vec::new();
+        let mut finished = None;
+        for event in events {
+            match event {
+                SearchEvent::Results(r) => results.extend(r),
+                SearchEvent::Finished(r) => finished = Some(r),
+            }
+        }
+        println!("結束：{finished:?}，{} 筆結果", results.len());
+        for r in results.iter().take(5) {
+            println!("  {} | {} B | 種子 {} 下載者 {} | {} | {:?}", r.name, r.size, r.seeders, r.leechers, &r.file_url[..r.file_url.len().min(60)], r.pub_date);
+        }
+        assert_eq!(finished, Some(Ok(())));
+        assert!(!results.is_empty());
+        assert!(results.iter().all(|r| !r.name.is_empty() && !r.file_url.is_empty()));
+        assert!(results.iter().any(|r| r.file_url.starts_with("magnet:") && r.size > 0 && r.seeders >= 0));
+        assert!(results.iter().all(|r| engine.plugin_by_site(&r.site_url).is_some()), "結果要能對回外掛");
+
+        // 檢查更新：剛裝的是最新版，不應該有要更新的外掛。
+        let versions = rt.block_on(fetch_versions()).unwrap();
+        let (updates, invalid) = parse_versions(&versions, &engine.installed_versions());
+        println!("versions.txt {} 行，格式不對 {invalid} 行，要更新：{updates:?}", versions.lines().count());
+        assert!(versions.lines().any(|l| l.starts_with("torrentscsv:")));
+        assert_eq!(invalid, 0);
+        assert!(updates.iter().all(|(name, _)| name != "torrentscsv"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn versions_txt_finds_newer_plugins() {
         let installed = vec![("eztv".to_string(), "1.15".to_string()), ("piratebay".to_string(), "3.3".to_string())];

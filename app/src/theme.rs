@@ -120,6 +120,12 @@ pub mod size {
     pub const SEARCH_WIDTH: f32 = 220.0;
     pub const CONTROL_HEIGHT: f32 = 28.0;
     pub const DIALOG_WIDTH: f32 = 480.0;
+    /// 「分享限制」對話框：每一列有三段選擇＋數值欄。
+    pub const SHARE_DIALOG_WIDTH: f32 = 560.0;
+    /// 分享限制的數值欄。
+    pub const SHARE_VALUE_WIDTH: f32 = 96.0;
+    /// 設定頁做種限制的核取方塊欄（最長的「不活動做種時間達到」放得下，三個數值欄對齊）。
+    pub const SEEDING_LIMIT_LABEL_WIDTH: f32 = 200.0;
 
     /// 欄寬下限與調整把手的寬度。
     pub const COLUMN_MIN_WIDTH: f32 = 40.0;

@@ -18,7 +18,8 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots};
+use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareStatus};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -195,6 +196,41 @@ struct Inner {
     queue: QueueSettings,
     peer_protocol: PeerProtocol,
     encryption: EncryptionMode,
+    /// 全域分享限制；和真實後端一樣，每秒檢查並執行達到後的動作。
+    share_limits: ShareLimits,
+    /// 上傳名額：只保存、顯示在設定頁。
+    upload_slots: UploadSlots,
+    /// 每個分類自己的分享限制。
+    category_limits: std::collections::HashMap<String, ShareLimits>,
+}
+
+/// 檢查分享限制並執行達到後的動作（規則同 qBittorrent，見 `model::share_limits`）。回傳 `true`
+/// 表示要移除這個 torrent。
+fn apply_share_limits(torrent: &mut MockTorrent, global: &ShareLimits) -> bool {
+    let limits = torrent.snap.share_limits.resolve(global);
+    torrent.snap.ratio_limit = limits.ratio.value();
+    let status = ShareStatus {
+        finished: torrent.finished(),
+        forced: torrent.forced,
+        ratio: torrent.snap.ratio,
+        seeding_secs: torrent.snap.seeding_time_secs,
+        inactive_secs: torrent.snap.time_since_activity_secs,
+    };
+    if share_limits::check(&limits, &status).is_none() {
+        return false;
+    }
+    match limits.action {
+        ShareLimitAction::Remove | ShareLimitAction::RemoveWithContent => return true,
+        ShareLimitAction::Stop if !torrent.snap.stopped => {
+            torrent.snap.stopped = true;
+            torrent.forced = false;
+        }
+        ShareLimitAction::EnableSuperSeeding if !torrent.snap.stopped && !torrent.snap.super_seeding => {
+            torrent.snap.super_seeding = true;
+        }
+        _ => {}
+    }
+    false
 }
 
 /// 假資料後端。
@@ -316,6 +352,9 @@ impl Inner {
     fn generate(seed: u64, count: usize) -> Inner {
         let mut inner = Inner {
             queue: QueueSettings { enabled: true, ..QueueSettings::default() },
+            share_limits: ShareLimits::GLOBAL_DEFAULT,
+            upload_slots: UploadSlots::default(),
+            category_limits: Default::default(),
             peer_protocol: PeerProtocol::default(),
             encryption: EncryptionMode::default(),
             rng: Rng::new(seed),
@@ -484,7 +523,11 @@ impl Inner {
         snap.availability = has_metadata.then(|| if completed { 1.0 + self.rng.unit() * 40.0 } else { self.rng.unit() * 6.0 });
         snap.last_seen_complete = has_metadata.then(|| self.now - self.rng.range(0, 30 * 86_400) as i64);
         snap.time_since_activity_secs = Some(self.rng.range(0, 14 * 86_400));
-        snap.ratio_limit = self.rng.chance(0.25).then_some(2.0);
+        // 只給還沒達到的（達到了會在第一秒就被停止）。
+        if self.rng.chance(0.25) && (snap.total_uploaded as f64) < 2.0 * snap.total_downloaded.max(1) as f64 {
+            snap.share_limits.ratio = Limit::Set(2.0);
+            snap.ratio_limit = Some(2.0);
+        }
         if self.rng.chance(0.15) {
             snap.upload_limit = self.rng.range(1, 20) * 100 * KIB;
         }
@@ -687,6 +730,9 @@ impl Inner {
         let revision = self.revision;
         let now = self.now;
         let mut queue_dirty = false;
+        let global_limits = self.share_limits;
+        let category_limits = self.category_limits.clone();
+        let mut limit_removed = Vec::new();
 
         let mut torrents = std::mem::take(&mut self.torrents);
         for torrent in torrents.iter_mut() {
@@ -752,6 +798,10 @@ impl Inner {
                 torrent.snap.download_rate = 0;
                 queue_dirty = true;
             }
+            let parent_limits = share_limits::category_limits(&torrent.snap.category, &category_limits, &global_limits);
+            if apply_share_limits(torrent, &parent_limits) {
+                limit_removed.push(torrent.snap.id.clone());
+            }
 
             torrent.refresh();
             if torrent.snap != before {
@@ -759,6 +809,11 @@ impl Inner {
             }
         }
         self.torrents = torrents;
+        if !limit_removed.is_empty() {
+            self.torrents.retain(|t| !limit_removed.contains(&t.snap.id));
+            self.removed.extend(limit_removed.into_iter().map(|id| (revision, id)));
+            queue_dirty = true;
+        }
 
         if queue_dirty {
             self.renumber_queue();
@@ -772,6 +827,21 @@ impl Inner {
 
     fn find(&mut self, id: &TorrentId) -> Option<&mut MockTorrent> {
         self.torrents.iter_mut().find(|t| &t.snap.id == id)
+    }
+
+    /// 分享限制改變後，「分享率上限」欄馬上顯示新的生效值。
+    fn refresh_ratio_limits(&mut self) {
+        self.revision += 1;
+        let revision = self.revision;
+        let (global, categories) = (self.share_limits, self.category_limits.clone());
+        for t in self.torrents.iter_mut() {
+            let parent = share_limits::category_limits(&t.snap.category, &categories, &global);
+            let limit = t.snap.share_limits.resolve(&parent).ratio.value();
+            if t.snap.ratio_limit != limit {
+                t.snap.ratio_limit = limit;
+                t.changed_at = revision;
+            }
+        }
     }
 
     /// 對一批 torrent 做修改，並把它們標記為已變動。
@@ -840,6 +910,8 @@ impl Inner {
         torrent.snap.active_time_secs = 0;
         torrent.snap.seeding_time_secs = 0;
         torrent.snap.stopped = request.stopped;
+        torrent.snap.share_limits = request.share_limits;
+        torrent.snap.ratio_limit = request.share_limits.resolve(&self.share_limits).ratio.value();
         // 新增前選了檔案：檔案清單換成預覽時看到的那一份，沒勾的設成「不下載」。
         if let Some(selected) = &request.only_files {
             let preview = preview_files(&torrent.snap.name);
@@ -1132,6 +1204,18 @@ impl TorrentBackend for MockBackend {
         Some(self.lock().queue)
     }
 
+    fn global_share_limits(&self) -> Option<ShareLimits> {
+        Some(self.lock().share_limits)
+    }
+
+    fn upload_slots(&self) -> Option<UploadSlots> {
+        Some(self.lock().upload_slots)
+    }
+
+    fn category_share_limits(&self) -> Option<std::collections::HashMap<String, ShareLimits>> {
+        Some(self.lock().category_limits.clone())
+    }
+
     fn peer_protocol(&self) -> Option<PeerProtocol> {
         Some(self.lock().peer_protocol)
     }
@@ -1228,6 +1312,36 @@ impl TorrentBackend for MockBackend {
             }
             Command::SetDownloadLimit { ids, limit } => inner.modify(&ids, |t| t.snap.download_limit = limit),
             Command::SetUploadLimit { ids, limit } => inner.modify(&ids, |t| t.snap.upload_limit = limit),
+            Command::SetSequential { ids, enabled } => inner.modify(&ids, |t| t.snap.sequential = enabled),
+            Command::SetFirstLastPiece { ids, enabled } => inner.modify(&ids, |t| t.snap.first_last_piece = enabled),
+            Command::SetSuperSeeding { ids, enabled } => inner.modify(&ids, |t| t.snap.super_seeding = enabled),
+            Command::SetShareLimits { ids, limits } => {
+                inner.modify(&ids, |t| t.snap.share_limits = limits);
+                inner.refresh_ratio_limits();
+            }
+            Command::SetCategoryShareLimits { category, limits } => {
+                let category = category.trim().trim_matches('/').to_string();
+                if category.is_empty() {
+                    return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
+                }
+                inner.revision += 1;
+                for name in crate::backend::store::with_parents(&category) {
+                    if inner.categories.insert(name) {
+                        inner.labels_changed_at = inner.revision;
+                    }
+                }
+                if limits == ShareLimits::default() {
+                    inner.category_limits.remove(&category);
+                } else {
+                    inner.category_limits.insert(category, limits);
+                }
+                inner.refresh_ratio_limits();
+            }
+            Command::SetUploadSlots(slots) => inner.upload_slots = slots,
+            Command::SetGlobalShareLimits(limits) => {
+                inner.share_limits = limits;
+                inner.refresh_ratio_limits();
+            }
             Command::SetFilePriority { id, files, priority } => inner.modify(&[id], |t| {
                 for file in t.files.iter_mut().filter(|f| files.contains(&f.index)) {
                     file.priority = priority;
@@ -1258,13 +1372,21 @@ impl TorrentBackend for MockBackend {
                 }
             }
             Command::RemoveCategory(name) => {
+                // 同 qBittorrent `removeCategory`：連子分類一起刪，torrent 改到父分類。
                 inner.revision += 1;
-                if inner.categories.remove(&name) {
+                let prefix = format!("{name}/");
+                let inside = |c: &str| c == name || c.starts_with(&prefix);
+                let before = inner.categories.len();
+                inner.categories.retain(|c| !inside(c));
+                if inner.categories.len() != before {
                     inner.labels_changed_at = inner.revision;
                 }
+                inner.category_limits.retain(|c, _| !inside(c));
+                let parent = share_limits::parent_category(&name).to_string();
                 let ids: Vec<TorrentId> =
-                    inner.torrents.iter().filter(|t| t.snap.category == name).map(|t| t.snap.id.clone()).collect();
-                inner.modify(&ids, |t| t.snap.category.clear());
+                    inner.torrents.iter().filter(|t| inside(&t.snap.category)).map(|t| t.snap.id.clone()).collect();
+                inner.modify(&ids, |t| t.snap.category = parent.clone());
+                inner.refresh_ratio_limits();
             }
             Command::CreateTag(name) => {
                 let name = name.trim().to_string();
@@ -1534,6 +1656,7 @@ mod tests {
                 tags: vec![],
                 stopped: false,
                 only_files: None,
+                share_limits: Default::default(),
             }))
             .unwrap();
         let added = all(&backend).into_iter().find(|t| t.name == "測試 檔案").expect("應該新增了一筆");
@@ -1551,7 +1674,7 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false , only_files: None};
+        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default() };
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());

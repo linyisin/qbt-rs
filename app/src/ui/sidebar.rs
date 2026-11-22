@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // 對照 qBittorrent 的 src/gui/transferlistfilterswidget.cpp 與 statusfilterwidget.cpp：
-// 四個區段，每個項目後面顯示符合的 torrent 數量。
+// 四個區段，每個項目後面顯示符合的 torrent 數量。分類有右鍵選單（categoryfilterwidget.cpp）。
 
-use iced::widget::{button, column, container, row, scrollable, space, Column};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, Column};
+use iced_aw::ContextMenu;
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, Message};
+use crate::ui::menu_bar::MenuId;
 use crate::model::{StatusFilter, StatusGroup};
 use crate::theme::{self, size, IconTone};
 
@@ -68,6 +70,11 @@ fn entry<'a>(
     .into()
 }
 
+/// 右鍵先選取這一項（再由外層的 ContextMenu 開啟選單）。
+fn right_click<'a>(face: Element<'a, Message>, message: Message) -> Element<'a, Message> {
+    mouse_area(face).on_right_press(message).into()
+}
+
 fn section<'a>(title: &'a str) -> Element<'a, Message> {
     container(small(title).font(theme::FONT_UI_MEDIUM).style(theme::text_secondary))
         .padding(iced::Padding { top: size::SPACE_3, right: size::SPACE_2, bottom: size::SPACE_1, left: size::SPACE_2 })
@@ -94,40 +101,47 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
 
-    // 分類
+    // 分類：右鍵先選取那一項，再開分類的右鍵選單（同 qBittorrent `CategoryFilterWidget`）。
     list = list.push(section("分類"));
-    list = list.push(entry(
-        Icon::Layers,
-        IconTone::Secondary,
-        "全部",
-        counts.total,
-        filter.category.is_none(),
-        0.0,
+    let mut categories: Column<'_, Message> = column![].spacing(1.0);
+    categories = categories.push(right_click(
+        entry(Icon::Layers, IconTone::Secondary, "全部", counts.total, filter.category.is_none(), 0.0, Message::CategorySelected(None)),
         Message::CategorySelected(None),
     ));
-    list = list.push(entry(
-        Icon::Folder,
-        IconTone::Secondary,
-        "未分類",
-        counts.uncategorized,
-        filter.category.as_deref() == Some(""),
-        0.0,
+    categories = categories.push(right_click(
+        entry(
+            Icon::Folder,
+            IconTone::Secondary,
+            "未分類",
+            counts.uncategorized,
+            filter.category.as_deref() == Some(""),
+            0.0,
+            Message::CategorySelected(Some(String::new())),
+        ),
         Message::CategorySelected(Some(String::new())),
     ));
     for (category, count) in &counts.categories {
         // 子分類（父/子）只顯示最後一段並縮排。
         let depth = category.matches('/').count();
         let name = category.rsplit('/').next().unwrap_or(category);
-        list = list.push(entry(
-            if depth == 0 { Icon::Folder } else { Icon::FolderOpen },
-            IconTone::Secondary,
-            name,
-            *count,
-            filter.category.as_deref() == Some(category.as_str()),
-            depth as f32 * size::SPACE_3,
-            Message::CategorySelected(Some(category.clone())),
+        let select = Message::CategorySelected(Some(category.clone()));
+        categories = categories.push(right_click(
+            entry(
+                if depth == 0 { Icon::Folder } else { Icon::FolderOpen },
+                IconTone::Secondary,
+                name,
+                *count,
+                filter.category.as_deref() == Some(category.as_str()),
+                depth as f32 * size::SPACE_3,
+                select.clone(),
+            ),
+            select,
         ));
     }
+    list = list.push(
+        ContextMenu::new(categories, move || super::menu_bar::context_panel_for(app, MenuId::Category))
+            .style(theme::context_menu),
+    );
 
     // 標籤
     list = list.push(section("標籤"));

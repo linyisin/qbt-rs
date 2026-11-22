@@ -16,9 +16,10 @@ use std::str::FromStr;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::BackendError;
+use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 7;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -57,10 +58,27 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE torrents ADD COLUMN total_downloaded INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE torrents ADD COLUMN total_uploaded INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE torrents ADD COLUMN web_seeds TEXT;",
+    // 第 5 版：依順序下載、先下載首尾 piece（librqbit 不保存）。
+    "ALTER TABLE torrents ADD COLUMN sequential INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN first_last_piece INTEGER NOT NULL DEFAULT 0;",
+    // 第 6 版：超級做種、個別分享限制（-2 預設、-1 不限制，同 qBittorrent）、上次傳輸的時間。
+    "ALTER TABLE torrents ADD COLUMN super_seeding INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN ratio_limit REAL NOT NULL DEFAULT -2;
+     ALTER TABLE torrents ADD COLUMN seeding_time_limit INTEGER NOT NULL DEFAULT -2;
+     ALTER TABLE torrents ADD COLUMN inactive_seeding_time_limit INTEGER NOT NULL DEFAULT -2;
+     ALTER TABLE torrents ADD COLUMN share_limits_mode INTEGER NOT NULL DEFAULT -1;
+     ALTER TABLE torrents ADD COLUMN share_limit_action INTEGER NOT NULL DEFAULT -1;
+     ALTER TABLE torrents ADD COLUMN last_activity INTEGER;",
+    // 第 7 版：分類的分享限制（qBittorrent `CategoryOptions::shareLimits`，數字同上）。
+    "ALTER TABLE categories ADD COLUMN ratio_limit REAL NOT NULL DEFAULT -2;
+     ALTER TABLE categories ADD COLUMN seeding_time_limit INTEGER NOT NULL DEFAULT -2;
+     ALTER TABLE categories ADD COLUMN inactive_seeding_time_limit INTEGER NOT NULL DEFAULT -2;
+     ALTER TABLE categories ADD COLUMN share_limits_mode INTEGER NOT NULL DEFAULT -1;
+     ALTER TABLE categories ADD COLUMN share_limit_action INTEGER NOT NULL DEFAULT -1;",
 ];
 
 /// 一個 torrent 的 App 層資料。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TorrentMeta {
     /// 使用者重新命名後的顯示名稱；`None` 表示用 torrent 本身的名稱。
     pub name_override: Option<String>,
@@ -93,6 +111,53 @@ pub struct TorrentMeta {
     pub total_uploaded: u64,
     /// 使用者改過的 HTTP 來源清單（一行一個網址）；`None` 表示用 torrent 檔裡的。
     pub web_seeds: Option<Vec<String>>,
+    /// 依順序下載。
+    pub sequential: bool,
+    /// 先下載首尾 piece。
+    pub first_last_piece: bool,
+    /// 超級做種。
+    pub super_seeding: bool,
+    /// 個別分享限制。
+    pub share_limits: ShareLimits,
+    /// 上次有資料傳輸的時間（Unix 秒；qBittorrent 用 libtorrent 續傳資料裡的 last_upload／
+    /// last_download）。
+    pub last_activity: Option<i64>,
+}
+
+/// 分享率上限存成 qBittorrent 的數字：-2 預設、-1 不限制。
+fn encode_ratio(limit: Limit<f64>) -> f64 {
+    match limit {
+        Limit::Default => -2.0,
+        Limit::Unlimited => -1.0,
+        Limit::Set(v) => v.max(0.0),
+    }
+}
+
+fn decode_ratio(value: f64) -> Limit<f64> {
+    if value >= 0.0 {
+        Limit::Set(value)
+    } else if value > -1.5 {
+        Limit::Unlimited
+    } else {
+        Limit::Default
+    }
+}
+
+/// 時間上限（分鐘）同上：-2 預設、-1 不限制。
+fn encode_minutes(limit: Limit<u32>) -> i64 {
+    match limit {
+        Limit::Default => -2,
+        Limit::Unlimited => -1,
+        Limit::Set(v) => i64::from(v),
+    }
+}
+
+fn decode_minutes(value: i64) -> Limit<u32> {
+    match value {
+        -1 => Limit::Unlimited,
+        v if v >= 0 => Limit::Set(v.min(i64::from(u32::MAX)) as u32),
+        _ => Limit::Default,
+    }
 }
 
 /// 優先度存成「1,7,6」；格式不對的整筆當作沒有設定。
@@ -116,6 +181,7 @@ pub struct TimesRow {
     pub seeding_secs: u64,
     pub total_downloaded: u64,
     pub total_uploaded: u64,
+    pub last_activity: Option<i64>,
 }
 
 impl TimesRow {
@@ -126,6 +192,7 @@ impl TimesRow {
             seeding_secs: meta.seeding_secs,
             total_downloaded: meta.total_downloaded,
             total_uploaded: meta.total_uploaded,
+            last_activity: meta.last_activity,
         }
     }
 }
@@ -196,7 +263,10 @@ impl MetadataStore {
             .prepare(
                 "SELECT info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
                         queue_position, user_stopped, forced, file_priorities,
-                        download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds
+                        download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
+                        sequential, first_last_piece, super_seeding,
+                        ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action,
+                        last_activity
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -223,6 +293,17 @@ impl MetadataStore {
                         web_seeds: r
                             .get::<_, Option<String>>(15)?
                             .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()),
+                        sequential: r.get(16)?,
+                        first_last_piece: r.get(17)?,
+                        super_seeding: r.get(18)?,
+                        share_limits: ShareLimits {
+                            ratio: decode_ratio(r.get(19)?),
+                            seeding_minutes: decode_minutes(r.get(20)?),
+                            inactive_minutes: decode_minutes(r.get(21)?),
+                            mode: ShareLimitsMode::from_code(r.get(22)?),
+                            action: ShareLimitAction::from_code(r.get(23)?),
+                        },
+                        last_activity: r.get(24)?,
                     },
                 ))
             })
@@ -248,8 +329,12 @@ impl MetadataStore {
         tx.execute(
             "INSERT INTO torrents (info_hash, name_override, category, added_on, completed_on, active_secs, seeding_secs,
                                    queue_position, user_stopped, forced, file_priorities,
-                                   download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                                   download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
+                                   sequential, first_last_piece, super_seeding,
+                                   ratio_limit, seeding_time_limit, inactive_seeding_time_limit,
+                                   share_limits_mode, share_limit_action, last_activity)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+                     ?23, ?24, ?25)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
@@ -258,7 +343,12 @@ impl MetadataStore {
                 forced = excluded.forced, file_priorities = excluded.file_priorities,
                 download_limit = excluded.download_limit, upload_limit = excluded.upload_limit,
                 total_downloaded = excluded.total_downloaded, total_uploaded = excluded.total_uploaded,
-                web_seeds = excluded.web_seeds",
+                web_seeds = excluded.web_seeds, sequential = excluded.sequential,
+                first_last_piece = excluded.first_last_piece, super_seeding = excluded.super_seeding,
+                ratio_limit = excluded.ratio_limit, seeding_time_limit = excluded.seeding_time_limit,
+                inactive_seeding_time_limit = excluded.inactive_seeding_time_limit,
+                share_limits_mode = excluded.share_limits_mode, share_limit_action = excluded.share_limit_action,
+                last_activity = excluded.last_activity",
             params![
                 info_hash,
                 meta.name_override,
@@ -275,7 +365,16 @@ impl MetadataStore {
                 meta.upload_limit.min(i64::MAX as u64) as i64,
                 meta.total_downloaded.min(i64::MAX as u64) as i64,
                 meta.total_uploaded.min(i64::MAX as u64) as i64,
-                meta.web_seeds.as_ref().map(|list| list.join("\n"))
+                meta.web_seeds.as_ref().map(|list| list.join("\n")),
+                meta.sequential,
+                meta.first_last_piece,
+                meta.super_seeding,
+                encode_ratio(meta.share_limits.ratio),
+                encode_minutes(meta.share_limits.seeding_minutes),
+                encode_minutes(meta.share_limits.inactive_minutes),
+                meta.share_limits.mode.to_code(),
+                meta.share_limits.action.to_code(),
+                meta.last_activity
             ],
         )
         .map_err(db_error)?;
@@ -299,14 +398,16 @@ impl MetadataStore {
         let tx = self.conn.transaction().map_err(db_error)?;
         for row in times {
             tx.execute(
-                "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3, total_downloaded = ?4, total_uploaded = ?5
+                "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3, total_downloaded = ?4, total_uploaded = ?5,
+                                    last_activity = ?6
                  WHERE info_hash = ?1",
                 params![
                     row.hash,
                     row.active_secs as i64,
                     row.seeding_secs as i64,
                     row.total_downloaded.min(i64::MAX as u64) as i64,
-                    row.total_uploaded.min(i64::MAX as u64) as i64
+                    row.total_uploaded.min(i64::MAX as u64) as i64,
+                    row.last_activity
                 ],
             )
             .map_err(db_error)?;
@@ -356,14 +457,70 @@ impl MetadataStore {
         Ok(())
     }
 
-    /// 移除分類與它的子分類；屬於這些分類的 torrent 改成未分類（同 qBittorrent 的 removeCategory）。
+    /// 移除分類與它的子分類；屬於這些分類的 torrent 改到父分類（沒有父分類就是未分類），同
+    /// qBittorrent 的 `SessionImpl::removeCategory`。
     pub fn remove_category(&mut self, name: &str) -> Result<()> {
         let prefix = format!("{name}/%");
+        let parent = parent_category(name);
         let tx = self.conn.transaction().map_err(db_error)?;
         tx.execute("DELETE FROM categories WHERE name = ?1 OR name LIKE ?2", params![name, prefix]).map_err(db_error)?;
-        tx.execute("UPDATE torrents SET category = '' WHERE category = ?1 OR category LIKE ?2", params![name, prefix])
+        tx.execute("UPDATE torrents SET category = ?3 WHERE category = ?1 OR category LIKE ?2", params![name, prefix, parent])
             .map_err(db_error)?;
         tx.commit().map_err(db_error)
+    }
+
+    /// 每個分類自己的分享限制（每一項都是「預設」的不列出）。
+    pub fn category_share_limits(&self) -> Result<HashMap<String, ShareLimits>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT name, ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action
+                 FROM categories",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    ShareLimits {
+                        ratio: decode_ratio(r.get(1)?),
+                        seeding_minutes: decode_minutes(r.get(2)?),
+                        inactive_minutes: decode_minutes(r.get(3)?),
+                        mode: ShareLimitsMode::from_code(r.get(4)?),
+                        action: ShareLimitAction::from_code(r.get(5)?),
+                    },
+                ))
+            })
+            .map_err(db_error)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (name, limits) = row.map_err(db_error)?;
+            if limits != ShareLimits::default() {
+                out.insert(name, limits);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 設定分類的分享限制（分類不存在時先建立，含父分類）。
+    pub fn set_category_share_limits(&mut self, name: &str, limits: &ShareLimits) -> Result<()> {
+        self.create_category(name)?;
+        self.conn
+            .execute(
+                "UPDATE categories SET ratio_limit = ?2, seeding_time_limit = ?3, inactive_seeding_time_limit = ?4,
+                                       share_limits_mode = ?5, share_limit_action = ?6
+                 WHERE name = ?1",
+                params![
+                    name,
+                    encode_ratio(limits.ratio),
+                    encode_minutes(limits.seeding_minutes),
+                    encode_minutes(limits.inactive_minutes),
+                    limits.mode.to_code(),
+                    limits.action.to_code()
+                ],
+            )
+            .map_err(db_error)?;
+        Ok(())
     }
 
     pub fn create_tag(&mut self, name: &str) -> Result<()> {
@@ -441,6 +598,17 @@ mod tests {
             total_downloaded: 123_456_789,
             total_uploaded: 42,
             web_seeds: Some(vec!["https://example.org/a/".into(), "http://mirror.example.org/".into()]),
+            sequential: true,
+            first_last_piece: false,
+            super_seeding: true,
+            share_limits: ShareLimits {
+                ratio: Limit::Set(1.5),
+                seeding_minutes: Limit::Unlimited,
+                inactive_minutes: Limit::Set(30),
+                mode: ShareLimitsMode::MatchAll,
+                action: ShareLimitAction::RemoveWithContent,
+            },
+            last_activity: Some(1_763_000_100),
         }
     }
 
@@ -481,13 +649,32 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_category_uncategorizes_its_torrents_and_children() {
+    fn removing_a_category_moves_torrents_to_the_parent() {
         let mut store = MetadataStore::open_in_memory().unwrap();
         store.save(HASH, &meta()).unwrap();
         store.create_category("影片短片").unwrap();
+        // 同 qBittorrent：子分類的 torrent 移到被刪分類的父分類。
+        store.remove_category("影片/電影").unwrap();
+        assert_eq!(store.load_all().unwrap()[HASH].category, "影片");
+        store.save(HASH, &meta()).unwrap();
         store.remove_category("影片").unwrap();
         assert_eq!(store.categories().unwrap(), vec!["影片短片"], "只刪「影片」與「影片/…」，不刪名稱開頭相同的其他分類");
-        assert_eq!(store.load_all().unwrap()[HASH].category, "");
+        assert_eq!(store.load_all().unwrap()[HASH].category, "", "沒有父分類：未分類");
+    }
+
+    #[test]
+    fn category_share_limits_round_trip() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.create_category("書籍").unwrap();
+        assert!(store.category_share_limits().unwrap().is_empty(), "全部預設的不列出");
+        let limits = ShareLimits { ratio: Limit::Set(0.5), action: ShareLimitAction::Stop, ..ShareLimits::default() };
+        store.set_category_share_limits("影片/電影", &limits).unwrap();
+        assert_eq!(store.categories().unwrap(), vec!["影片", "影片/電影", "書籍"], "不存在的分類會建立（含父分類）");
+        let all = store.category_share_limits().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all["影片/電影"], limits);
+        store.set_category_share_limits("影片/電影", &ShareLimits::default()).unwrap();
+        assert!(store.category_share_limits().unwrap().is_empty());
     }
 
     #[test]

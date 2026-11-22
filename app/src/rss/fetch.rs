@@ -71,6 +71,46 @@ pub fn host_of(url: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 連網測試：抓幾個真的 feed（RSS 2.0、Atom）並解析，再抓網站圖示。RSS 1.0（RDF）同 qBittorrent
+    /// 的 rss_parser.cpp 不支援，要回報錯誤。
+    /// `cargo test online_feeds -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要網路"]
+    fn online_feeds() {
+        let feeds = [
+            "https://distrowatch.com/news/torrents.xml",
+            "https://www.kernel.org/feeds/kdist.xml",
+            "https://github.com/qbittorrent/qBittorrent/releases.atom",
+        ];
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let now = 1_763_000_000_000;
+        for url in feeds {
+            let data = rt.block_on(fetch(url.to_string())).unwrap_or_else(|e| panic!("{url}: {e:?}"));
+            let parsed = crate::rss::parser::parse(&data, "", now);
+            println!("{url}\n  標題「{}」 文章 {} 篇 錯誤 {:?}", parsed.title, parsed.articles.len(), parsed.error);
+            for a in parsed.articles.iter().take(3) {
+                println!("  - {} | {} | torrent={} | 日期 {:?}", a.title, a.link, a.torrent_url, a.date);
+            }
+            assert!(parsed.error.is_none(), "{url}: {:?}", parsed.error);
+            assert!(!parsed.title.is_empty() && !parsed.articles.is_empty(), "{url}");
+            assert!(parsed.articles.iter().all(|a| !a.title.is_empty() && a.date.is_some_and(|d| d != now)), "{url}：每篇都要有標題與日期");
+            let icon = rt.block_on(crate::rss::icon::fetch_icon(url.to_string()));
+            match &icon {
+                Ok(bytes) => println!("  圖示 {} bytes，解碼 {:?}", bytes.len(), crate::rss::icon::decode(bytes).map(|i| (i.width, i.height))),
+                Err(e) => println!("  圖示失敗：{e}"),
+            }
+        }
+        // RSS 1.0（RDF）：同原版回報格式錯誤，不當掉。
+        let data = rt.block_on(fetch("https://www.debian.org/News/news".to_string())).unwrap();
+        let rdf = crate::rss::parser::parse(&data, "", now);
+        println!("Debian（RDF）：{:?}", rdf.error);
+        assert!(rdf.error.is_some() && rdf.articles.is_empty());
+        // distrowatch 的 torrent feed：每篇都要有 .torrent 連結（enclosure 或 link）。
+        let data = rt.block_on(fetch(feeds[0].to_string())).unwrap();
+        let parsed = crate::rss::parser::parse(&data, "", now);
+        assert!(parsed.articles.iter().all(|a| !a.torrent_url.is_empty()));
+    }
+
     #[test]
     fn hosts() {
         assert_eq!(host_of("https://Example.com/rss?x=1"), "example.com");

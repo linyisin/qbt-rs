@@ -21,7 +21,7 @@
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
-use crate::app::{Action, App, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref};
+use crate::app::{Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref};
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
@@ -42,6 +42,8 @@ pub enum MenuId {
     RssFeed,
     /// RSS 分頁文章列表的右鍵選單（`RSSWidget::displayItemsListMenu`）。
     RssArticle,
+    /// 側欄分類的右鍵選單（`CategoryFilterWidget::showMenu`）。
+    Category,
 }
 
 impl MenuId {
@@ -57,6 +59,7 @@ impl MenuId {
             MenuId::Torrent => "torrent",
             MenuId::RssFeed => "rss-feed",
             MenuId::RssArticle => "rss-article",
+            MenuId::Category => "category",
         }
     }
 
@@ -69,7 +72,7 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle => "",
+            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category => "",
         }
     }
 
@@ -154,8 +157,8 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
 
     match menu {
         MenuId::File => vec![
-            Entry::action("新增 torrent 檔案…", "Ctrl+O", Some(Message::OpenDialog(app.new_add_dialog(false)))),
-            Entry::action("新增 torrent 連結…", "Ctrl+Shift+O", Some(Message::OpenDialog(app.new_add_dialog(true)))),
+            Entry::action("新增 torrent 檔案…", "Ctrl+O", Some(Message::OpenDialog(Box::new(app.new_add_dialog(false))))),
+            Entry::action("新增 torrent 連結…", "Ctrl+Shift+O", Some(Message::OpenDialog(Box::new(app.new_add_dialog(true))))),
             Entry::Separator,
             Entry::action("結束", "Ctrl+Q", Some(Message::Exit)),
         ],
@@ -207,7 +210,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             // qBittorrent「工具 → Torrent 製作工具」。
             Entry::action("製作 torrent…", "", Some(Message::Creator(crate::app::CreatorMessage::Open))),
             Entry::Separator,
-            Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(app.new_settings_dialog()))),
+            Entry::action("設定…", "Alt+O", Some(Message::OpenDialog(Box::new(app.new_settings_dialog())))),
             // qBittorrent 只放在 RSS 分頁的按鈕；放進選單，鍵盤（Alt+T）也開得到。
             Entry::action("RSS 下載器…", "", Some(Message::Rss(RssMessage::OpenDownloader))),
             // 同上：qBittorrent 只放在搜尋分頁的按鈕。
@@ -223,15 +226,42 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
                 icon: None,
             },
         ],
-        MenuId::Help => vec![Entry::action("關於 qbt-rs", "", Some(Message::OpenDialog(Dialog::About)))],
+        MenuId::Help => vec![Entry::action("關於 qbt-rs", "", Some(Message::OpenDialog(Box::new(Dialog::About))))],
         MenuId::Torrent => torrent_entries(app),
         MenuId::RssFeed => rss_feed_entries(app),
+        MenuId::Category => category_entries(app),
         MenuId::RssArticle => rss_article_entries(app),
     }
 }
 
 /// RSS feed 列表的右鍵選單。和 qBittorrent 的差異：選到固定的「全部／未讀」時也放「新增資料夾」
 /// （qBittorrent 只在點到空白處時才有），鍵盤使用者才有辦法新增最上層的資料夾。
+/// 側欄分類的右鍵選單，項目與順序同 qBittorrent `CategoryFilterWidget::showMenu`：選的是真的分類
+/// （不是「全部」「未分類」）才有新增子分類、編輯、移除；最後四項對列表上看得到的 torrent。
+fn category_entries(app: &App) -> Vec<Entry> {
+    let cat = |c: CategoryCommand| Some(Message::Category(c));
+    let real = app.filter.category.as_deref().is_some_and(|c| !c.is_empty());
+    let any_visible = !app.order.is_empty();
+    let mut list = vec![Entry::with_icon(Icon::FolderPlus, "新增分類…", "", cat(CategoryCommand::Add))];
+    if real {
+        list.extend([
+            Entry::with_icon(Icon::FolderPlus, "新增子分類…", "", cat(CategoryCommand::AddSubcategory)),
+            Entry::with_icon(Icon::Pencil, "編輯分類…", "", cat(CategoryCommand::Edit)),
+            Entry::with_icon(Icon::Close, "移除分類", "", cat(CategoryCommand::Remove)),
+        ]);
+    }
+    let has_unused = app.counts.categories.iter().any(|(_, n)| *n == 0);
+    list.extend([
+        Entry::with_icon(Icon::Close, "移除未使用的分類", "", if has_unused { cat(CategoryCommand::RemoveUnused) } else { None }),
+        Entry::Separator,
+        Entry::with_icon(Icon::Play, "開始 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::StartTorrents))),
+        Entry::with_icon(Icon::Zap, "強制開始 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::ForceStartTorrents))),
+        Entry::with_icon(Icon::Pause, "停止 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::StopTorrents))),
+        Entry::with_icon(Icon::Trash, "移除 torrent…", "", any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents))),
+    ]);
+    list
+}
+
 fn rss_feed_entries(app: &App) -> Vec<Entry> {
     let session = &app.rss.session;
     let path = app.rss_selected_path();
@@ -321,10 +351,33 @@ fn torrent_entries(app: &App) -> Vec<Entry> {
         Entry::Separator,
         Entry::with_icon(Icon::ArrowDown, "限制下載速率…", "", on(Action::LimitDownload, caps.per_torrent_limits)),
         Entry::with_icon(Icon::ArrowUp, "限制上傳速率…", "", on(Action::LimitUpload, caps.per_torrent_limits)),
+        Entry::with_icon(Icon::Gauge, "分享限制…", "", on(Action::ShareLimits, caps.share_limits)),
         Entry::Separator,
         Entry::with_icon(Icon::Refresh, "強制重新檢查", "Ctrl+R", on(Action::Recheck, caps.recheck)),
         Entry::with_icon(Icon::Tracker, "強制重新宣告", "", on(Action::Reannounce, caps.reannounce)),
         Entry::Separator,
+    ]);
+    // 同 qBittorrent `TransferListWidget::displayListMenu`：選取的裡面有還沒下載完的才顯示；
+    // 勾選狀態看那些還沒下載完的（qBittorrent 不一致時顯示半勾，這裡顯示沒勾，按下去全部開啟）。
+    let unfinished: Vec<_> = app.selection_unfinished().collect();
+    if caps.piece_order && !unfinished.is_empty() {
+        let sequential = unfinished.iter().all(|t| t.sequential);
+        let first_last = unfinished.iter().all(|t| t.first_last_piece);
+        list.extend([
+            Entry::check("依順序下載", sequential, Message::Do(Action::SetSequential(!sequential))),
+            Entry::check("先下載第一和最後一塊", first_last, Message::Do(Action::SetFirstLastPiece(!first_last))),
+            Entry::Separator,
+        ]);
+    }
+    // 同 qBittorrent：選取的全部都下載完、且有 metadata 時才顯示「超級做種模式」。
+    if caps.super_seeding && count > 0 && unfinished.is_empty() && app.selection_any(|t| t.has_metadata) {
+        let on_all = app.selection.iter().filter_map(|id| app.torrent(id)).all(|t| t.super_seeding);
+        list.extend([
+            Entry::check("超級做種模式", on_all, Message::Do(Action::SetSuperSeeding(!on_all))),
+            Entry::Separator,
+        ]);
+    }
+    list.extend([
         Entry::with_icon(Icon::Copy, "複製名稱", "", on(Action::CopyName, true)),
         Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v1", "", on(Action::CopyHash, has_v1)),
         Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v2", "", on(Action::CopyHashV2, has_v2)),
@@ -421,6 +474,30 @@ pub fn context_panel_for(app: &App, menu: MenuId) -> Element<'_, Message> {
     panel(&entries(app, menu), None, None, false)
 }
 
+/// 側欄裡選取的分類那一列的位置（側欄沒有記錄捲動位置，假設沒有捲動），照 `ui::root` 與
+/// `ui::sidebar` 的版面：選單列、工具列、分頁列（各加 1px 分隔線），再來是「狀態」標題與 14 項、
+/// 「分類」標題，最後是分類區段的第幾項。
+fn category_row_bounds(app: &App) -> Rectangle {
+    let index = match app.filter.category.as_deref() {
+        None => 0,
+        Some("") => 1,
+        Some(c) => 2 + app.counts.categories.iter().position(|(name, _)| name == c).unwrap_or(0),
+    };
+    let mut top = size::MENU_BAR_HEIGHT + 1.0;
+    if app.settings.show_toolbar {
+        top += size::TOOLBAR_HEIGHT + 1.0;
+    }
+    if app.rss.settings.show_widget || app.search_widget {
+        top += size::TAB_BAR_HEIGHT;
+    }
+    // 區段標題：上下內距＋一行小字（iced 預設行高 1.3），再加列與列之間的 1px。
+    let section = size::SPACE_3 + size::TEXT_SMALL * 1.3 + size::SPACE_1 + 1.0;
+    let pitch = size::SIDEBAR_ITEM_HEIGHT + 1.0;
+    top += section * 2.0 + (crate::model::StatusFilter::ALL.len() + index) as f32 * pitch;
+    let top = top.min(app.window_size.height - size::SIDEBAR_ITEM_HEIGHT);
+    Rectangle { x: 0.0, y: top, width: size::SIDEBAR_WIDTH, height: size::SIDEBAR_ITEM_HEIGHT }
+}
+
 /// RSS 列表裡目前項目所在的列（鍵盤開啟右鍵選單時放在它下面）。`viewport` 是列表的位置與捲動量，
 /// `index` 是第幾列，`row_height` 含列與列之間的 1px 間距。
 fn rss_row_bounds(viewport: Option<(Rectangle, f32)>, index: usize, row_height: f32, window: Size) -> Rectangle {
@@ -466,6 +543,9 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
         let index = order.iter().position(|s| *s == app.rss_page.selection).unwrap_or(0);
         let row = rss_row_bounds(app.rss_page.feed_viewport, index, size::SIDEBAR_ITEM_HEIGHT + 1.0, app.window_size);
         place_below_row(row, panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Category {
+        // 鍵盤開啟：放在側欄裡選取的分類那一列下面（側欄沒有記錄捲動位置，用列的順序估計）。
+        place_below_row(category_row_bounds(app), panel_size(&list), app.window_size)
     } else if state.root == MenuId::RssArticle {
         let index = app
             .rss_visible_articles()
