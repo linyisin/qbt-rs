@@ -226,7 +226,6 @@ pub struct SearchForm {
     pub history_length: String,
     pub store_tabs: bool,
     pub store_results: bool,
-    pub proxy: String,
 }
 
 impl Default for SearchForm {
@@ -241,7 +240,6 @@ impl SearchForm {
             history_length: s.history_length.to_string(),
             store_tabs: s.store_tabs,
             store_results: s.store_results,
-            proxy: s.proxy.clone(),
         }
     }
 
@@ -254,8 +252,7 @@ impl SearchForm {
             .ok()
             .filter(|v| *v <= MAX_HISTORY_LENGTH)
             .ok_or_else(|| BackendError::new("搜尋紀錄的筆數必須是 0 到 99 的整數", "請輸入數字；0 表示不保存搜尋紀錄"))?;
-        let proxy = SearchSettings::check_proxy(&self.proxy).map_err(|e| BackendError::new("搜尋外掛的 proxy 設定不正確", e))?;
-        Ok(SearchSettings { history_length, store_tabs: self.store_tabs, store_results: self.store_tabs && self.store_results, proxy })
+        Ok(SearchSettings { history_length, store_tabs: self.store_tabs, store_results: self.store_tabs && self.store_results })
     }
 }
 
@@ -264,7 +261,6 @@ pub enum SearchSettingChange {
     HistoryLength(String),
     StoreTabs(bool),
     StoreResults(bool),
-    Proxy(String),
 }
 
 /// 從網址下載外掛檔：回傳（檔名, 內容）。
@@ -500,7 +496,6 @@ impl App {
                         SearchSettingChange::HistoryLength(v) => form.search.history_length = v,
                         SearchSettingChange::StoreTabs(v) => form.search.store_tabs = v,
                         SearchSettingChange::StoreResults(v) => form.search.store_results = v,
-                        SearchSettingChange::Proxy(v) => form.search.proxy = v,
                     }
                 }
             }
@@ -741,7 +736,6 @@ impl App {
     pub(super) fn load_search_state(&mut self) {
         let Some(dir) = self.search_data_dir.clone() else { return };
         self.search_settings = storage::load_settings(&dir);
-        self.search_engine.proxy_env = self.search_settings.proxy_env();
         if self.search_settings.history_length > 0 {
             self.search_history = storage::load_history(&dir);
             let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);
@@ -792,7 +786,6 @@ impl App {
     pub(super) fn apply_search_settings(&mut self, settings: SearchSettings) -> Result<(), BackendError> {
         let changed_tabs = settings.store_tabs != self.search_settings.store_tabs;
         self.search_settings = settings;
-        self.search_engine.proxy_env = self.search_settings.proxy_env();
         let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);
         self.search_history.drain(..excess);
         let Some(dir) = self.search_data_dir.clone() else { return Ok(()) };

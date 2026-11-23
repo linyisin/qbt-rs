@@ -14,7 +14,7 @@ pub mod database;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Utc};
@@ -87,15 +87,9 @@ pub struct UpdateError {
     pub detail: String,
 }
 
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_default()
-    })
+/// HTTP client：依設定裡「一般用途」的 proxy（qBittorrent 下載 GeoIP 資料庫也用一般用途）。
+fn client() -> reqwest::Client {
+    crate::net::client(crate::net::Purpose::General, Duration::from_secs(120))
 }
 
 /// 下載並換上新的資料庫（同原版 `downloadDatabaseFile`＋`downloadFinished`）。

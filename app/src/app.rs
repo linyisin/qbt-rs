@@ -38,8 +38,9 @@ use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme}
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{
-    AddRequest, AddSource, BackendError, Capabilities, Command, EncryptionMode, PeerProtocol, QueueSettings, Revision,
-    TorrentBackend, TorrentPreview, UploadSlots,
+    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, IpFilterSettings, ProxyKind,
+    ProxySettings, ConnectionSettings, EncryptionMode, PeerProtocol,
+    QueueSettings, Revision, TorrentBackend, TorrentPreview, UploadSlots,
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
@@ -192,6 +193,8 @@ pub struct Options {
     pub menu: Option<MenuId>,
     /// 除錯用：啟動時開啟這個對話框（截圖檢查用）。
     pub dialog: Option<StartDialog>,
+    /// 截圖檢查用：設定對話框開在哪一頁。
+    pub settings_page: SettingsPage,
     /// 在通知區域（系統匣）顯示圖示。
     pub tray: bool,
     /// 除錯用：啟動時顯示的分頁。
@@ -235,6 +238,7 @@ impl Default for Options {
             add: Vec::new(),
             menu: None,
             dialog: None,
+            settings_page: SettingsPage::Behavior,
             tray: false,
             page: Page::Transfers,
         }
@@ -349,9 +353,202 @@ pub enum QueueLimit {
     Active,
 }
 
+/// 設定對話框的頁面（qBittorrent「選項」左邊的清單，只列出 qbt-rs 有的部分）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    Behavior,
+    Connection,
+    BitTorrent,
+    Rss,
+    Search,
+    Advanced,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 6] = [
+        SettingsPage::Behavior,
+        SettingsPage::Connection,
+        SettingsPage::BitTorrent,
+        SettingsPage::Rss,
+        SettingsPage::Search,
+        SettingsPage::Advanced,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsPage::Behavior => "行為",
+            SettingsPage::Connection => "連線",
+            SettingsPage::BitTorrent => "BitTorrent",
+            SettingsPage::Rss => "RSS",
+            SettingsPage::Search => "搜尋",
+            SettingsPage::Advanced => "進階",
+        }
+    }
+
+    /// 下一頁／上一頁（循環；Ctrl+Tab／Ctrl+Shift+Tab）。
+    pub fn step(self, forward: bool) -> SettingsPage {
+        let all = SettingsPage::ALL;
+        let i = all.iter().position(|p| *p == self).unwrap_or(0);
+        let n = all.len();
+        all[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+}
+
+/// 設定頁裡連線設定的輸入內容（數字先存成文字，送出時才檢查）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionForm {
+    pub port: String,
+    pub port_forwarding: bool,
+    pub dht: bool,
+    pub pex: bool,
+    pub lsd: bool,
+    pub max_checking: String,
+    pub anonymous: bool,
+    pub proxy: ProxyForm,
+}
+
+/// 設定頁「Proxy 伺服器」的輸入內容（連接埠先存成文字）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyForm {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: String,
+    pub auth: bool,
+    pub username: String,
+    pub password: String,
+    pub hostname_lookup: bool,
+    pub bittorrent: bool,
+    pub peers: bool,
+    pub rss: bool,
+    pub general: bool,
+}
+
+impl ProxyForm {
+    fn from_settings(p: &ProxySettings) -> Self {
+        ProxyForm {
+            kind: p.kind,
+            host: p.host.clone(),
+            port: p.port.to_string(),
+            auth: p.auth,
+            username: p.username.clone(),
+            password: p.password.clone(),
+            hostname_lookup: p.hostname_lookup,
+            bittorrent: p.bittorrent,
+            peers: p.peers,
+            rss: p.rss,
+            general: p.general,
+        }
+    }
+
+    /// 轉成設定；不使用 proxy 時不檢查主機與連接埠。
+    fn parse(&self, saved: &ProxySettings) -> Result<ProxySettings, BackendError> {
+        let port = self.port.trim().parse::<u16>().ok().filter(|&p| p > 0);
+        let port = match (self.kind, port) {
+            (ProxyKind::None, p) => p.unwrap_or(saved.port),
+            (_, Some(p)) => p,
+            (_, None) => return Err(BackendError::new("Proxy 的連接埠不正確", "請輸入 1 到 65535 之間的數字")),
+        };
+        if self.kind != ProxyKind::None && self.host.trim().is_empty() {
+            return Err(BackendError::new("沒有填 proxy 伺服器的主機", "請輸入主機名稱或 IP 位址，或把類型改成「不使用」"));
+        }
+        Ok(ProxySettings {
+            kind: self.kind,
+            host: self.host.trim().to_string(),
+            port,
+            auth: self.auth,
+            username: self.username.clone(),
+            password: self.password.clone(),
+            hostname_lookup: self.hostname_lookup,
+            bittorrent: self.bittorrent,
+            peers: self.peers,
+            rss: self.rss,
+            general: self.general,
+        })
+    }
+}
+
+/// 「Proxy 伺服器」的修改。
+#[derive(Clone, Debug)]
+pub enum ProxyChange {
+    Kind(ProxyKind),
+    Host(String),
+    Port(String),
+    Auth(bool),
+    Username(String),
+    Password(String),
+    HostnameLookup(bool),
+    BitTorrent(bool),
+    Peers(bool),
+    Rss(bool),
+    General(bool),
+}
+
+/// 設定頁「自動新增 tracker」的輸入內容。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoTrackersForm {
+    pub enabled: bool,
+    pub list: creator::EditorText,
+    pub from_url_enabled: bool,
+    pub url: String,
+}
+
+/// 設定頁「IP 過濾」的輸入內容。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IpFilterForm {
+    pub enabled: bool,
+    pub path: String,
+    /// 手動封鎖的 IP，一行一個。
+    pub banned: creator::EditorText,
+}
+
+/// 「IP 過濾」的修改。
+#[derive(Clone, Debug)]
+pub enum IpFilterChange {
+    Enabled(bool),
+    Path(String),
+    Banned(iced::widget::text_editor::Action),
+}
+
+/// 「自動新增 tracker」的修改。
+#[derive(Clone, Debug)]
+pub enum AutoTrackersChange {
+    Enabled(bool),
+    List(iced::widget::text_editor::Action),
+    FromUrl(bool),
+    Url(String),
+}
+
+/// 連線設定的修改。
+#[derive(Clone, Debug)]
+pub enum ConnectionChange {
+    Port(String),
+    /// qBittorrent 的「隨機」按鈕。
+    RandomPort,
+    PortForwarding(bool),
+    Dht(bool),
+    Pex(bool),
+    Lsd(bool),
+    MaxChecking(String),
+    Anonymous(bool),
+    Proxy(ProxyChange),
+}
+
+/// qBittorrent `OptionsDialog` 的「隨機」：1024～65535 之間的連接埠。
+fn random_listen_port() -> u16 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    1024 + (h.finish() % (65535 - 1024 + 1)) as u16
+}
+
 /// 設定對話框的內容。主題、單位、動態效果按了就套用；佇列要按「完成」才送出。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsForm {
+    /// 目前顯示的頁面。
+    pub page: SettingsPage,
+    /// 連線設定（下次啟動生效）；後端不支援時是 `None`。（下面三個比較大，放在 Box 裡。）
+    pub connection: Option<Box<ConnectionForm>>,
     /// 後端沒有佇列時是 `None`（不顯示佇列區塊）。
     pub queue: Option<QueueForm>,
     /// 和 peer 連線用的協定；後端不能選時是 `None`。
@@ -363,9 +560,15 @@ pub struct SettingsForm {
     /// 解析 peer 的國家／地區（qBittorrent「選項 → 進階 → 解析 peer 的國家」）。
     pub resolve_countries: bool,
     /// 做種限制（全域分享限制）；後端不支援時是 `None`。
-    pub share_limits: Option<ShareLimitsForm>,
+    pub share_limits: Option<Box<ShareLimitsForm>>,
     /// 上傳名額（全部、每個 torrent），文字同佇列上限（-1 不限制）；後端不支援時是 `None`。
     pub upload_slots: Option<(String, String)>,
+    /// 連線數上限（全部、每個 torrent），同上。
+    pub connection_limits: Option<(String, String)>,
+    /// 自動新增 tracker；後端不支援時是 `None`。
+    pub auto_trackers: Option<Box<AutoTrackersForm>>,
+    /// IP 過濾；後端不支援時是 `None`。
+    pub ip_filter: Option<Box<IpFilterForm>>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -512,8 +715,14 @@ pub enum Message {
     SettingsPeerProtocol(PeerProtocol),
     SettingsEncryption(EncryptionMode),
     SettingsResolveCountries(bool),
+    SettingsPage(SettingsPage),
+    SettingsAutoTrackers(AutoTrackersChange),
+    SettingsIpFilter(IpFilterChange),
+    SettingsConnection(ConnectionChange),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
+    /// 連線數上限：`true` 是每個 torrent，`false` 是全部。
+    SettingsConnectionLimits(bool, String),
     /// 側欄分類的右鍵選單（對象是目前選取的分類）。
     Category(CategoryCommand),
     /// 分類對話框的名稱。
@@ -909,7 +1118,13 @@ impl App {
                     let ids = app.selected_ids();
                     (!ids.is_empty()).then_some(Dialog::ConfirmRemove { ids, delete_files: true })
                 }
-                StartDialog::Settings => Some(app.new_settings_dialog()),
+                StartDialog::Settings => {
+                    let mut dialog = app.new_settings_dialog();
+                    if let Dialog::Settings(form) = &mut dialog {
+                        form.page = options.settings_page;
+                    }
+                    Some(dialog)
+                }
                 StartDialog::About => Some(Dialog::About),
                 StartDialog::RssDownloader => Some(Dialog::RssDownloader(Box::new(RuleEditor::new(&app.rss)))),
                 StartDialog::SearchPlugins => Some(Dialog::SearchPlugins(PluginDialog::default())),
@@ -1326,6 +1541,69 @@ impl App {
                         slots.1 = text;
                     } else {
                         slots.0 = text;
+                    }
+                }
+            }
+            Message::SettingsConnectionLimits(per_torrent, text) => {
+                if let Some(Dialog::Settings(SettingsForm { connection_limits: Some(limits), .. })) = &mut self.dialog {
+                    if per_torrent {
+                        limits.1 = text;
+                    } else {
+                        limits.0 = text;
+                    }
+                }
+            }
+            Message::SettingsIpFilter(change) => {
+                if let Some(Dialog::Settings(SettingsForm { ip_filter: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        IpFilterChange::Enabled(v) => form.enabled = v,
+                        IpFilterChange::Path(v) => form.path = v,
+                        IpFilterChange::Banned(action) => form.banned.0.perform(action),
+                    }
+                }
+            }
+            Message::SettingsAutoTrackers(change) => {
+                if let Some(Dialog::Settings(SettingsForm { auto_trackers: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        AutoTrackersChange::Enabled(v) => form.enabled = v,
+                        AutoTrackersChange::List(action) => form.list.0.perform(action),
+                        AutoTrackersChange::FromUrl(v) => form.from_url_enabled = v,
+                        AutoTrackersChange::Url(text) => form.url = text,
+                    }
+                }
+            }
+            Message::SettingsPage(page) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    form.page = page;
+                }
+            }
+            Message::SettingsConnection(change) => {
+                if let Some(Dialog::Settings(SettingsForm { connection: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        ConnectionChange::Port(text) => form.port = text,
+                        ConnectionChange::RandomPort => form.port = random_listen_port().to_string(),
+                        ConnectionChange::PortForwarding(v) => form.port_forwarding = v,
+                        ConnectionChange::Dht(v) => form.dht = v,
+                        ConnectionChange::Pex(v) => form.pex = v,
+                        ConnectionChange::Lsd(v) => form.lsd = v,
+                        ConnectionChange::MaxChecking(text) => form.max_checking = text,
+                        ConnectionChange::Anonymous(v) => form.anonymous = v,
+                        ConnectionChange::Proxy(change) => {
+                            let p = &mut form.proxy;
+                            match change {
+                                ProxyChange::Kind(v) => p.kind = v,
+                                ProxyChange::Host(v) => p.host = v,
+                                ProxyChange::Port(v) => p.port = v,
+                                ProxyChange::Auth(v) => p.auth = v,
+                                ProxyChange::Username(v) => p.username = v,
+                                ProxyChange::Password(v) => p.password = v,
+                                ProxyChange::HostnameLookup(v) => p.hostname_lookup = v,
+                                ProxyChange::BitTorrent(v) => p.bittorrent = v,
+                                ProxyChange::Peers(v) => p.peers = v,
+                                ProxyChange::Rss(v) => p.rss = v,
+                                ProxyChange::General(v) => p.general = v,
+                            }
+                        }
                     }
                 }
             }
@@ -1775,6 +2053,13 @@ impl App {
         // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
             return match key {
+                // 設定對話框：Ctrl+Tab／Ctrl+Shift+Tab 換頁（頁面清單的按鈕不能用 Tab 移過去）。
+                Key::Named(Named::Tab) if ctrl && matches!(self.dialog, Some(Dialog::Settings(_))) => {
+                    if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                        form.page = form.page.step(!shift);
+                    }
+                    Task::none()
+                }
                 Key::Named(Named::Tab) => {
                     if shift {
                         operation::focus_previous()
@@ -2313,15 +2598,42 @@ impl App {
             rss: RssForm::from_settings(&self.rss.settings),
             search: SearchForm::from_settings(&self.search_settings),
             resolve_countries: self.resolve_countries,
-            share_limits: self.backend.global_share_limits().map(|l| ShareLimitsForm::from_limits(&l)),
+            share_limits: self.backend.global_share_limits().map(|l| Box::new(ShareLimitsForm::from_limits(&l))),
             upload_slots: self.backend.upload_slots().map(|s| (limit_text(s.global), limit_text(s.per_torrent))),
+            connection_limits: self.backend.connection_limits().map(|l| (limit_text(l.global), limit_text(l.per_torrent))),
+            ip_filter: self.backend.ip_filter().map(|f| {
+                Box::new(IpFilterForm {
+                    enabled: f.enabled,
+                    path: f.path,
+                    banned: creator::EditorText(iced::widget::text_editor::Content::with_text(&f.banned.join("\n"))),
+                })
+            }),
+            auto_trackers: self.backend.auto_trackers().map(|a| {
+                Box::new(AutoTrackersForm {
+                    enabled: a.enabled,
+                    list: creator::EditorText(iced::widget::text_editor::Content::with_text(&a.list)),
+                    from_url_enabled: a.from_url_enabled,
+                    url: a.url,
+                })
+            }),
+            page: SettingsPage::default(),
+            connection: self.backend.connection_settings().map(|c| Box::new(ConnectionForm {
+                port: c.port.map(|p| p.to_string()).unwrap_or_default(),
+                port_forwarding: c.port_forwarding,
+                dht: c.dht,
+                pex: c.pex,
+                lsd: c.lsd,
+                max_checking: c.max_checking.to_string(),
+                anonymous: c.anonymous,
+                proxy: ProxyForm::from_settings(&c.proxy),
+            })),
         })
     }
 
     /// 目前開著的分享限制表單（設定頁的做種限制或「分享限制」對話框）。
     fn share_limits_form(&mut self) -> Option<&mut ShareLimitsForm> {
         match &mut self.dialog {
-            Some(Dialog::Settings(SettingsForm { share_limits: Some(form), .. })) => Some(form),
+            Some(Dialog::Settings(SettingsForm { share_limits: Some(form), .. })) => Some(&mut **form),
             Some(Dialog::ShareLimits { form, .. }) => Some(form),
             Some(Dialog::Category { form, .. }) => Some(form),
             _ => None,
@@ -2516,7 +2828,79 @@ impl App {
                     },
                     None => Ok(()),
                 };
-                rss.and(protocol).and(encryption).and(share).and(slots).and_then(|()| match &form.queue {
+                let connection = match (&form.connection, self.backend.connection_settings()) {
+                    (Some(c), Some(saved)) => {
+                        let port = match c.port.trim() {
+                            "" => Ok(saved.port),
+                            text => text.parse::<u16>().ok().filter(|&p| p > 0).map(Some).ok_or(()),
+                        };
+                        let checking = c.max_checking.trim().parse::<u32>().ok().filter(|&n| n > 0);
+                        match (port, checking, c.proxy.parse(&saved.proxy)) {
+                            (_, _, Err(e)) => Err(e),
+                            (Ok(port), Some(max_checking), Ok(proxy)) => {
+                                let next = ConnectionSettings {
+                                    port,
+                                    port_forwarding: c.port_forwarding,
+                                    dht: c.dht,
+                                    pex: c.pex,
+                                    lsd: c.lsd,
+                                    max_checking,
+                                    anonymous: c.anonymous,
+                                    proxy,
+                                };
+                                if next == saved { Ok(()) } else { self.backend.execute(Command::SetConnectionSettings(next)) }
+                            }
+                            (Err(()), _, _) => Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字，或按「隨機」")),
+                            (_, None, _) => Err(BackendError::new("同時檢查的 torrent 數不正確", "請輸入 1 以上的整數")),
+                        }
+                    }
+                    _ => Ok(()),
+                };
+                let connections = match &form.connection_limits {
+                    Some((global, per_torrent)) => match (parse_limit(global), parse_limit(per_torrent)) {
+                        (Some(global), Some(per_torrent)) => {
+                            let limits = ConnectionLimits { global, per_torrent };
+                            if Some(limits) == self.backend.connection_limits() {
+                                Ok(())
+                            } else {
+                                self.backend.execute(Command::SetConnectionLimits(limits))
+                            }
+                        }
+                        _ => Err(BackendError::new("連線數上限必須是整數", "請輸入 0 以上的數字，-1 表示不限制")),
+                    },
+                    None => Ok(()),
+                };
+                let trackers = match (&form.auto_trackers, self.backend.auto_trackers()) {
+                    (Some(f), Some(saved)) => {
+                        let url = f.url.trim().to_string();
+                        let next = AutoTrackers { enabled: f.enabled, list: f.list.text(), from_url_enabled: f.from_url_enabled, url: url.clone() };
+                        if f.from_url_enabled && !(url.starts_with("http://") || url.starts_with("https://")) {
+                            Err(BackendError::new("tracker 清單的網址不正確", "請輸入 http:// 或 https:// 開頭的網址"))
+                        } else if next == saved {
+                            Ok(())
+                        } else {
+                            self.backend.execute(Command::SetAutoTrackers(next))
+                        }
+                    }
+                    _ => Ok(()),
+                };
+                let ip_filter = match (&form.ip_filter, self.backend.ip_filter()) {
+                    (Some(f), Some(saved)) => {
+                        let banned: Vec<String> =
+                            f.banned.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                        let next = IpFilterSettings { enabled: f.enabled, path: f.path.trim().to_string(), banned };
+                        if next.enabled && next.path.is_empty() {
+                            Err(BackendError::new("沒有填 IP 過濾檔的路徑", "請輸入 .dat、.p2p 或 .p2b 檔的路徑，或取消勾選「啟用 IP 過濾」"))
+                        } else if next == saved && !next.enabled {
+                            Ok(())
+                        } else {
+                            // 開著時每次都重新讀取過濾檔（qBittorrent 的「重新載入過濾器」）。
+                            self.backend.execute(Command::SetIpFilter(next))
+                        }
+                    }
+                    _ => Ok(()),
+                };
+                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -4147,6 +4531,73 @@ mod tests {
         app.refresh();
         assert!(!app.categories.contains(&"Linux/新的".to_string()));
         assert!(app.categories.contains(&"Linux".to_string()));
+    }
+
+    #[test]
+    fn settings_pages_and_connection_settings() {
+        let mut app = app(10);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let page = |app: &App| match &app.dialog {
+            Some(Dialog::Settings(form)) => form.page,
+            _ => panic!("設定對話框關掉了"),
+        };
+        assert_eq!(page(&app), SettingsPage::Behavior);
+        // Ctrl+Tab／Ctrl+Shift+Tab 換頁（循環）。
+        let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL));
+        assert_eq!(page(&app), SettingsPage::Connection);
+        let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL | Modifiers::SHIFT));
+        let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL | Modifiers::SHIFT));
+        assert_eq!(page(&app), SettingsPage::Advanced);
+
+        // 「隨機」給 1024～65535 的埠。
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::RandomPort));
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        let port: u16 = form.connection.as_ref().unwrap().port.parse().unwrap();
+        assert!(port >= 1024);
+        // 不正確的值：對話框留著。
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::Port("70000".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))), "埠超過 65535");
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::Port("6881".into())));
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::MaxChecking("0".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))), "同時檢查至少 1 個");
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::MaxChecking("2".into())));
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::Pex(false)));
+        let _ = app.update(Message::SettingsConnection(ConnectionChange::PortForwarding(false)));
+        let _ = app.update(Message::SettingsConnectionLimits(false, "abc".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))), "連線數上限要是整數");
+        let _ = app.update(Message::SettingsConnectionLimits(false, "-1".into()));
+        let _ = app.update(Message::SettingsConnectionLimits(true, "40".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.backend.connection_limits(), Some(ConnectionLimits { global: None, per_torrent: Some(40) }));
+
+        let saved = app.backend.connection_settings().unwrap();
+        assert_eq!(
+            saved,
+            ConnectionSettings { port: Some(6881), port_forwarding: false, dht: true, pex: false, lsd: true, max_checking: 2, ..ConnectionSettings::default() }
+        );
+
+        // Proxy：選了類型就要有主機與正確的連接埠。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let proxy = |c: ProxyChange| Message::SettingsConnection(ConnectionChange::Proxy(c));
+        let _ = app.update(proxy(ProxyChange::Kind(ProxyKind::Http)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))), "沒有主機");
+        let _ = app.update(proxy(ProxyChange::Host(" proxy.example ".into())));
+        let _ = app.update(proxy(ProxyChange::Port("0".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::Settings(_))), "連接埠 0");
+        let _ = app.update(proxy(ProxyChange::Port("3128".into())));
+        let _ = app.update(proxy(ProxyChange::Rss(true)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let saved = app.backend.connection_settings().unwrap().proxy;
+        assert_eq!(saved.url().as_deref(), Some("http://proxy.example:3128"));
+        assert_eq!(saved.rss_url().as_deref(), Some("http://proxy.example:3128"));
+        assert_eq!(saved.general_url(), None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use iced::{Alignment, Element, Length};
 
 use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
-    ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
+    SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
 };
 use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
 use crate::model::TorrentId;
@@ -23,7 +23,7 @@ use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
 use super::widgets::{
-    body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, small_number, tip,
+    body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, small_number, tip, vline,
 };
 
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
@@ -541,8 +541,85 @@ fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a Sha
 }
 
 fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
+    let content: Col<'a, Message> = match form.page {
+        SettingsPage::Behavior => behavior_page(app),
+        SettingsPage::Connection => connection_page(app, form),
+        SettingsPage::BitTorrent => bittorrent_page(form),
+        SettingsPage::Rss => column![rss_settings(form)],
+        SettingsPage::Search => column![search_settings(form)],
+        SettingsPage::Advanced => column![
+            // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
+            check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
+            note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
+        ]
+        .spacing(size::SPACE_1),
+    };
+    // 左邊是頁面清單（同 qBittorrent 的選項對話框）；選取中的頁面用圖示＋accent 淡底，不只靠顏色。
+    let mut pages: Col<'a, Message> = column![].spacing(1.0);
+    for page in SettingsPage::ALL {
+        let selected = form.page == page;
+        let glyph = match page {
+            SettingsPage::Behavior => Icon::Settings,
+            SettingsPage::Connection => Icon::Wifi,
+            SettingsPage::BitTorrent => Icon::ArrowDownUp,
+            SettingsPage::Rss => Icon::Rss,
+            SettingsPage::Search => Icon::Search,
+            SettingsPage::Advanced => Icon::Gauge,
+        };
+        pages = pages.push(
+            button(
+                row![icon(glyph, size::ICON_SMALL, if selected { IconTone::Accent } else { IconTone::Secondary }), body(page.label())]
+                    .spacing(size::SPACE_2)
+                    .align_y(Alignment::Center)
+                    .height(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
+            .padding([0.0, size::SPACE_2])
+            .style(theme::sidebar_item(selected))
+            .on_press(Message::SettingsPage(page)),
+        );
+    }
+    let nav = column![pages, space().height(Length::Fill), note("Ctrl+Tab 換頁")]
+        .width(Length::Fixed(size::SETTINGS_NAV_WIDTH))
+        .height(Length::Fixed(SETTINGS_MAX_HEIGHT));
+
+    // 內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
+    let body = scrollable(container(content.spacing(size::SPACE_4)).padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }))
+        .height(Length::Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
+        ))
+        .style(theme::scrollbar);
+    frame_sized(
+        "設定",
+        row![nav, vline(), container(body).width(Length::Fill).height(Length::Fixed(SETTINGS_MAX_HEIGHT))]
+            .spacing(size::SPACE_4)
+            .into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
+        size::SETTINGS_DIALOG_WIDTH,
+    )
+}
+
+/// 區段標題。
+fn section_title(title: &str) -> Element<'_, Message> {
+    small(title).font(theme::FONT_UI_MEDIUM).style(theme::text_secondary).into()
+}
+
+/// 行為：外觀與關閉視窗（qBittorrent「選項 → 行為」）。
+fn behavior_page(app: &App) -> Col<'_, Message> {
     let s = app.settings;
-    let mut content: Col<'a, Message> = column![
+    // macOS 同 qBittorrent 沒有通知區域圖示，關閉視窗後從 Dock 叫回來。
+    let close_label = if cfg!(target_os = "macos") {
+        "關閉視窗時縮到 Dock（程式繼續在背景下載）"
+    } else {
+        "關閉視窗時縮到通知區域（程式繼續在背景下載）"
+    };
+    let mut tray = column![check(close_label, s.close_to_tray, Message::SetCloseToTray)].spacing(size::SPACE_1);
+    if !app.tray_available() {
+        tray = tray.push(small("目前桌面沒有通知區域可用，關閉視窗會直接結束程式").style(theme::text_secondary));
+    }
+    column![
         labeled(
             "主題",
             segment(vec![
@@ -559,82 +636,29 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             ]),
         ),
         check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
+        tray,
+        note("速度、下載等其他設定之後提供。"),
     ]
-    .spacing(size::SPACE_4);
+}
 
-    // 對照 qBittorrent 的「選項 → 行為 → 關閉 qBittorrent 到通知區域」。
-    // macOS 同 qBittorrent 沒有通知區域圖示，關閉視窗後從 Dock 叫回來。
-    let close_label = if cfg!(target_os = "macos") {
-        "關閉視窗時縮到 Dock（程式繼續在背景下載）"
-    } else {
-        "關閉視窗時縮到通知區域（程式繼續在背景下載）"
-    };
-    let mut tray = column![check(close_label, s.close_to_tray, Message::SetCloseToTray)]
-        .spacing(size::SPACE_1);
-    if !app.tray_available() {
-        tray = tray.push(small("目前桌面沒有通知區域可用，關閉視窗會直接結束程式").style(theme::text_secondary));
-    }
-    content = content.push(tray);
+/// 數字輸入框（設定頁共用的樣式）。
+fn setting_number<'a>(value: &'a str, placeholder: &'a str, on_input: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+        .style(theme::text_field)
+        .into()
+}
 
-    if let Some(queue) = &form.queue {
-        // 對照 qBittorrent 的「選項 → BitTorrent → Torrent 佇列」。
-        let limit = |name: &'a str, value: &'a str, which: QueueLimit| -> Element<'a, Message> {
-            let mut field = text_input("-1", value)
-                .on_submit(Message::DialogSubmit)
-                .font(theme::FONT_MONO)
-                .size(size::TEXT_BODY)
-                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-                .width(Length::Fixed(88.0))
-                .style(theme::text_field);
-            if queue.enabled {
-                field = field.on_input(move |text| Message::SettingsQueueLimit(which, text));
-            }
-            labeled(name, field.into())
-        };
-        content = content.push(
-            column![
-                small("佇列").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
-                check("啟用 torrent 佇列", queue.enabled, Message::SettingsQueueEnabled),
-                row![
-                    limit("同時下載", &queue.max_downloads, QueueLimit::Downloads),
-                    limit("同時上傳", &queue.max_uploads, QueueLimit::Uploads),
-                    limit("同時執行", &queue.max_active, QueueLimit::Active),
-                ]
-                .spacing(size::SPACE_3),
-                note("-1 表示不限制。「強制開始」的 torrent 不受佇列限制，也不算在上限裡。"),
-            ]
-            .spacing(size::SPACE_2),
-        );
-    }
-    if let Some((global, per_torrent)) = &form.upload_slots {
-        // 對照 qBittorrent 的「選項 → 連線 → 連線限制」裡的上傳名額（預設 20、每個 torrent 4）。
-        let slot = |name: &'a str, value: &'a str, per: bool| -> Element<'a, Message> {
-            labeled(
-                name,
-                text_input("-1", value)
-                    .on_input(move |text| Message::SettingsUploadSlots(per, text))
-                    .on_submit(Message::DialogSubmit)
-                    .font(theme::FONT_MONO)
-                    .size(size::TEXT_BODY)
-                    .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-                    .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
-                    .style(theme::text_field)
-                    .into(),
-            )
-        };
-        content = content.push(
-            column![
-                small("上傳名額").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
-                row![slot("全部最多同時上傳給", global, false), slot("每個 torrent 最多", per_torrent, true)]
-                    .spacing(size::SPACE_3),
-                note("同時上傳給幾個 peer；每 15 秒重新挑選，優先給傳最多資料給我們的 peer。-1 表示不限制。"),
-            ]
-            .spacing(size::SPACE_2),
-        );
-    }
+/// 連線（qBittorrent「選項 → 連線」）：協定、監聽埠、連線限制。
+fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
+    let mut page: Col<'a, Message> = column![];
     if let Some(protocol) = form.peer_protocol {
-        // 對照 qBittorrent 的「選項 → 連線 → 對等連線協定」。
-        content = content.push(labeled(
+        page = page.push(labeled(
             "和 peer 連線用的協定",
             column![
                 segment(vec![
@@ -651,9 +675,181 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .into(),
         ));
     }
+    if let Some(c) = &form.connection {
+        use crate::app::ConnectionChange as C;
+        let current = match app.backend.listen_port() {
+            Some(port) => format!("目前使用的連接埠：{port}。變更後要重新啟動 qbt-rs 才會生效。"),
+            None => "變更後要重新啟動 qbt-rs 才會生效。".to_string(),
+        };
+        page = page.push(
+            column![
+                section_title("監聽埠"),
+                labeled(
+                    "用於連入連線的連接埠",
+                    row![
+                        setting_number(&c.port, "51413", |v| Message::SettingsConnection(C::Port(v))),
+                        secondary_button("隨機", Some(Message::SettingsConnection(C::RandomPort))),
+                    ]
+                    .spacing(size::SPACE_2)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ),
+                check_box(
+                    "使用 UPnP / NAT-PMP 在路由器上轉送連接埠",
+                    c.port_forwarding,
+                    Some(Box::new(|v| Message::SettingsConnection(C::PortForwarding(v)))),
+                ),
+                note(current),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
+    if let Some((global, per_torrent)) = &form.upload_slots {
+        // qBittorrent 的「連線限制」：連線數（預設 500、每個 torrent 100）與上傳名額（20、4）。
+        let mut limits = column![section_title("連線限制")].spacing(size::SPACE_2);
+        if let Some((conn_global, conn_per)) = &form.connection_limits {
+            limits = limits.push(
+                row![
+                    labeled("全部最多連線數", setting_number(conn_global, "-1", |v| Message::SettingsConnectionLimits(false, v))),
+                    labeled("每個 torrent 最多連線數", setting_number(conn_per, "-1", |v| Message::SettingsConnectionLimits(true, v))),
+                ]
+                .spacing(size::SPACE_3),
+            );
+        }
+        limits = limits
+            .push(
+                row![
+                    labeled("全部最多同時上傳給", setting_number(global, "-1", |v| Message::SettingsUploadSlots(false, v))),
+                    labeled("每個 torrent 最多同時上傳給", setting_number(per_torrent, "-1", |v| Message::SettingsUploadSlots(true, v))),
+                ]
+                .spacing(size::SPACE_3),
+            )
+            .push(note("上傳名額：同時上傳給幾個 peer，每 15 秒重新挑選，優先給傳最多資料給我們的 peer。-1 表示不限制；調低連線數時，已經連上的不會斷線。"));
+        page = page.push(limits);
+    }
+    if let Some(c) = &form.connection {
+        page = page.push(proxy_section(&c.proxy));
+    }
+    if let Some(f) = &form.ip_filter {
+        page = page.push(ip_filter_section(app, f));
+    }
+    page
+}
+
+/// IP 過濾（qBittorrent「選項 → 連線 → IP 過濾」與「手動封鎖的 IP 位址」）。
+fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Element<'a, Message> {
+    use crate::app::IpFilterChange as F;
+    let mut path = text_input("/home/使用者/ipfilter.dat", &f.path)
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    if f.enabled {
+        path = path.on_input(|v| Message::SettingsIpFilter(F::Path(v)));
+    }
+    let banned = iced::widget::text_editor(&f.banned.0)
+        .placeholder("203.0.113.7")
+        .font(theme::FONT_MONO)
+        .size(size::TEXT_TABLE)
+        .padding([size::SPACE_1, size::SPACE_2])
+        .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
+        .style(theme::text_area)
+        .on_action(|a| Message::SettingsIpFilter(F::Banned(a)));
+    let mut col = column![
+        section_title("IP 過濾"),
+        check_box("啟用 IP 過濾", f.enabled, Some(Box::new(|v| Message::SettingsIpFilter(F::Enabled(v))))),
+        labeled("過濾檔的路徑（.dat、.p2p、.p2b）", path.into()),
+    ]
+    .spacing(size::SPACE_2);
+    if let Some(status) = app.backend.ip_filter_status() {
+        col = col.push(note(format!("目前：{status}")));
+    }
+    col.push(labeled("手動封鎖的 IP 位址（一行一個；不受上面的開關影響）", banned.into()))
+        .push(note("按「完成」後馬上生效，開啟時每次都會重新讀取過濾檔；已經連上的被封鎖使用者會斷線。"))
+        .into()
+}
+
+/// Proxy 伺服器（qBittorrent「選項 → 連線 → Proxy 伺服器」）。類型是「不使用」時其他欄位都停用。
+fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
+    use crate::app::{ConnectionChange as C, ProxyChange as P};
+    use crate::net::ProxyKind;
+    fn msg(change: P) -> Message {
+        Message::SettingsConnection(C::Proxy(change))
+    }
+    let on = p.kind != ProxyKind::None;
+    let field = |placeholder: &'static str, value: &str, mono: bool, secure: bool, on_input: Option<fn(String) -> P>, width: Option<f32>| {
+        let mut input = text_input(placeholder, value)
+            .on_submit(Message::DialogSubmit)
+            .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .secure(secure)
+            .style(theme::text_field);
+        if let Some(width) = width {
+            input = input.width(Length::Fixed(width));
+        }
+        if let Some(f) = on_input {
+            input = input.on_input(move |v| msg(f(v)));
+        }
+        Element::from(input)
+    };
+    let enabled = |f: fn(String) -> P| on.then_some(f);
+    let toggle = |caption: &'static str, value: bool, active: bool, f: fn(bool) -> P| {
+        check_box(caption, value, active.then(|| Box::new(move |v| msg(f(v))) as Box<dyn Fn(bool) -> Message>))
+    };
+    let auth_on = on && p.auth;
+    let mut col = column![
+        section_title("Proxy 伺服器"),
+        labeled(
+            "類型",
+            segment(ProxyKind::ALL.into_iter().map(|k| (k.label(), p.kind == k, msg(P::Kind(k)))).collect()),
+        ),
+        row![
+            container(labeled("主機", field("127.0.0.1", &p.host, true, false, enabled(P::Host), None))).width(Length::Fill),
+            labeled("連接埠", field("8080", &p.port, true, false, enabled(P::Port), Some(size::SHARE_VALUE_WIDTH))),
+        ]
+        .spacing(size::SPACE_3),
+        toggle("透過 proxy 查詢主機名稱（SOCKS5）", p.hostname_lookup, on && p.kind == ProxyKind::Socks5, P::HostnameLookup),
+        toggle("需要驗證", p.auth, on, P::Auth),
+        row![
+            container(labeled("使用者名稱", field("", &p.username, false, false, auth_on.then_some(P::Username as fn(String) -> P), None))).width(Length::Fill),
+            container(labeled("密碼", field("", &p.password, false, true, auth_on.then_some(P::Password as fn(String) -> P), None))).width(Length::Fill),
+        ]
+        .spacing(size::SPACE_3),
+        note("注意：密碼以未加密的方式儲存（同 qBittorrent）。"),
+        toggle("用於 BitTorrent（tracker）", p.bittorrent, on, P::BitTorrent),
+    ]
+    .spacing(size::SPACE_2);
+    col = col.push(
+        container(toggle("peer 連線也用 proxy（否則只用於 tracker）", p.peers, on && p.bittorrent, P::Peers))
+            .padding(iced::Padding { left: size::SPACE_6, ..iced::Padding::ZERO }),
+    );
+    col.push(toggle("用於 RSS", p.rss, on, P::Rss))
+        .push(toggle("用於一般用途（搜尋外掛、tracker 清單、GeoIP 資料庫）", p.general, on, P::General))
+        .push(note("DHT 與 UDP tracker 不經過 proxy。BitTorrent 的部分重新啟動 qbt-rs 後生效；RSS 與一般用途馬上生效。"))
+        .into()
+}
+
+/// BitTorrent（qBittorrent「選項 → BitTorrent」）：隱私、加密、檢查、佇列、做種限制。
+fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
+    let mut page: Col<'_, Message> = column![];
+    if let Some(c) = &form.connection {
+        use crate::app::ConnectionChange as C;
+        page = page.push(
+            column![
+                section_title("隱私"),
+                check_box("啟用 DHT（不靠 tracker 尋找使用者的網路）", c.dht, Some(Box::new(|v| Message::SettingsConnection(C::Dht(v))))),
+                check_box("啟用 Peer 交換（PeX），向連線中的使用者交換彼此知道的使用者", c.pex, Some(Box::new(|v| Message::SettingsConnection(C::Pex(v))))),
+                check_box("啟用區域網路的使用者探索（LSD）", c.lsd, Some(Box::new(|v| Message::SettingsConnection(C::Lsd(v))))),
+                check_box("啟用匿名模式", c.anonymous, Some(Box::new(|v| Message::SettingsConnection(C::Anonymous(v))))),
+                note("私人 torrent 一律不使用 DHT、PeX、LSD。匿名模式（同 libtorrent）：不告訴其他使用者用戶端的名稱與版本，對公開 torrent 的 tracker 與 HTTP 來源用通用的 User-Agent；IP 位址仍然看得到，要隱藏請搭配 proxy。變更後要重新啟動 qbt-rs 才會生效。"),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
     if let Some(mode) = form.encryption {
-        // 對照 qBittorrent 的「選項 → BitTorrent → 加密模式」。
-        content = content.push(labeled(
+        page = page.push(labeled(
             "協定加密",
             column![
                 segment(
@@ -668,33 +864,85 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .into(),
         ));
     }
-    // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
-    content = content.push(
-        column![
-            check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
-            note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
-        ]
-        .spacing(size::SPACE_1),
-    );
-    if let Some(limits) = &form.share_limits {
-        content = content.push(seeding_limits(limits));
+    if let Some(c) = &form.connection {
+        use crate::app::ConnectionChange as C;
+        page = page.push(labeled(
+            "同時檢查的 torrent 數",
+            column![
+                setting_number(&c.max_checking, "1", |v| Message::SettingsConnection(C::MaxChecking(v))),
+                note("新增或重新檢查時，同時檢查檔案的 torrent 數。變更後要重新啟動 qbt-rs 才會生效。"),
+            ]
+            .spacing(size::SPACE_1)
+            .into(),
+        ));
     }
-    content = content.push(rss_settings(form));
-    content = content.push(search_settings(form));
-    content = content.push(note("速度、BitTorrent 等其他引擎設定之後提供。"));
-
-    // 項目越來越多，內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
-    let body = scrollable(container(content).padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }))
-        .height(Length::Shrink)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
-        ))
-        .style(theme::scrollbar);
-    frame(
-        "設定",
-        container(body).max_height(SETTINGS_MAX_HEIGHT).into(),
-        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
-    )
+    if let Some(queue) = &form.queue {
+        let field = |name: &'static str, value: &str, which: QueueLimit| -> Element<'_, Message> {
+            let mut input = text_input("-1", value)
+                .on_submit(Message::DialogSubmit)
+                .font(theme::FONT_MONO)
+                .size(size::TEXT_BODY)
+                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+                .style(theme::text_field);
+            if queue.enabled {
+                input = input.on_input(move |text| Message::SettingsQueueLimit(which, text));
+            }
+            labeled(name, input.into())
+        };
+        page = page.push(
+            column![
+                section_title("佇列"),
+                check("啟用 torrent 佇列", queue.enabled, Message::SettingsQueueEnabled),
+                row![
+                    field("同時下載", &queue.max_downloads, QueueLimit::Downloads),
+                    field("同時上傳", &queue.max_uploads, QueueLimit::Uploads),
+                    field("同時執行", &queue.max_active, QueueLimit::Active),
+                ]
+                .spacing(size::SPACE_3),
+                note("-1 表示不限制。「強制開始」的 torrent 不受佇列限制，也不算在上限裡。"),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
+    if let Some(limits) = &form.share_limits {
+        page = page.push(seeding_limits(limits));
+    }
+    if let Some(auto) = &form.auto_trackers {
+        // 對照 qBittorrent「選項 → BitTorrent」最下面的兩個核取方塊。
+        use crate::app::AutoTrackersChange as A;
+        let mut list = iced::widget::text_editor(&auto.list.0)
+            .placeholder("udp://tracker.example.org:6969/announce")
+            .font(theme::FONT_MONO)
+            .size(size::TEXT_TABLE)
+            .padding([size::SPACE_1, size::SPACE_2])
+            .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
+            .style(theme::text_area);
+        if auto.enabled {
+            list = list.on_action(|a| Message::SettingsAutoTrackers(A::List(a)));
+        }
+        let mut url = text_input("https://example.org/trackers.txt", &auto.url)
+            .on_submit(Message::DialogSubmit)
+            .font(theme::FONT_MONO)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::text_field);
+        if auto.from_url_enabled {
+            url = url.on_input(|v| Message::SettingsAutoTrackers(A::Url(v)));
+        }
+        page = page.push(
+            column![
+                section_title("自動新增 tracker"),
+                check_box("自動新增這些 tracker 到新的下載", auto.enabled, Some(Box::new(|v| Message::SettingsAutoTrackers(A::Enabled(v))))),
+                list,
+                check_box("自動從網址下載 tracker 清單，加到新的下載", auto.from_url_enabled, Some(Box::new(|v| Message::SettingsAutoTrackers(A::FromUrl(v))))),
+                url,
+                note("一行一個網址。只加到之後新增的 torrent，私人 torrent 不加；網址的清單每 24 小時重新下載一次。"),
+            ]
+            .spacing(size::SPACE_2),
+        );
+    }
+    page
 }
 
 /// 設定對話框內容區的最大高度（超過就捲動）。
@@ -709,13 +957,6 @@ fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
     fn set(c: SearchSettingChange) -> Message {
         Message::Search(SearchMessage::Setting(c))
     }
-    let proxy = text_input("http://127.0.0.1:8080 或 socks5://127.0.0.1:1080", &s.proxy)
-        .on_input(move |v| set(SearchSettingChange::Proxy(v)))
-        .on_submit(Message::DialogSubmit)
-        .font(theme::FONT_MONO)
-        .size(size::TEXT_BODY)
-        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-        .style(theme::text_field);
     let mut col = column![
         small("搜尋").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
         labeled("保留幾筆搜尋紀錄（0 表示不保存）", number_field(&s.history_length, |v| set(SearchSettingChange::HistoryLength(v)))),
@@ -725,7 +966,8 @@ fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
     if s.store_tabs {
         col = col.push(check("連同搜尋結果一起記住", s.store_results, |v| set(SearchSettingChange::StoreResults(v))));
     }
-    col.push(labeled("搜尋外掛使用的 proxy（留空表示不用）", proxy.into())).into()
+    // 搜尋外掛的 proxy 同 qBittorrent：用「連線」頁的 proxy（一般用途）。
+    col.into()
 }
 
 fn rss_settings(form: &SettingsForm) -> Element<'_, Message> {

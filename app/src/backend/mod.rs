@@ -28,6 +28,7 @@ use std::fmt;
 
 pub use queue::QueueSettings;
 pub use crate::model::share_limits::ShareLimits;
+pub use crate::net::{ProxyKind, ProxySettings};
 
 /// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,6 +135,99 @@ pub enum AddSource {
     Url(String),
     /// 本機的 .torrent 檔路徑。
     File(String),
+}
+
+/// 連線與 BitTorrent 的設定（qBittorrent「選項 → 連線」「BitTorrent」），下次啟動才生效（同
+/// qBittorrent：librqbit 的監聽、DHT、LSD 都在建立 session 時決定；qBittorrent 的 PeX 也要重新啟動）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    /// 監聽埠；`None` 是還沒決定（第一次啟動時隨機挑一個並記住，同 qBittorrent 的 -1）。
+    pub port: Option<u16>,
+    /// 用 UPnP／NAT-PMP 在路由器上轉送連接埠（qBittorrent 預設開啟）。
+    pub port_forwarding: bool,
+    pub dht: bool,
+    /// Peer 交換（PeX）。
+    pub pex: bool,
+    /// 區域網路的 peer 探索（LSD）。
+    pub lsd: bool,
+    /// 同時檢查幾個 torrent（qBittorrent `MaxActiveCheckingTorrents`，預設 1）。
+    pub max_checking: u32,
+    /// 匿名模式（qBittorrent「啟用匿名模式」，預設關閉；同 libtorrent 的 anonymous_mode）。
+    pub anonymous: bool,
+    /// Proxy 伺服器（BitTorrent 的部分下次啟動生效；RSS 與一般用途馬上生效）。
+    pub proxy: ProxySettings,
+}
+
+impl Default for ConnectionSettings {
+    fn default() -> Self {
+        ConnectionSettings {
+            port: None,
+            port_forwarding: true,
+            dht: true,
+            pex: true,
+            lsd: true,
+            max_checking: 1,
+            anonymous: false,
+            proxy: ProxySettings::default(),
+        }
+    }
+}
+
+/// 最多幾個 peer 連線（`None` 不限制），預設同 qBittorrent：全部 500、每個 torrent 100。馬上生效；
+/// 調低時已經連上的不會斷線，新的連線等數量低於上限才建立。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectionLimits {
+    pub global: Option<u32>,
+    pub per_torrent: Option<u32>,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        ConnectionLimits { global: Some(500), per_torrent: Some(100) }
+    }
+}
+
+/// 自動加到新下載的 tracker（qBittorrent「選項 → BitTorrent」的「自動新增這些 tracker 到新的下載」與
+/// 「自動從網址新增 tracker 到新的下載」）。馬上生效，只影響之後新增的 torrent；私人 torrent 不加。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoTrackers {
+    pub enabled: bool,
+    /// 一行一個網址；空行分隔層級（同 qBittorrent，不過 librqbit 不分層級）。
+    pub list: String,
+    pub from_url_enabled: bool,
+    /// tracker 清單的網址，每 24 小時重新下載一次。
+    pub url: String,
+}
+
+impl AutoTrackers {
+    /// 要加的 tracker（不含空行與重複的）。`from_url` 是從網址下載到的清單。
+    pub fn trackers(&self, from_url: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |line: &str| {
+            let line = line.trim();
+            if !line.is_empty() && !out.iter().any(|t| t == line) {
+                out.push(line.to_string());
+            }
+        };
+        if self.enabled {
+            self.list.lines().for_each(&mut push);
+        }
+        if self.from_url_enabled {
+            from_url.iter().for_each(|t| push(t));
+        }
+        out
+    }
+}
+
+/// IP 過濾（qBittorrent「選項 → 連線 → IP 過濾」與「手動封鎖的 IP 位址」）。馬上生效，已經連上的
+/// 符合的 peer 會斷線。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IpFilterSettings {
+    pub enabled: bool,
+    /// .dat、.p2p 或 .p2b 檔的路徑。
+    pub path: String,
+    /// 手動封鎖的 IP（不受「啟用」影響，同 qBittorrent）。
+    pub banned: Vec<String>,
 }
 
 /// 同時上傳給幾個 peer（`None` 不限制），預設同 qBittorrent：全部 20、每個 torrent 4。
@@ -248,6 +342,14 @@ pub enum Command {
     SetGlobalShareLimits(ShareLimits),
     /// 分類的分享限制（qBittorrent「編輯分類」裡的分享限制）；「預設」的項目用父分類或全域的。
     SetCategoryShareLimits { category: String, limits: ShareLimits },
+    /// 連線與 BitTorrent 的設定（下次啟動生效）。
+    SetConnectionSettings(ConnectionSettings),
+    /// 自動加到新下載的 tracker。
+    SetAutoTrackers(AutoTrackers),
+    /// IP 過濾與手動封鎖的 IP。
+    SetIpFilter(IpFilterSettings),
+    /// 連線數上限（qBittorrent「選項 → 連線 → 連線限制」）。
+    SetConnectionLimits(ConnectionLimits),
     /// 上傳名額（qBittorrent「選項 → 連線 → 連線限制」）：同時上傳給幾個 peer；`None` 不限制。
     SetUploadSlots(UploadSlots),
     /// 和 peer 連線用的協定（重新啟動後生效）。
@@ -403,6 +505,36 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 每個分類自己的分享限制（沒列出的分類每一項都是「預設」）；後端不支援時回傳 `None`。
     fn category_share_limits(&self) -> Option<std::collections::HashMap<String, ShareLimits>> {
+        None
+    }
+
+    /// 這次執行實際在用的監聽埠；還沒啟動或沒有監聽時回傳 `None`。
+    fn listen_port(&self) -> Option<u16> {
+        None
+    }
+
+    /// 連線與 BitTorrent 的設定（儲存的值，下次啟動生效）；後端不支援時回傳 `None`。
+    fn connection_settings(&self) -> Option<ConnectionSettings> {
+        None
+    }
+
+    /// IP 過濾的設定；後端不支援時回傳 `None`。
+    fn ip_filter(&self) -> Option<IpFilterSettings> {
+        None
+    }
+
+    /// IP 過濾目前的狀態（例如「已封鎖 1,234 個範圍」或讀檔失敗的說明）。
+    fn ip_filter_status(&self) -> Option<String> {
+        None
+    }
+
+    /// 自動加到新下載的 tracker；後端不支援時回傳 `None`。
+    fn auto_trackers(&self) -> Option<AutoTrackers> {
+        None
+    }
+
+    /// 連線數上限；後端不支援時回傳 `None`。
+    fn connection_limits(&self) -> Option<ConnectionLimits> {
         None
     }
 
