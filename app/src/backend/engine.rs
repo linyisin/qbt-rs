@@ -42,7 +42,7 @@ use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
     AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
     PreviewFuture, ProxyKind, ProxySettings, Revision, TorrentBackend, TorrentPreview, UploadSlots, AutoTrackers,
-    ConnectionLimits, ConnectionSettings, IpFilterSettings,
+    ConnectionLimits, ConnectionSettings, IpFilterSettings, ScheduleDays, SpeedSchedule, SpeedSettings,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
@@ -373,6 +373,13 @@ struct State {
     /// 自動加到新下載的 tracker，以及上次從網址下載到的清單。
     auto_trackers: AutoTrackers,
     trackers_from_url: Vec<String>,
+    /// 替代速率的排程、上次看到的時段狀態（`None`：剛開啟，下一次輪詢照目前的時段設定）、
+    /// 全域速率限制的套用範圍。
+    scheduler: bool,
+    schedule: SpeedSchedule,
+    scheduled_alt: Option<bool>,
+    limit_utp: bool,
+    limit_lan: bool,
     /// IP 過濾的設定與上次套用的結果。
     ip_filter: IpFilterSettings,
     ip_filter_status: Option<String>,
@@ -762,6 +769,7 @@ impl LibrqbitBackend {
         let connection_limits = load_connection_limits(store.as_ref());
         let auto_trackers = load_auto_trackers(store.as_ref());
         let ip_filter = load_ip_filter(store.as_ref());
+        let speed = load_speed_extras(store.as_ref());
         let trackers_from_url = std::fs::read_to_string(config.data_dir.join(TRACKERS_FROM_URL_FILE))
             .map(|text| parse_tracker_list(&text))
             .unwrap_or_default();
@@ -806,6 +814,11 @@ impl LibrqbitBackend {
             trackers_from_url,
             ip_filter,
             ip_filter_status: None,
+            scheduler: speed.scheduler,
+            schedule: speed.schedule,
+            scheduled_alt: None,
+            limit_utp: speed.limit_utp,
+            limit_lan: speed.limit_lan,
             pending_ops: HashSet::new(),
             priorities_applied: HashSet::new(),
             rates: HashMap::new(),
@@ -842,10 +855,19 @@ impl LibrqbitBackend {
                     }
                     let api = Api::new(Arc::clone(&session), None);
                     if task.engine.set(Engine { session, api }).is_ok() {
-                        let (limits, pending, slots, connections) = {
+                        let (limits, pending, slots, connections, scope) = {
                             let mut state = task.lock();
-                            (state.limits, std::mem::take(&mut state.pending_adds), state.upload_slots, state.connection_limits)
+                            (
+                                state.limits,
+                                std::mem::take(&mut state.pending_adds),
+                                state.upload_slots,
+                                state.connection_limits,
+                                (state.limit_utp, state.limit_lan),
+                            )
                         };
+                        if let Some(engine) = task.engine.get() {
+                            engine.session.set_rate_limit_scope(scope.0, scope.1);
+                        }
                         task.apply_limits(limits);
                         task.apply_upload_slots(slots);
                         task.apply_connection_limits(connections);
@@ -893,6 +915,18 @@ impl LibrqbitBackend {
 
     /// 讀取 librqbit 的狀態，更新快取的快照（只有內容真的改變的才會換新的版本號）。
     fn refresh(&self, engine: &Engine, state: &mut State) {
+        // ── 0. 替代速率的排程（qBittorrent `BandwidthScheduler`：只在進出時段時切換） ──
+        if state.scheduler {
+            let local = chrono::Local::now().naive_local();
+            let schedule = state.schedule;
+            if let Some(alt) = schedule.transition(&mut state.scheduled_alt, local.date(), local.time()) {
+                if state.limits.alt_enabled != alt {
+                    state.limits.alt_enabled = alt;
+                    state.persist(|store| store.set_setting("alt_speed_enabled", u8::from(alt)));
+                    self.shared.apply_limits(state.limits);
+                }
+            }
+        }
         let now = Instant::now();
         let tick = state.last_tick.map(|t| now.saturating_duration_since(t)).filter(|d| *d <= MAX_TICK);
         state.last_tick = Some(now);
@@ -1604,6 +1638,29 @@ fn load_auto_trackers(store: Option<&MetadataStore>) -> AutoTrackers {
     }
 }
 
+/// 速度設定裡 `Limits` 以外的部分（排程與套用範圍）。
+fn load_speed_extras(store: Option<&MetadataStore>) -> SpeedSettings {
+    let d = SpeedSettings::default();
+    let Some(store) = store else {
+        return d;
+    };
+    let flag = |key: &str, default: bool| store.setting::<u8>(key).map(|v| v == 1).unwrap_or(default);
+    let time = |key: &str, default| {
+        store.setting::<String>(key).and_then(|t| crate::model::speed_schedule::parse_time(&t)).unwrap_or(default)
+    };
+    SpeedSettings {
+        scheduler: flag("scheduler_enabled", d.scheduler),
+        schedule: SpeedSchedule {
+            start: time("scheduler_start", d.schedule.start),
+            end: time("scheduler_end", d.schedule.end),
+            days: store.setting::<u8>("scheduler_days").map(ScheduleDays::from_code).unwrap_or(d.schedule.days),
+        },
+        limit_utp: flag("limit_utp", d.limit_utp),
+        limit_lan: flag("limit_lan", d.limit_lan),
+        ..d
+    }
+}
+
 /// 連線數上限存在 settings 表；-1（或 0）表示不限制（同 qBittorrent 的 MaxConnections）。
 fn load_connection_limits(store: Option<&MetadataStore>) -> ConnectionLimits {
     let defaults = ConnectionLimits::default();
@@ -2195,6 +2252,20 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().ip_filter.clone())
     }
 
+    fn speed_settings(&self) -> Option<SpeedSettings> {
+        let s = self.shared.lock();
+        Some(SpeedSettings {
+            download: s.limits.download,
+            upload: s.limits.upload,
+            alt_download: s.limits.alt_download,
+            alt_upload: s.limits.alt_upload,
+            scheduler: s.scheduler,
+            schedule: s.schedule,
+            limit_utp: s.limit_utp,
+            limit_lan: s.limit_lan,
+        })
+    }
+
     fn ip_filter_status(&self) -> Option<String> {
         self.shared.lock().ip_filter_status.clone()
     }
@@ -2325,6 +2396,41 @@ impl TorrentBackend for LibrqbitBackend {
                 let mut state = self.shared.lock();
                 state.persist(|store| save_connection_settings(store, &settings));
                 state.connection = settings;
+                Ok(())
+            }
+            Command::SetSpeedSettings(speed) => {
+                let mut state = self.shared.lock();
+                state.limits.download = speed.download;
+                state.limits.upload = speed.upload;
+                state.limits.alt_download = speed.alt_download;
+                state.limits.alt_upload = speed.alt_upload;
+                // 剛開啟（或改了時段）：下一次輪詢照目前的時段設定一次。
+                if !state.scheduler || state.schedule != speed.schedule {
+                    state.scheduled_alt = None;
+                }
+                state.scheduler = speed.scheduler;
+                state.schedule = speed.schedule;
+                state.limit_utp = speed.limit_utp;
+                state.limit_lan = speed.limit_lan;
+                state.persist(|store| {
+                    store.set_setting("download_limit", speed.download)?;
+                    store.set_setting("upload_limit", speed.upload)?;
+                    store.set_setting("alt_download_limit", speed.alt_download)?;
+                    store.set_setting("alt_upload_limit", speed.alt_upload)?;
+                    store.set_setting("scheduler_enabled", u8::from(speed.scheduler))?;
+                    store.set_setting("scheduler_start", crate::model::speed_schedule::format_time(speed.schedule.start))?;
+                    store.set_setting("scheduler_end", crate::model::speed_schedule::format_time(speed.schedule.end))?;
+                    store.set_setting("scheduler_days", speed.schedule.days.to_code())?;
+                    store.set_setting("limit_utp", u8::from(speed.limit_utp))?;
+                    store.set_setting("limit_lan", u8::from(speed.limit_lan))
+                });
+                let limits = state.limits;
+                drop(state);
+                self.shared.apply_limits(limits);
+                if let Some(engine) = self.shared.engine.get() {
+                    engine.session.set_rate_limit_scope(speed.limit_utp, speed.limit_lan);
+                }
+                self.reschedule();
                 Ok(())
             }
             Command::SetIpFilter(filter) => {
@@ -2607,6 +2713,22 @@ impl TorrentBackend for LibrqbitBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_extras_round_trip_through_settings() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        assert_eq!(load_speed_extras(Some(&store)), SpeedSettings::default(), "沒存過：預設值");
+        store.set_setting("scheduler_enabled", 1).unwrap();
+        store.set_setting("scheduler_start", "22:00").unwrap();
+        store.set_setting("scheduler_end", "壞掉").unwrap();
+        store.set_setting("scheduler_days", 9).unwrap();
+        store.set_setting("limit_lan", 0).unwrap();
+        let s = load_speed_extras(Some(&store));
+        assert!(s.scheduler && s.limit_utp && !s.limit_lan);
+        assert_eq!(crate::model::speed_schedule::format_time(s.schedule.start), "22:00");
+        assert_eq!(s.schedule.end, SpeedSchedule::default().end, "格式不對時用預設值");
+        assert_eq!(s.schedule.days, ScheduleDays::Sunday);
+    }
 
     #[test]
     fn xdg_download_dir() {

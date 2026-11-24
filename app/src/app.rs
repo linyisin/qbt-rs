@@ -40,7 +40,7 @@ use crate::backend::mock::MockBackend;
 use crate::backend::{
     AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, IpFilterSettings, ProxyKind,
     ProxySettings, ConnectionSettings, EncryptionMode, PeerProtocol,
-    QueueSettings, Revision, TorrentBackend, TorrentPreview, UploadSlots,
+    QueueSettings, Revision, ScheduleDays, SpeedSettings, TorrentBackend, TorrentPreview, UploadSlots,
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
@@ -359,6 +359,7 @@ pub enum SettingsPage {
     #[default]
     Behavior,
     Connection,
+    Speed,
     BitTorrent,
     Rss,
     Search,
@@ -366,9 +367,10 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::Behavior,
         SettingsPage::Connection,
+        SettingsPage::Speed,
         SettingsPage::BitTorrent,
         SettingsPage::Rss,
         SettingsPage::Search,
@@ -379,6 +381,7 @@ impl SettingsPage {
         match self {
             SettingsPage::Behavior => "行為",
             SettingsPage::Connection => "連線",
+            SettingsPage::Speed => "速度",
             SettingsPage::BitTorrent => "BitTorrent",
             SettingsPage::Rss => "RSS",
             SettingsPage::Search => "搜尋",
@@ -406,6 +409,81 @@ pub struct ConnectionForm {
     pub max_checking: String,
     pub anonymous: bool,
     pub proxy: ProxyForm,
+}
+
+/// 設定頁「速度」的輸入內容：速率以 KiB/s 為單位存成文字（0 表示不限制），時間是「HH:MM」。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeedForm {
+    pub download: String,
+    pub upload: String,
+    pub alt_download: String,
+    pub alt_upload: String,
+    pub scheduler: bool,
+    pub start: String,
+    pub end: String,
+    pub days: ScheduleDays,
+    pub limit_utp: bool,
+    pub limit_lan: bool,
+}
+
+impl SpeedForm {
+    fn from_settings(s: &SpeedSettings) -> Self {
+        let kib = |bps: u64| (bps / 1024).to_string();
+        use crate::model::speed_schedule::format_time;
+        SpeedForm {
+            download: kib(s.download),
+            upload: kib(s.upload),
+            alt_download: kib(s.alt_download),
+            alt_upload: kib(s.alt_upload),
+            scheduler: s.scheduler,
+            start: format_time(s.schedule.start),
+            end: format_time(s.schedule.end),
+            days: s.schedule.days,
+            limit_utp: s.limit_utp,
+            limit_lan: s.limit_lan,
+        }
+    }
+
+    /// 檢查輸入並換成設定；有錯時回傳要顯示的錯誤。
+    pub fn to_settings(&self) -> Result<SpeedSettings, BackendError> {
+        use crate::model::speed_schedule::{parse_time, SpeedSchedule};
+        let rate = |text: &str| -> Result<u64, BackendError> {
+            match text.trim() {
+                "" | "∞" => Ok(0),
+                t => t.parse::<u64>().ok().and_then(|v| v.checked_mul(1024)).ok_or_else(|| {
+                    BackendError::new("速率限制必須是整數", "請輸入 0 以上的數字（單位 KiB/s），0 表示不限制")
+                }),
+            }
+        };
+        let time = |text: &str| {
+            parse_time(text).ok_or_else(|| BackendError::new("排程的時間格式不正確", "請用 24 小時制的「時:分」，例如 08:00 或 22:30"))
+        };
+        Ok(SpeedSettings {
+            download: rate(&self.download)?,
+            upload: rate(&self.upload)?,
+            alt_download: rate(&self.alt_download)?,
+            alt_upload: rate(&self.alt_upload)?,
+            scheduler: self.scheduler,
+            schedule: SpeedSchedule { start: time(&self.start)?, end: time(&self.end)?, days: self.days },
+            limit_utp: self.limit_utp,
+            limit_lan: self.limit_lan,
+        })
+    }
+}
+
+/// 設定頁「速度」的變更。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpeedChange {
+    Download(String),
+    Upload(String),
+    AltDownload(String),
+    AltUpload(String),
+    Scheduler(bool),
+    Start(String),
+    End(String),
+    Days(ScheduleDays),
+    LimitUtp(bool),
+    LimitLan(bool),
 }
 
 /// 設定頁「Proxy 伺服器」的輸入內容（連接埠先存成文字）。
@@ -569,6 +647,8 @@ pub struct SettingsForm {
     pub auto_trackers: Option<Box<AutoTrackersForm>>,
     /// IP 過濾；後端不支援時是 `None`。
     pub ip_filter: Option<Box<IpFilterForm>>,
+    /// 速度；後端不支援時是 `None`。
+    pub speed: Option<Box<SpeedForm>>,
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -719,6 +799,7 @@ pub enum Message {
     SettingsAutoTrackers(AutoTrackersChange),
     SettingsIpFilter(IpFilterChange),
     SettingsConnection(ConnectionChange),
+    SettingsSpeed(SpeedChange),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
     /// 連線數上限：`true` 是每個 torrent，`false` 是全部。
@@ -1575,6 +1656,22 @@ impl App {
             Message::SettingsPage(page) => {
                 if let Some(Dialog::Settings(form)) = &mut self.dialog {
                     form.page = page;
+                }
+            }
+            Message::SettingsSpeed(change) => {
+                if let Some(Dialog::Settings(SettingsForm { speed: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        SpeedChange::Download(v) => form.download = v,
+                        SpeedChange::Upload(v) => form.upload = v,
+                        SpeedChange::AltDownload(v) => form.alt_download = v,
+                        SpeedChange::AltUpload(v) => form.alt_upload = v,
+                        SpeedChange::Scheduler(v) => form.scheduler = v,
+                        SpeedChange::Start(v) => form.start = v,
+                        SpeedChange::End(v) => form.end = v,
+                        SpeedChange::Days(v) => form.days = v,
+                        SpeedChange::LimitUtp(v) => form.limit_utp = v,
+                        SpeedChange::LimitLan(v) => form.limit_lan = v,
+                    }
                 }
             }
             Message::SettingsConnection(change) => {
@@ -2617,6 +2714,7 @@ impl App {
                 })
             }),
             page: SettingsPage::default(),
+            speed: self.backend.speed_settings().map(|s| Box::new(SpeedForm::from_settings(&s))),
             connection: self.backend.connection_settings().map(|c| Box::new(ConnectionForm {
                 port: c.port.map(|p| p.to_string()).unwrap_or_default(),
                 port_forwarding: c.port_forwarding,
@@ -2900,7 +2998,13 @@ impl App {
                     }
                     _ => Ok(()),
                 };
-                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
+                let speed = match (&form.speed, self.backend.speed_settings()) {
+                    (Some(f), Some(saved)) => f.to_settings().and_then(|next| {
+                        if next == saved { Ok(()) } else { self.backend.execute(Command::SetSpeedSettings(next)) }
+                    }),
+                    _ => Ok(()),
+                };
+                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(speed).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -4598,6 +4702,45 @@ mod tests {
         assert_eq!(saved.url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.rss_url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.general_url(), None);
+    }
+
+    #[test]
+    fn speed_settings_page() {
+        use crate::model::speed_schedule::parse_time;
+        let mut app = app(10);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Speed));
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        let f = form.speed.as_ref().expect("mock 支援速度設定");
+        assert_eq!((f.alt_download.as_str(), f.alt_upload.as_str()), ("1024", "256"), "以 KiB/s 顯示");
+        assert!(f.limit_utp && f.limit_lan, "預設都套用（同 qBittorrent）");
+
+        // 格式錯誤：留在對話框、不送出。
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Download("快".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some());
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Download("500".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Scheduler(true)));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Start("25:00".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "時間不對");
+
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Start("22:00".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::End("6:30".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Days(ScheduleDays::Weekend)));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::LimitLan(false)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let saved = app.backend.speed_settings().unwrap();
+        assert_eq!(saved.download, 500 * 1024);
+        assert_eq!(saved.upload, 0);
+        assert!(saved.scheduler && !saved.limit_lan && saved.limit_utp);
+        assert_eq!(saved.schedule.start, parse_time("22:00").unwrap());
+        assert_eq!(saved.schedule.end, parse_time("06:30").unwrap());
+        assert_eq!(saved.schedule.days, ScheduleDays::Weekend);
+        // 沒開替代速率：全域限制馬上用新的值。
+        app.refresh();
+        assert_eq!(app.session.download_limit, 500 * 1024);
     }
 
     #[test]

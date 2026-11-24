@@ -119,7 +119,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] **NAT-PMP**（fork 的 `natpmp.rs`，RFC 6886，時間規則照 libtorrent `natpmp.cpp`）：向預設閘道要求 TCP 與 UDP 的對應，租期 3600 秒、過了 3/4 就續租，沒回應時 250 毫秒×次數重送 9 次，失敗 2 小時後再試；閘道回報的外部 IP 也算進狀態列的外部 IP。和 UPnP 用同一個設定（同 qBittorrent 的「使用 UPnP / NAT-PMP 連接埠轉發」）。預設閘道用 `netdev` crate（MIT）讀路由表。測試只對 127.0.0.1 上的假閘道（重送、錯誤碼、沒回應、續租）；讀路由表的測試是 `#[ignore]`，不送任何封包給路由器。
   - [x] **分享限制**（App 層，`model/share_limits.rs` 翻譯 qBittorrent `processTorrentShareLimits`、`effectiveShareLimits`）：分享率、做種時間、不活動做種時間，符合任一項或全部，達到後停止、移除、連內容移除或開啟超級做種；強制開始的不檢查。設定頁新增「做種限制」，右鍵選單新增「分享限制…」（每一項可選預設／不限制／設定為，模式與動作也有「預設」）；製作工具新增「這個 torrent 不套用分享限制」。「分享率上限」欄顯示生效的值；「最後活動」欄改成真的有資料（App 層記錄上次傳輸的時間，存在資料庫第 6 版）。上一層是分類（`category_limits`，翻譯 qBittorrent `categoryShareLimits`）：torrent 的「預設」用分類的設定，分類的「預設」再往上找父分類，最後是全域設定。數值欄一直可以輸入，輸入後自動改成「設定為」，因為選擇的按鈕不能用 Tab 移過去，這樣只用鍵盤也能設定。測試：規則本身、表單、對話框與選單、引擎整合（真的跑 librqbit：達到後開啟超級做種、停止、移除但保留檔案、重新啟動後設定還在）。
 - [x] **連線與 BitTorrent 設定**（2026-11-22，使用者選的方向；對照 qBittorrent「選項 → 連線」「BitTorrent」）：
-  - **設定對話框改成分頁**：同 qBittorrent 左邊是頁面清單（行為、連線、BitTorrent、RSS、搜尋、進階），Ctrl+Tab／Ctrl+Shift+Tab 換頁。
+  - **設定對話框改成分頁**：同 qBittorrent 左邊是頁面清單（行為、連線、速度、BitTorrent、RSS、搜尋、進階），Ctrl+Tab／Ctrl+Shift+Tab 換頁。
   - **監聽埠與 UPnP／NAT-PMP**：連接埠（有「隨機」，1024～65535）與連接埠轉發的開關，顯示目前使用的連接埠。下次啟動生效；命令列的 `--no-upnp`／`--no-dht`／`--no-lsd` 優先。
   - **DHT、PeX、LSD、匿名模式、同時檢查的 torrent 數**（預設同 qBittorrent：開、開、開、關、1）。fork 新增關閉 PeX（`SessionOptions::disable_pex`：不宣告、不傳送、不採用）與匿名模式（同 libtorrent `anonymous_mode`：擴充握手不帶用戶端版本，公開 torrent 的 tracker 與 HTTP 來源用通用的 User-Agent，私人 tracker 照舊）。下次啟動生效（qBittorrent 的 PeX 也要重新啟動）。
   - **連線數上限**：全部 500、每個 torrent 100（qBittorrent 預設）。fork 的 `connection_limit.rs` 讓上限可以隨時調整：調高馬上多出名額，調低時已經連上的不斷線，新連線等數量低於上限才建立。
@@ -128,6 +128,12 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」；使用者分頁還沒有「永久封鎖」的右鍵選單（要在設定頁輸入 IP）。
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **速度設定**（2026-11-24；對照 qBittorrent「選項 → 速度」）：設定頁新增「速度」頁（在連線之後，`--settings-page speed`）。
+  - **全域與替代速率限制**：上傳、下載各一組，單位 KiB/s，0 表示不限制（原本只能從狀態列輸入）。
+  - **排程替代速率限制**（`model/speed_schedule.rs`，翻譯 qBittorrent `bandwidthscheduler.cpp`）：從、到（24 小時制）、哪幾天（每天、平日、週末、星期一～日，存檔值同 qBittorrent 的 `Scheduler::Days`）；預設 08:00～20:00、每天、關閉。結束早於開始表示跨過午夜，算在開始的那一天。只在進出時段時切換，中間在狀態列手動切換的會保留到下一次進出；剛開啟排程時馬上依目前的時段設定一次（同原版的 `start()`）。引擎每次輪詢時用當地時間檢查（原版每 30 秒）。
+  - **速率限制的套用範圍**：「套用到 μTP 連線」「套用到區域網路的 peer」（預設都開啟，同 qBittorrent）。fork 新增 `Session::set_rate_limit_scope`，關閉時這些 peer 的上傳與下載不受全域限制（個別 torrent 的限制照樣有效）；區域網路的範圍照 libtorrent `is_local`（10/8、172.16/12、192.168/16、100.64/10、169.254/16、loopback、IPv6 的 fe80::/10、fec0::/10、fc00::/7）。
+  - **和 qBittorrent 不同**：沒有「速率限制包含傳輸的額外負擔」，因為引擎只計算 torrent 的資料。
+  - **測試**：排程規則（白天、跨午夜、星期、只在進出時切換）、設定的存取、設定頁表單（格式錯誤不送出）；fork 的 `is_local_network` 單元測試與端對端測試（全域上傳限 32 KiB/s 時，區域網路的 peer 改成不受限制後幾秒內下載完）。截圖確認過深淺色主題。
 - [ ] **里程碑 6**（進行中）：RSS、搜尋。
   - [x] RSS 閱讀器與自動下載的核心（`app/src/rss/`，對照翻譯 qBittorrent `src/base/rss`，各檔頭保留原作者版權）：
     - **解析**（`parser.rs`）：RSS 2.0 與 Atom，規則照 `rss_parser.cpp`，例如種子網址的取法、文章識別碼的順序、lastBuildDate 沒變就不重讀；RFC 2822 日期解析照原版（移植自 KDElibs）。XHTML 具名實體表由原版轉出。用 quick-xml 依 XML 宣告解碼，Big5、GB2312 的 feed 也讀得懂。

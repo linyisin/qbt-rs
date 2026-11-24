@@ -28,6 +28,7 @@ use std::fmt;
 
 pub use queue::QueueSettings;
 pub use crate::model::share_limits::ShareLimits;
+pub use crate::model::speed_schedule::{ScheduleDays, SpeedSchedule};
 pub use crate::net::{ProxyKind, ProxySettings};
 
 /// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
@@ -230,6 +231,36 @@ pub struct IpFilterSettings {
     pub banned: Vec<String>,
 }
 
+/// 速度設定（qBittorrent「選項 → 速度」）。速率是 bytes/s，0 表示不限制。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedSettings {
+    pub download: u64,
+    pub upload: u64,
+    pub alt_download: u64,
+    pub alt_upload: u64,
+    /// 依排程自動切換替代速率限制。
+    pub scheduler: bool,
+    pub schedule: SpeedSchedule,
+    /// 全域速率限制也套用到 μTP 與區域網路的使用者（qBittorrent 預設都開啟）。
+    pub limit_utp: bool,
+    pub limit_lan: bool,
+}
+
+impl Default for SpeedSettings {
+    fn default() -> Self {
+        SpeedSettings {
+            download: 0,
+            upload: 0,
+            alt_download: 10 * 1024,
+            alt_upload: 10 * 1024,
+            scheduler: false,
+            schedule: SpeedSchedule::default(),
+            limit_utp: true,
+            limit_lan: true,
+        }
+    }
+}
+
 /// 同時上傳給幾個 peer（`None` 不限制），預設同 qBittorrent：全部 20、每個 torrent 4。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UploadSlots {
@@ -348,6 +379,8 @@ pub enum Command {
     SetAutoTrackers(AutoTrackers),
     /// IP 過濾與手動封鎖的 IP。
     SetIpFilter(IpFilterSettings),
+    /// 速度設定（全域與替代速率、排程、套用範圍）。
+    SetSpeedSettings(SpeedSettings),
     /// 連線數上限（qBittorrent「選項 → 連線 → 連線限制」）。
     SetConnectionLimits(ConnectionLimits),
     /// 上傳名額（qBittorrent「選項 → 連線 → 連線限制」）：同時上傳給幾個 peer；`None` 不限制。
@@ -515,6 +548,11 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 連線與 BitTorrent 的設定（儲存的值，下次啟動生效）；後端不支援時回傳 `None`。
     fn connection_settings(&self) -> Option<ConnectionSettings> {
+        None
+    }
+
+    /// 速度設定；後端不支援時回傳 `None`。
+    fn speed_settings(&self) -> Option<SpeedSettings> {
         None
     }
 

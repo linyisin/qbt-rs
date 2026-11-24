@@ -544,6 +544,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     let content: Col<'a, Message> = match form.page {
         SettingsPage::Behavior => behavior_page(app),
         SettingsPage::Connection => connection_page(app, form),
+        SettingsPage::Speed => speed_page(form),
         SettingsPage::BitTorrent => bittorrent_page(form),
         SettingsPage::Rss => column![rss_settings(form)],
         SettingsPage::Search => column![search_settings(form)],
@@ -561,6 +562,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         let glyph = match page {
             SettingsPage::Behavior => Icon::Settings,
             SettingsPage::Connection => Icon::Wifi,
+            SettingsPage::Speed => Icon::Zap,
             SettingsPage::BitTorrent => Icon::ArrowDownUp,
             SettingsPage::Rss => Icon::Rss,
             SettingsPage::Search => Icon::Search,
@@ -637,7 +639,7 @@ fn behavior_page(app: &App) -> Col<'_, Message> {
         ),
         check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
         tray,
-        note("速度、下載等其他設定之後提供。"),
+        note("下載等其他設定之後提供。"),
     ]
 }
 
@@ -652,6 +654,83 @@ fn setting_number<'a>(value: &'a str, placeholder: &'a str, on_input: impl Fn(St
         .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
         .style(theme::text_field)
         .into()
+}
+
+/// 速度（qBittorrent「選項 → 速度」）：全域與替代速率限制、替代速率的排程、速率限制的套用範圍。
+fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
+    use crate::app::SpeedChange as S;
+    use crate::backend::ScheduleDays;
+    let Some(f) = &form.speed else {
+        return column![note("目前的引擎不支援速度設定。")];
+    };
+    let msg = |c: fn(String) -> S| move |v| Message::SettingsSpeed(c(v));
+    let rate_pair = |title: &'static str, down: &'a str, up: &'a str, on_down: fn(String) -> S, on_up: fn(String) -> S| {
+        column![
+            section_title(title),
+            row![
+                labeled("上傳（KiB/s）", setting_number(up, "0", msg(on_up))),
+                labeled("下載（KiB/s）", setting_number(down, "0", msg(on_down))),
+            ]
+            .spacing(size::SPACE_3),
+        ]
+        .spacing(size::SPACE_2)
+    };
+    let time_input = |value: &'a str, on_input: fn(String) -> S| {
+        let mut input = text_input("08:00", value)
+            .on_submit(Message::DialogSubmit)
+            .font(theme::FONT_MONO)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+            .style(theme::text_field);
+        if f.scheduler {
+            input = input.on_input(msg(on_input));
+        }
+        Element::from(input)
+    };
+    // pick_list 沒有停用狀態：排程關閉時改用停用的文字框顯示目前的選擇（同時間欄位）。
+    let days: Element<'a, Message> = if f.scheduler {
+        iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| Message::SettingsSpeed(S::Days(d)))
+            .font(theme::FONT_UI)
+            .text_size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::pick_list)
+            .menu_style(theme::pick_list_menu)
+            .into()
+    } else {
+        text_input("", f.days.label())
+            .font(theme::FONT_UI)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .width(Length::Fixed(size::SHARE_VALUE_WIDTH * 1.5))
+            .style(theme::text_field)
+            .into()
+    };
+    column![
+        rate_pair("全域速率限制", &f.download, &f.upload, S::Download, S::Upload),
+        note("0 表示不限制。"),
+        rate_pair("替代速率限制", &f.alt_download, &f.alt_upload, S::AltDownload, S::AltUpload),
+        note("在狀態列按「替代速率」或用下面的排程切換。"),
+        column![
+            section_title("排程替代速率限制"),
+            check_box("在指定的時段自動改用替代速率限制", f.scheduler, Some(Box::new(|v| Message::SettingsSpeed(S::Scheduler(v))))),
+            row![
+                labeled("從", time_input(&f.start, S::Start)),
+                labeled("到", time_input(&f.end, S::End)),
+                labeled("哪幾天", days),
+            ]
+            .spacing(size::SPACE_3),
+            note("24 小時制，依電腦的當地時間；結束早於開始時表示跨過午夜（算在開始的那一天）。進出時段時才切換，中間手動切換的會保留到下一次進出。"),
+        ]
+        .spacing(size::SPACE_2),
+        column![
+            section_title("速率限制設定"),
+            check_box("套用到 μTP 連線", f.limit_utp, Some(Box::new(|v| Message::SettingsSpeed(S::LimitUtp(v))))),
+            check_box("套用到區域網路的 peer", f.limit_lan, Some(Box::new(|v| Message::SettingsSpeed(S::LimitLan(v))))),
+            note("速率只計算 torrent 的資料，不含通訊協定的額外流量。"),
+        ]
+        .spacing(size::SPACE_2),
+    ]
 }
 
 /// 連線（qBittorrent「選項 → 連線」）：協定、監聽埠、連線限制。
