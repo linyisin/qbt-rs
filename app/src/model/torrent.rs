@@ -449,6 +449,17 @@ pub struct PeerInfo {
     pub relevance: Option<f64>,
 }
 
+impl PeerInfo {
+    /// 「IP:連接埠」，IPv6 加中括號（qBittorrent「複製 IP:連接埠」的格式）；也當作選取的鍵。
+    pub fn address(&self) -> String {
+        if self.ip.contains(':') {
+            format!("[{}]:{}", self.ip, self.port)
+        } else {
+            format!("{}:{}", self.ip, self.port)
+        }
+    }
+}
+
 /// 「一般」分頁用到、但列表快照沒有的資料。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TorrentDetails {

@@ -18,7 +18,7 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots, AutoTrackers, ConnectionLimits, ConnectionSettings, IpFilterSettings, SpeedSettings};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots, AutoTrackers, ConnectionLimits, ConnectionSettings, IpFilterSettings, SpeedSettings, DownloadSettings};
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareStatus};
 
 const KIB: u64 = 1024;
@@ -208,6 +208,7 @@ struct Inner {
     auto_trackers: AutoTrackers,
     ip_filter: IpFilterSettings,
     speed: SpeedSettings,
+    downloads: DownloadSettings,
 }
 
 /// 檢查分享限制並執行達到後的動作（規則同 qBittorrent，見 `model::share_limits`）。回傳 `true`
@@ -367,6 +368,7 @@ impl Inner {
             ip_filter: IpFilterSettings::default(),
             // 替代速度限制：示範值為下載 1 MiB/s、上傳 256 KiB/s。
             speed: SpeedSettings { alt_download: MIB, alt_upload: 256 * KIB, ..SpeedSettings::default() },
+            downloads: DownloadSettings::with_save_path(SAVE_ROOT),
             peer_protocol: PeerProtocol::default(),
             encryption: EncryptionMode::default(),
             rng: Rng::new(seed),
@@ -1170,6 +1172,10 @@ impl TorrentBackend for MockBackend {
             .find(|t| &t.snap.id == id)
             .map(|t| make_peers(t.peer_seed, &t.snap))
             .unwrap_or_default()
+            .into_iter()
+            // 永久封鎖的不會再連上。
+            .filter(|p| !inner.ip_filter.banned.contains(&p.ip))
+            .collect()
     }
 
     fn web_seeds(&self, id: &TorrentId) -> Vec<WebSeedEntry> {
@@ -1209,7 +1215,11 @@ impl TorrentBackend for MockBackend {
     }
 
     fn default_save_path(&self) -> String {
-        SAVE_ROOT.to_string()
+        self.lock().downloads.save_path.clone()
+    }
+
+    fn download_settings(&self) -> Option<DownloadSettings> {
+        Some(self.lock().downloads.clone())
     }
 
     fn preview(&self, source: AddSource) -> PreviewFuture {
@@ -1483,6 +1493,24 @@ impl TorrentBackend for MockBackend {
                 let s = inner.speed;
                 (inner.session.download_limit, inner.session.upload_limit) =
                     if enabled { (s.alt_download, s.alt_upload) } else { (s.download, s.upload) };
+            }
+            Command::BanPeers(ips) => {
+                inner.revision += 1;
+                for ip in ips {
+                    if !inner.ip_filter.banned.contains(&ip) {
+                        inner.ip_filter.banned.push(ip);
+                    }
+                }
+            }
+            Command::AddPeers { id, .. } => {
+                let t = inner.find(&id).ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了"))?;
+                if t.snap.is_private {
+                    return Err(BackendError::new("私人 torrent 不能自己新增使用者", "私人 torrent 只能從它的 tracker 取得使用者"));
+                }
+            }
+            Command::SetDownloadSettings(settings) => {
+                inner.revision += 1;
+                inner.downloads = settings;
             }
             Command::SetSpeedSettings(speed) => {
                 inner.revision += 1;

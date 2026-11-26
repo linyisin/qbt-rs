@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod format;
 mod geoip;
+mod autorun;
 mod ip_filter;
 mod model;
 mod net;
@@ -34,7 +35,7 @@ const USAGE: &str = "\
 選項：
   --backend <librqbit|mock>
                           BT 引擎（預設 librqbit）；mock 是介面開發用的假資料
-  --download-dir <資料夾> 預設下載資料夾（預設是系統的「下載」資料夾）
+  --download-dir <資料夾> 預設下載資料夾（預設是系統的「下載」資料夾；設定頁改過預設儲存路徑後以設定為準）
   --data-dir <資料夾>     qbt-rs 的資料庫與續傳狀態放在哪裡
   --port <埠>             監聽外來連線的埠（預設第一次執行時隨機挑一個並記住）
   --no-upnp               不用 UPnP 自動在路由器上轉送連接埠
@@ -49,13 +50,13 @@ const USAGE: &str = "\
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁
-  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category>
+  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category|peers>
                           啟動時開啟這個選單（除錯用）
   --page <transfers|search|rss>
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
   --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator|share-limits|category>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
-  --settings-page <behavior|connection|speed|bittorrent|rss|search|advanced>
+  --settings-page <behavior|downloads|connection|speed|bittorrent|rss|search|advanced>
                           設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
   -h, --help              顯示這段說明";
@@ -167,8 +168,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "rss-feed" => MenuId::RssFeed,
                     "rss-article" => MenuId::RssArticle,
                     "category" => MenuId::Category,
+                    "peers" => MenuId::Peers,
                     other => {
-                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article 或 category"))
+                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article、category 或 peers"))
                     }
                 });
             }
@@ -200,7 +202,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 options.settings_page = crate::app::SettingsPage::ALL
                     .into_iter()
                     .find(|p| format!("{p:?}").to_lowercase() == raw)
-                    .ok_or_else(|| format!("不認得設定頁「{raw}」，請改用 behavior、connection、speed、bittorrent、rss、search 或 advanced"))?;
+                    .ok_or_else(|| format!("不認得設定頁「{raw}」，請改用 behavior、downloads、connection、speed、bittorrent、rss、search 或 advanced"))?;
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
             "--no-tray" => options.tray = false,

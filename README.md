@@ -35,7 +35,7 @@ cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用�
 
 真正的引擎預設：
 
-- 下載到系統的「下載」資料夾（Linux 讀 XDG user-dirs），`--download-dir` 可以改。
+- 下載到系統的「下載」資料夾（Linux 讀 XDG user-dirs），`--download-dir` 或設定頁的「下載 → 預設儲存路徑」可以改。
 - 資料（`qbt-rs.sqlite`、librqbit 的續傳狀態 `session/`、`dht.json`）放在 Linux `~/.local/share/qbt-rs`、Windows `%APPDATA%\qbt-rs`、macOS `~/Library/Application Support/qbt-rs`，`--data-dir` 可以改。
 - 監聽埠第一次執行時隨機挑一個並記住，`--port` 可以改。隨機挑到被占用的埠時換一個再試（最多 5 次），引擎啟動成功後才記住；用 `--port` 指定或已經記住的埠被占用時不換，直接說明原因。
 - 預設開啟 UPnP、DHT、LSD；`--no-upnp`、`--no-dht`、`--no-lsd` 可以關閉。
@@ -119,15 +119,30 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - [x] **NAT-PMP**（fork 的 `natpmp.rs`，RFC 6886，時間規則照 libtorrent `natpmp.cpp`）：向預設閘道要求 TCP 與 UDP 的對應，租期 3600 秒、過了 3/4 就續租，沒回應時 250 毫秒×次數重送 9 次，失敗 2 小時後再試；閘道回報的外部 IP 也算進狀態列的外部 IP。和 UPnP 用同一個設定（同 qBittorrent 的「使用 UPnP / NAT-PMP 連接埠轉發」）。預設閘道用 `netdev` crate（MIT）讀路由表。測試只對 127.0.0.1 上的假閘道（重送、錯誤碼、沒回應、續租）；讀路由表的測試是 `#[ignore]`，不送任何封包給路由器。
   - [x] **分享限制**（App 層，`model/share_limits.rs` 翻譯 qBittorrent `processTorrentShareLimits`、`effectiveShareLimits`）：分享率、做種時間、不活動做種時間，符合任一項或全部，達到後停止、移除、連內容移除或開啟超級做種；強制開始的不檢查。設定頁新增「做種限制」，右鍵選單新增「分享限制…」（每一項可選預設／不限制／設定為，模式與動作也有「預設」）；製作工具新增「這個 torrent 不套用分享限制」。「分享率上限」欄顯示生效的值；「最後活動」欄改成真的有資料（App 層記錄上次傳輸的時間，存在資料庫第 6 版）。上一層是分類（`category_limits`，翻譯 qBittorrent `categoryShareLimits`）：torrent 的「預設」用分類的設定，分類的「預設」再往上找父分類，最後是全域設定。數值欄一直可以輸入，輸入後自動改成「設定為」，因為選擇的按鈕不能用 Tab 移過去，這樣只用鍵盤也能設定。測試：規則本身、表單、對話框與選單、引擎整合（真的跑 librqbit：達到後開啟超級做種、停止、移除但保留檔案、重新啟動後設定還在）。
 - [x] **連線與 BitTorrent 設定**（2026-11-22，使用者選的方向；對照 qBittorrent「選項 → 連線」「BitTorrent」）：
-  - **設定對話框改成分頁**：同 qBittorrent 左邊是頁面清單（行為、連線、速度、BitTorrent、RSS、搜尋、進階），Ctrl+Tab／Ctrl+Shift+Tab 換頁。
+  - **設定對話框改成分頁**：同 qBittorrent 左邊是頁面清單（行為、下載、連線、速度、BitTorrent、RSS、搜尋、進階），Ctrl+Tab／Ctrl+Shift+Tab 換頁。
   - **監聽埠與 UPnP／NAT-PMP**：連接埠（有「隨機」，1024～65535）與連接埠轉發的開關，顯示目前使用的連接埠。下次啟動生效；命令列的 `--no-upnp`／`--no-dht`／`--no-lsd` 優先。
   - **DHT、PeX、LSD、匿名模式、同時檢查的 torrent 數**（預設同 qBittorrent：開、開、開、關、1）。fork 新增關閉 PeX（`SessionOptions::disable_pex`：不宣告、不傳送、不採用）與匿名模式（同 libtorrent `anonymous_mode`：擴充握手不帶用戶端版本，公開 torrent 的 tracker 與 HTTP 來源用通用的 User-Agent，私人 tracker 照舊）。下次啟動生效（qBittorrent 的 PeX 也要重新啟動）。
   - **連線數上限**：全部 500、每個 torrent 100（qBittorrent 預設）。fork 的 `connection_limit.rs` 讓上限可以隨時調整：調高馬上多出名額，調低時已經連上的不斷線，新連線等數量低於上限才建立。
   - **自動加 tracker 到新下載**：設定裡的清單，以及從網址下載的清單（每 24 小時更新，存在資料夾裡，同 qBittorrent）。fork 讓 `AddTorrentOptions::trackers` 也加到磁力連結、不加到私人 torrent。
   - **Proxy**：不使用／SOCKS5／HTTP、主機、連接埠、驗證（密碼同 qBittorrent 以未加密的方式儲存）、透過 proxy 查詢主機名稱；「用於 BitTorrent（tracker）」「peer 連線也用」「用於 RSS」「用於一般用途（搜尋外掛、tracker 清單、GeoIP）」（預設都關閉，同 qBittorrent）。fork 新增 HTTP proxy 的 CONNECT 通道（原本只有 SOCKS5）與只讓 tracker 走 proxy 的選項。搜尋外掛原本自己的 proxy 欄位移除了，改用這裡的「一般用途」（同 qBittorrent `applyProxySettings`；之前在搜尋設定填過的要重新設定）。和 qBittorrent 不同：沒有 SOCKS4；DHT 與 UDP tracker 不經過 proxy。
-  - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」；使用者分頁還沒有「永久封鎖」的右鍵選單（要在設定頁輸入 IP）。
+  - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **使用者分頁的右鍵選單**（2026-11-26；對照 qBittorrent `PeerListWidget::showPeerListMenu`、`PeersAdditionDialog`）：
+  - **選取**：使用者分頁的列可以選取（點一下、Ctrl 加選、Shift 範圍，同 qBittorrent 的多選）；分頁有焦點時 ↑↓／Home／End 移動選取、Shift 延伸（←→ 照樣切換分頁）。換 torrent 或換分頁時清掉選取。
+  - **選單**（右鍵，或 Menu 鍵／Shift+F10）：「新增使用者…」「複製 IP:連接埠」（Ctrl+C）、「永久封鎖使用者…」（Delete）。快捷鍵同 qBittorrent。
+  - **新增使用者**：一行一個「IPv4:連接埠」或「[IPv6]:連接埠」（解析照 qBittorrent `PeerAddress::parse`），格式錯誤時說明哪一行不對。私人、檢查中、佇列中的 torrent 不能新增（同 qBittorrent）；另外已停止的也不行（引擎要在執行中才能連線）。fork 新增 `ManagedTorrent::connect_peer`（同 libtorrent 的 `connect_peer`）。
+  - **永久封鎖**：確認後加到「設定 → 連線 → 手動封鎖的 IP 位址」，已經連上的馬上斷線（沿用 IP 過濾的 `Session::set_ip_filter`）。
+  - **複製**：照列表順序一行一個，IPv6 加中括號（同 qBittorrent）。
+  - **和 qBittorrent 不同**：已經看過的位址（例如連線過又斷線的）不會再連一次，librqbit 只連新的位址；選單項目停用時沒有說明原因的 tooltip（從選單選「新增使用者…」時會在狀態列說明）；用鍵盤開啟的選單位置是依版面估計的。
+  - **測試**：位址解析；fork 的 `tests/e2e_connect_peer.rs`（沒有 tracker 與 DHT，只靠 `connect_peer` 下載完成；已知的位址、停止的 torrent）；引擎整合（新增使用者、封鎖不重複、停止後不能新增）；App 的選取、鍵盤、選單、封鎖確認、新增對話框的驗證。截圖確認過深淺色主題。另外修正 fork 的 `test_session_limit_can_skip_lan_peers` 在整套測試一起跑時偶爾失敗（限速器一開始的突發量落在量測區間裡）：先等 1 秒再量。
+- [x] **下載設定**（2026-11-24；對照 qBittorrent「選項 → 下載」）：設定頁新增「下載」頁（在行為之後，`--settings-page downloads`）。
+  - **新增 torrent 時**：「開啟 .torrent 檔或連結時顯示新增對話框」（預設開啟，同 qBittorrent；命令列帶進來的多個檔案逐一顯示，原本是直接加入）、「加入後不要開始下載」、「加入後刪除 .torrent 檔」與「取消加入的也刪除」（qBittorrent `TorrentFileGuard` 的三種模式；只刪副檔名是 .torrent 的檔案，取消時只刪開啟的那個檔案，使用者改過路徑就不刪）。
+  - **儲存位置**：預設儲存路徑可以在設定裡改（原本只能用 `--download-dir`；改過之後以設定為準），狀態列的可用空間跟著它。「未完成的 torrent 放在另一個路徑」（預設是儲存路徑底下的 temp，同 qBittorrent）：下載中放在那裡，第一次下載完成時用 fork 的 `move_storage` 搬到儲存路徑（資料庫第 8 版記住要搬去哪裡，重新啟動後照樣搬）；列表的「儲存路徑」顯示完成後的位置、「未完成的路徑」顯示目前的位置。
+  - **排除的檔名**（翻譯 qBittorrent `applyFilenameFilter`）：萬用字元一行一個、不分大小寫，比對檔名和上層的資料夾名稱（含多檔案 torrent 自己的資料夾）；「沒有副檔名的檔案也不下載」。同 qBittorrent 只在沒有指定檔案時套用：在新增對話框讀取了檔案清單的，以勾選的為準。fork 新增 `AddTorrentOptions::excluded_file_names`，磁力連結拿到 metadata 後才套用。
+  - **執行外部程式**（`autorun.rs`，翻譯 qBittorrent `runExternalProgram`）：新增時、下載完成時（搬到儲存路徑之後才執行）。變數 %N %L %G %F %R %D %C %Z %T %I %J %K %M 同 qBittorrent；命令列先切成參數再代換變數，不經過 shell，torrent 名稱不會造成命令注入。
+  - **和 qBittorrent 不同**：沒有自動監視資料夾、完成時寄送電子郵件、預先配置磁碟空間、未完成的檔案加 .!qB 副檔名、「.unwanted」資料夾、內容配置與停止條件、重複加入時合併 tracker、備份 .torrent 檔；外部程式在 Windows 也用同一套切法，沒有「顯示主控台視窗」。不下載的檔案 librqbit 仍會建立成 0 bytes 的空檔案（原本「不下載」就是這樣），qBittorrent 不會建立。未完成的路徑開啟時，儲存路徑裡已經有的檔案不會被找到（qBittorrent 兩個地方都會找）。
+  - **測試**：外部程式的切法與變數代換（含 `%%N` 與名稱裡的 shell 符號）、真的執行；fork 的 `tests/e2e_excluded_files.rs`（大小寫、資料夾、沒有副檔名、明確的檔案清單優先、全部排除）；引擎整合測試用真的 librqbit 走過「放在未完成的資料夾 → 完成 → 搬到儲存路徑 → 執行外部程式」、加入後刪除 .torrent 檔、排除的檔案沒有資料；設定的存取、設定頁表單、命令列開啟的檔案逐一顯示對話框與取消時刪除。截圖確認過深淺色主題。
 - [x] **速度設定**（2026-11-24；對照 qBittorrent「選項 → 速度」）：設定頁新增「速度」頁（在連線之後，`--settings-page speed`）。
   - **全域與替代速率限制**：上傳、下載各一組，單位 KiB/s，0 表示不限制（原本只能從狀態列輸入）。
   - **排程替代速率限制**（`model/speed_schedule.rs`，翻譯 qBittorrent `bandwidthscheduler.cpp`）：從、到（24 小時制）、哪幾天（每天、平日、週末、星期一～日，存檔值同 qBittorrent 的 `Scheduler::Days`）；預設 08:00～20:00、每天、關閉。結束早於開始表示跨過午夜，算在開始的那一天。只在進出時段時切換，中間在狀態列手動切換的會保留到下一次進出；剛開啟排程時馬上依目前的時段設定一次（同原版的 `start()`）。引擎每次輪詢時用當地時間檢查（原版每 30 秒）。

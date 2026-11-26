@@ -231,6 +231,100 @@ pub struct IpFilterSettings {
     pub banned: Vec<String>,
 }
 
+/// 加入後是否刪除 .torrent 檔（qBittorrent `TorrentFileGuard::AutoDeleteMode`，數字是存檔用的值）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TorrentFileDelete {
+    #[default]
+    Never,
+    /// 成功加入後刪除。
+    IfAdded,
+    /// 取消加入的也刪除。
+    Always,
+}
+
+impl TorrentFileDelete {
+    pub fn to_code(self) -> u8 {
+        match self {
+            TorrentFileDelete::Never => 0,
+            TorrentFileDelete::IfAdded => 1,
+            TorrentFileDelete::Always => 2,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => TorrentFileDelete::IfAdded,
+            2 => TorrentFileDelete::Always,
+            _ => TorrentFileDelete::Never,
+        }
+    }
+}
+
+/// 解析「IP:連接埠」（qBittorrent `PeerAddress::parse`）：IPv6 要加中括號，例如 `[2001:db8::1]:6881`；
+/// 連接埠是 1～65535。格式不對時回傳 `None`。
+pub fn parse_peer_address(text: &str) -> Option<std::net::SocketAddr> {
+    use std::net::{IpAddr, SocketAddr};
+    let text = text.trim();
+    let (ip, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (ip, port) = rest.split_once("]:")?;
+        (ip.parse::<std::net::Ipv6Addr>().ok().map(IpAddr::V6)?, port)
+    } else {
+        let (ip, port) = text.split_once(':')?;
+        if port.contains(':') {
+            return None;
+        }
+        (ip.parse::<std::net::Ipv4Addr>().ok().map(IpAddr::V4)?, port)
+    };
+    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    Some(SocketAddr::new(ip, port))
+}
+
+/// 下載設定（qBittorrent「選項 → 下載」的一部分）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadSettings {
+    /// 預設儲存路徑。
+    pub save_path: String,
+    /// 未完成的 torrent 放在另一個路徑，完成後搬到儲存路徑（qBittorrent `TempPathEnabled`）。
+    pub use_download_path: bool,
+    pub download_path: String,
+    /// 加入後先不開始（qBittorrent `AddTorrentStopped`）。
+    pub add_stopped: bool,
+    /// 開啟 .torrent 檔或連結時顯示新增對話框（qBittorrent `AddNewTorrentDialog/Enabled`）。
+    pub show_add_dialog: bool,
+    pub delete_torrent_file: TorrentFileDelete,
+    /// 排除的檔名（萬用字元，一行一個；qBittorrent `ExcludedFileNames`）。
+    pub excluded_enabled: bool,
+    pub excluded_names: Vec<String>,
+    /// 沒有副檔名的檔案也不下載（qBittorrent `ExcludeFilesWithoutExtension`）。
+    pub exclude_no_extension: bool,
+    /// 加入時、完成時執行的外部程式（qBittorrent `AutoRun`）。
+    pub run_on_added_enabled: bool,
+    pub run_on_added: String,
+    pub run_on_finished_enabled: bool,
+    pub run_on_finished: String,
+}
+
+impl DownloadSettings {
+    /// 預設值；`save_path` 是作業系統的下載資料夾，未完成的路徑同 qBittorrent 是它底下的 temp。
+    pub fn with_save_path(save_path: &str) -> Self {
+        DownloadSettings {
+            save_path: save_path.to_string(),
+            use_download_path: false,
+            download_path: std::path::Path::new(save_path).join("temp").display().to_string(),
+            add_stopped: false,
+            show_add_dialog: true,
+            delete_torrent_file: TorrentFileDelete::Never,
+            excluded_enabled: false,
+            excluded_names: Vec::new(),
+            exclude_no_extension: false,
+            run_on_added_enabled: false,
+            run_on_added: String::new(),
+            run_on_finished_enabled: false,
+            run_on_finished: String::new(),
+        }
+    }
+}
+
 /// 速度設定（qBittorrent「選項 → 速度」）。速率是 bytes/s，0 表示不限制。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpeedSettings {
@@ -381,6 +475,12 @@ pub enum Command {
     SetIpFilter(IpFilterSettings),
     /// 速度設定（全域與替代速率、排程、套用範圍）。
     SetSpeedSettings(SpeedSettings),
+    /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
+    SetDownloadSettings(DownloadSettings),
+    /// 永久封鎖這些 IP（加到手動封鎖的清單；qBittorrent `Session::banIP`）。
+    BanPeers(Vec<String>),
+    /// 連線到使用者輸入的 peer（qBittorrent「新增使用者…」，`Torrent::connectPeer`）。
+    AddPeers { id: TorrentId, peers: Vec<std::net::SocketAddr> },
     /// 連線數上限（qBittorrent「選項 → 連線 → 連線限制」）。
     SetConnectionLimits(ConnectionLimits),
     /// 上傳名額（qBittorrent「選項 → 連線 → 連線限制」）：同時上傳給幾個 peer；`None` 不限制。
@@ -551,6 +651,11 @@ pub trait TorrentBackend: Send + Sync {
         None
     }
 
+    /// 下載設定；後端不支援時回傳 `None`。
+    fn download_settings(&self) -> Option<DownloadSettings> {
+        None
+    }
+
     /// 速度設定；後端不支援時回傳 `None`。
     fn speed_settings(&self) -> Option<SpeedSettings> {
         None
@@ -603,6 +708,15 @@ pub trait TorrentBackend: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_addresses_like_qbittorrent() {
+        assert_eq!(parse_peer_address(" 192.0.2.1:6881 "), Some("192.0.2.1:6881".parse().unwrap()));
+        assert_eq!(parse_peer_address("[2001:db8::1]:51413"), Some("[2001:db8::1]:51413".parse().unwrap()));
+        for bad in ["192.0.2.1", "192.0.2.1:0", "192.0.2.1:70000", "2001:db8::1:6881", "[2001:db8::1]", "a.b.c.d:1", "1.2.3.4:5:6", ""] {
+            assert_eq!(parse_peer_address(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn error_message_says_what_happened_and_what_to_do() {

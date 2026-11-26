@@ -583,6 +583,7 @@ const PEER_COLUMNS: [Col_; 13] = [
 ];
 
 fn peers(app: &App) -> Element<'_, Message> {
+    let focused = app.focus == crate::app::FocusArea::Details;
     let country_col = PEER_COLUMNS[0];
     let c = &PEER_COLUMNS[1..];
     let columns = if app.resolve_countries { &PEER_COLUMNS[..] } else { c };
@@ -630,10 +631,24 @@ fn peers(app: &App) -> Element<'_, Message> {
                 text_cell(c[10], format::format_size(Some(p.total_uploaded), u), true),
                 text_cell(c[11], percent(p.relevance), true),
             ]);
-            table_row(cells)
+            // 可以選取（同 qBittorrent 的 ExtendedSelection）；右鍵先選取，再由外層的 ContextMenu 開選單。
+            let key = p.address();
+            let selected = app.peer_selection.contains(&key);
+            let cursor = focused && app.peer_anchor.as_ref() == Some(&key);
+            iced::widget::mouse_area(
+                button(Row::with_children(cells))
+                    .padding(0)
+                    .style(theme::table_row(selected, cursor))
+                    .on_press(Message::PeerPressed(key.clone())),
+            )
+            .on_right_press(Message::PeerRightPressed(key))
+            .into()
         })
         .collect();
-    table(columns, rows, "目前沒有連線中的使用者")
+    let body = table(columns, rows, "目前沒有連線中的使用者");
+    iced_aw::ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Peers))
+        .style(theme::context_menu)
+        .into()
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────
