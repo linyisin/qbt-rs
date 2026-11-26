@@ -302,6 +302,9 @@ pub struct DownloadSettings {
     pub download_path: String,
     /// 加入後先不開始（qBittorrent `AddTorrentStopped`）。
     pub add_stopped: bool,
+    /// 預設的內容配置與停止條件（qBittorrent `TorrentContentLayout`、`TorrentStopCondition`）。
+    pub content_layout: ContentLayout,
+    pub stop_condition: StopCondition,
     /// 開啟 .torrent 檔或連結時顯示新增對話框（qBittorrent `AddNewTorrentDialog/Enabled`）。
     pub show_add_dialog: bool,
     pub delete_torrent_file: TorrentFileDelete,
@@ -325,6 +328,8 @@ impl DownloadSettings {
             use_download_path: false,
             download_path: std::path::Path::new(save_path).join("temp").display().to_string(),
             add_stopped: false,
+            content_layout: ContentLayout::Original,
+            stop_condition: StopCondition::None,
             show_add_dialog: true,
             delete_torrent_file: TorrentFileDelete::Never,
             excluded_enabled: false,
@@ -395,6 +400,84 @@ pub struct AddRequest {
     pub only_files: Option<Vec<usize>>,
     /// 分享限制（qBittorrent `AddTorrentParams::shareLimits`）；預設每一項都用全域設定。
     pub share_limits: ShareLimits,
+    /// 內容配置與停止條件；`None` 用設定裡的預設值（qBittorrent `AddTorrentParams` 的同名欄位）。
+    pub content_layout: Option<ContentLayout>,
+    pub stop_condition: Option<StopCondition>,
+}
+
+/// torrent 的內容配置（qBittorrent `TorrentContentLayout`）：檔案要不要放在自己的資料夾裡。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContentLayout {
+    /// 照 torrent 原本的（多檔案的有資料夾）。
+    #[default]
+    Original,
+    /// 一定建立資料夾（單一檔案的用檔名去掉副檔名）。
+    Subfolder,
+    /// 不建立資料夾（多檔案的直接放在儲存路徑）。
+    NoSubfolder,
+}
+
+impl ContentLayout {
+    pub const ALL: [ContentLayout; 3] = [ContentLayout::Original, ContentLayout::Subfolder, ContentLayout::NoSubfolder];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ContentLayout::Original => "原始",
+            ContentLayout::Subfolder => "建立子資料夾",
+            ContentLayout::NoSubfolder => "不建立子資料夾",
+        }
+    }
+
+    pub fn to_code(self) -> u8 {
+        ContentLayout::ALL.iter().position(|l| *l == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        ContentLayout::ALL.get(code as usize).copied().unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for ContentLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// 停止條件（qBittorrent `Torrent::StopCondition`）：加入並開始後，什麼時候自動停止。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopCondition {
+    #[default]
+    None,
+    /// 收到 metadata（磁力連結）後停止。已經有 metadata 的 torrent 等於加入後不要開始。
+    MetadataReceived,
+    /// 第一次檢查完檔案後停止。
+    FilesChecked,
+}
+
+impl StopCondition {
+    pub const ALL: [StopCondition; 3] = [StopCondition::None, StopCondition::MetadataReceived, StopCondition::FilesChecked];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StopCondition::None => "無",
+            StopCondition::MetadataReceived => "收到 metadata 時",
+            StopCondition::FilesChecked => "檔案檢查完成時",
+        }
+    }
+
+    pub fn to_code(self) -> u8 {
+        StopCondition::ALL.iter().position(|c| *c == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        StopCondition::ALL.get(code as usize).copied().unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for StopCondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 /// 新增前預覽的一個檔案。

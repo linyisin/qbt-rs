@@ -254,6 +254,8 @@ impl App {
                 stopped: add.add_stopped.unwrap_or(false),
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             };
             if let Err(error) = self.backend.execute(Command::Add(request)) {
                 self.report(&BackendError::new(

@@ -1804,6 +1804,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let added = all(&backend).into_iter().find(|t| t.name == "測試 檔案").expect("應該新增了一筆");
@@ -1821,7 +1823,7 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default() };
+        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None };
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());

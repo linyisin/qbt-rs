@@ -16,7 +16,7 @@ use crate::app::{
 use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
 use crate::model::TorrentId;
 use crate::rss::session::relative_name;
-use crate::backend::{EncryptionMode, PeerProtocol, TorrentPreview};
+use crate::backend::{ContentLayout, EncryptionMode, PeerProtocol, StopCondition, TorrentPreview};
 use crate::format::{self, UnitSystem};
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
@@ -261,7 +261,27 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
                     .width(Length::FillPortion(2)),
             ]
             .spacing(size::SPACE_3),
+            row![
+                container(labeled(
+                    "內容配置",
+                    choice(ContentLayout::ALL.to_vec(), form.content_layout, Message::DialogContentLayout, true),
+                ))
+                .width(Length::FillPortion(1)),
+                container(labeled(
+                    "停止條件",
+                    // 同 qBittorrent：有 metadata 的（.torrent 檔）沒有「收到 metadata 時」；不開始時停用。
+                    choice(
+                        StopCondition::ALL.into_iter().filter(|c| link || *c != StopCondition::MetadataReceived).collect(),
+                        form.stop_condition,
+                        Message::DialogStopCondition,
+                        form.start,
+                    ),
+                ))
+                .width(Length::FillPortion(1)),
+            ]
+            .spacing(size::SPACE_3),
             check("加入後立即開始", form.start, Message::DialogStart),
+            note(content_layout_hint(form.content_layout)),
         ]
         .spacing(size::SPACE_3)
         .into(),
@@ -458,6 +478,29 @@ fn share_kind_label(kind: ShareLimitKind) -> &'static str {
         ShareLimitKind::SeedingTime => "做種時間",
         ShareLimitKind::InactiveTime => "不活動做種時間",
     }
+}
+
+/// 下拉選單；`enabled` 為 false 時改成停用的文字框（iced 的 pick_list 沒有停用狀態）。
+fn choice<'a, T>(options: Vec<T>, selected: T, on_select: impl Fn(T) -> Message + 'a, enabled: bool) -> Element<'a, Message>
+where
+    T: ToString + PartialEq + Clone + 'a,
+{
+    if !enabled {
+        return text_input("", &selected.to_string())
+            .font(theme::FONT_UI)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::text_field)
+            .into();
+    }
+    iced::widget::pick_list(options, Some(selected), on_select)
+        .font(theme::FONT_UI)
+        .text_size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .width(Length::Fill)
+        .style(theme::pick_list)
+        .menu_style(theme::pick_list_menu)
+        .into()
 }
 
 fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
@@ -730,6 +773,15 @@ fn setting_number<'a>(value: &'a str, placeholder: &'a str, on_input: impl Fn(St
         .into()
 }
 
+/// 內容配置的說明（qBittorrent 選項裡下拉選單的 tooltip）。
+fn content_layout_hint(layout: ContentLayout) -> &'static str {
+    match layout {
+        ContentLayout::Original => "內容配置「原始」：照 torrent 本身的資料夾結構，多個檔案的 torrent 放在以它命名的資料夾裡。",
+        ContentLayout::Subfolder => "內容配置「建立子資料夾」：一定放在自己的資料夾裡；單一檔案的 torrent 用檔名（去掉副檔名）當資料夾名稱。",
+        ContentLayout::NoSubfolder => "內容配置「不建立子資料夾」：檔案直接放在儲存路徑，不建立 torrent 自己的資料夾。",
+    }
+}
+
 /// 下載（qBittorrent「選項 → 下載」的一部分）：新增 torrent 時的行為、儲存位置、排除的檔名、外部程式。
 fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
     use crate::app::DownloadsChange as D;
@@ -766,6 +818,20 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         section_title("新增 torrent 時"),
         toggle("開啟 .torrent 檔或連結時顯示新增對話框", f.show_add_dialog, true, D::ShowAddDialog),
         toggle("加入後不要開始下載", f.add_stopped, true, D::AddStopped),
+        row![
+            container(labeled(
+                "內容配置",
+                choice(ContentLayout::ALL.to_vec(), f.content_layout, |v| msg(D::ContentLayout(v)), true),
+            ))
+            .width(Length::FillPortion(1)),
+            container(labeled(
+                "停止條件",
+                choice(StopCondition::ALL.to_vec(), f.stop_condition, |v| msg(D::StopCondition(v)), !f.add_stopped),
+            ))
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(size::SPACE_3),
+        note(content_layout_hint(f.content_layout)),
         toggle("加入後刪除 .torrent 檔", deleting, true, D::DeleteTorrentFile),
         indent(toggle("取消加入的也刪除", f.delete_torrent_file == TorrentFileDelete::Always, deleting, D::DeleteCancelled)),
     ]
