@@ -44,6 +44,8 @@ pub enum MenuId {
     RssArticle,
     /// 側欄分類的右鍵選單（`CategoryFilterWidget::showMenu`）。
     Category,
+    /// 詳細面板「使用者」分頁的右鍵選單（`PeerListWidget::showPeerListMenu`）。
+    Peers,
 }
 
 impl MenuId {
@@ -60,6 +62,7 @@ impl MenuId {
             MenuId::RssFeed => "rss-feed",
             MenuId::RssArticle => "rss-article",
             MenuId::Category => "category",
+            MenuId::Peers => "peers",
         }
     }
 
@@ -72,7 +75,7 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category => "",
+            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers => "",
         }
     }
 
@@ -230,6 +233,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         MenuId::Torrent => torrent_entries(app),
         MenuId::RssFeed => rss_feed_entries(app),
         MenuId::Category => category_entries(app),
+        MenuId::Peers => peer_entries(app),
         MenuId::RssArticle => rss_article_entries(app),
     }
 }
@@ -260,6 +264,19 @@ fn category_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Trash, "移除 torrent…", "", any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents))),
     ]);
     list
+}
+
+/// 「使用者」分頁的右鍵選單（qBittorrent `PeerListWidget::showPeerListMenu`，順序與快捷鍵相同）。
+fn peer_entries(app: &App) -> Vec<Entry> {
+    use crate::app::PeerCommand;
+    let has_selection = !app.peer_selection.is_empty();
+    let can_add = app.current().is_some() && app.add_peers_blocked().is_none();
+    vec![
+        Entry::with_icon(Icon::Plus, "新增使用者…", "", can_add.then_some(Message::Peers(PeerCommand::Add))),
+        Entry::with_icon(Icon::Copy, "複製 IP:連接埠", "Ctrl+C", has_selection.then_some(Message::Peers(PeerCommand::Copy))),
+        Entry::Separator,
+        Entry::with_icon(Icon::Close, "永久封鎖使用者…", "Delete", has_selection.then_some(Message::Peers(PeerCommand::Ban))),
+    ]
 }
 
 fn rss_feed_entries(app: &App) -> Vec<Entry> {
@@ -546,6 +563,25 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
     } else if state.root == MenuId::Category {
         // 鍵盤開啟：放在側欄裡選取的分類那一列下面（側欄沒有記錄捲動位置，用列的順序估計）。
         place_below_row(category_row_bounds(app), panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Peers {
+        // 鍵盤開啟：放在選取的那個使用者下面。詳細面板沒有記錄自己的位置，用列表的位置往下推：
+        // 列表底下是水平捲軸與分隔線，再來是分頁列與表頭（使用者表格沒有記錄捲動位置，假設沒有捲動）。
+        let view = app.table_viewport.unwrap_or(Rectangle {
+            x: 0.0,
+            y: app.window_size.height * 0.4,
+            width: app.window_size.width,
+            height: 0.0,
+        });
+        let index = app
+            .detail
+            .peers
+            .iter()
+            .position(|p| app.peer_selection.contains(&p.address()))
+            .unwrap_or(0);
+        let first_row = view.y + view.height + size::SCROLLBAR + 2.0 + size::TAB_BAR_HEIGHT + size::HEADER_HEIGHT;
+        let top = (first_row + index as f32 * size::ROW_HEIGHT).min(app.window_size.height - size::ROW_HEIGHT);
+        let row = Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT };
+        place_below_row(row, panel_size(&list), app.window_size)
     } else if state.root == MenuId::RssArticle {
         let index = app
             .rss_visible_articles()

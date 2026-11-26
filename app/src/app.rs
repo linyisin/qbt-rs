@@ -40,7 +40,8 @@ use crate::backend::mock::MockBackend;
 use crate::backend::{
     AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, IpFilterSettings, ProxyKind,
     ProxySettings, ConnectionSettings, EncryptionMode, PeerProtocol,
-    QueueSettings, Revision, TorrentBackend, TorrentPreview, UploadSlots,
+    DownloadSettings, QueueSettings, Revision, ScheduleDays, SpeedSettings, TorrentBackend, TorrentFileDelete, TorrentPreview,
+    UploadSlots,
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
@@ -321,6 +322,9 @@ pub struct AddForm {
     pub preview: PreviewState,
     /// 每次讀取加一；結果回來時比對，來源改過之後的舊結果就丟掉。
     pub preview_request: u64,
+    /// 從命令列（或檔案管理員）開啟的 .torrent 檔：設定成「取消加入的也刪除」時，取消就刪除它
+    /// （qBittorrent `TorrentFileGuard`）。使用者自己輸入的路徑不會刪除。
+    pub opened_file: Option<String>,
 }
 
 /// 新增對話框裡的檔案清單。
@@ -358,7 +362,9 @@ pub enum QueueLimit {
 pub enum SettingsPage {
     #[default]
     Behavior,
+    Downloads,
     Connection,
+    Speed,
     BitTorrent,
     Rss,
     Search,
@@ -366,9 +372,11 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::Behavior,
+        SettingsPage::Downloads,
         SettingsPage::Connection,
+        SettingsPage::Speed,
         SettingsPage::BitTorrent,
         SettingsPage::Rss,
         SettingsPage::Search,
@@ -378,7 +386,9 @@ impl SettingsPage {
     pub fn label(self) -> &'static str {
         match self {
             SettingsPage::Behavior => "行為",
+            SettingsPage::Downloads => "下載",
             SettingsPage::Connection => "連線",
+            SettingsPage::Speed => "速度",
             SettingsPage::BitTorrent => "BitTorrent",
             SettingsPage::Rss => "RSS",
             SettingsPage::Search => "搜尋",
@@ -406,6 +416,159 @@ pub struct ConnectionForm {
     pub max_checking: String,
     pub anonymous: bool,
     pub proxy: ProxyForm,
+}
+
+/// 設定頁「速度」的輸入內容：速率以 KiB/s 為單位存成文字（0 表示不限制），時間是「HH:MM」。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeedForm {
+    pub download: String,
+    pub upload: String,
+    pub alt_download: String,
+    pub alt_upload: String,
+    pub scheduler: bool,
+    pub start: String,
+    pub end: String,
+    pub days: ScheduleDays,
+    pub limit_utp: bool,
+    pub limit_lan: bool,
+}
+
+impl SpeedForm {
+    fn from_settings(s: &SpeedSettings) -> Self {
+        let kib = |bps: u64| (bps / 1024).to_string();
+        use crate::model::speed_schedule::format_time;
+        SpeedForm {
+            download: kib(s.download),
+            upload: kib(s.upload),
+            alt_download: kib(s.alt_download),
+            alt_upload: kib(s.alt_upload),
+            scheduler: s.scheduler,
+            start: format_time(s.schedule.start),
+            end: format_time(s.schedule.end),
+            days: s.schedule.days,
+            limit_utp: s.limit_utp,
+            limit_lan: s.limit_lan,
+        }
+    }
+
+    /// 檢查輸入並換成設定；有錯時回傳要顯示的錯誤。
+    pub fn to_settings(&self) -> Result<SpeedSettings, BackendError> {
+        use crate::model::speed_schedule::{parse_time, SpeedSchedule};
+        let rate = |text: &str| -> Result<u64, BackendError> {
+            match text.trim() {
+                "" | "∞" => Ok(0),
+                t => t.parse::<u64>().ok().and_then(|v| v.checked_mul(1024)).ok_or_else(|| {
+                    BackendError::new("速率限制必須是整數", "請輸入 0 以上的數字（單位 KiB/s），0 表示不限制")
+                }),
+            }
+        };
+        let time = |text: &str| {
+            parse_time(text).ok_or_else(|| BackendError::new("排程的時間格式不正確", "請用 24 小時制的「時:分」，例如 08:00 或 22:30"))
+        };
+        Ok(SpeedSettings {
+            download: rate(&self.download)?,
+            upload: rate(&self.upload)?,
+            alt_download: rate(&self.alt_download)?,
+            alt_upload: rate(&self.alt_upload)?,
+            scheduler: self.scheduler,
+            schedule: SpeedSchedule { start: time(&self.start)?, end: time(&self.end)?, days: self.days },
+            limit_utp: self.limit_utp,
+            limit_lan: self.limit_lan,
+        })
+    }
+}
+
+/// 設定頁「下載」的輸入內容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadsForm {
+    pub save_path: String,
+    pub use_download_path: bool,
+    pub download_path: String,
+    pub add_stopped: bool,
+    pub show_add_dialog: bool,
+    pub delete_torrent_file: TorrentFileDelete,
+    pub excluded_enabled: bool,
+    /// 排除的檔名，一行一個。
+    pub excluded_names: creator::EditorText,
+    pub exclude_no_extension: bool,
+    pub run_on_added_enabled: bool,
+    pub run_on_added: String,
+    pub run_on_finished_enabled: bool,
+    pub run_on_finished: String,
+}
+
+impl DownloadsForm {
+    fn from_settings(d: &DownloadSettings) -> Self {
+        DownloadsForm {
+            save_path: d.save_path.clone(),
+            use_download_path: d.use_download_path,
+            download_path: d.download_path.clone(),
+            add_stopped: d.add_stopped,
+            show_add_dialog: d.show_add_dialog,
+            delete_torrent_file: d.delete_torrent_file,
+            excluded_enabled: d.excluded_enabled,
+            excluded_names: creator::EditorText(iced::widget::text_editor::Content::with_text(&d.excluded_names.join("\n"))),
+            exclude_no_extension: d.exclude_no_extension,
+            run_on_added_enabled: d.run_on_added_enabled,
+            run_on_added: d.run_on_added.clone(),
+            run_on_finished_enabled: d.run_on_finished_enabled,
+            run_on_finished: d.run_on_finished.clone(),
+        }
+    }
+
+    pub fn to_settings(&self) -> DownloadSettings {
+        DownloadSettings {
+            save_path: self.save_path.trim().to_string(),
+            use_download_path: self.use_download_path,
+            download_path: self.download_path.trim().to_string(),
+            add_stopped: self.add_stopped,
+            show_add_dialog: self.show_add_dialog,
+            delete_torrent_file: self.delete_torrent_file,
+            excluded_enabled: self.excluded_enabled,
+            excluded_names: self.excluded_names.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+            exclude_no_extension: self.exclude_no_extension,
+            run_on_added_enabled: self.run_on_added_enabled,
+            run_on_added: self.run_on_added.trim().to_string(),
+            run_on_finished_enabled: self.run_on_finished_enabled,
+            run_on_finished: self.run_on_finished.trim().to_string(),
+        }
+    }
+}
+
+/// 設定頁「下載」的變更。
+#[derive(Clone, Debug)]
+pub enum DownloadsChange {
+    SavePath(String),
+    UseDownloadPath(bool),
+    DownloadPath(String),
+    AddStopped(bool),
+    ShowAddDialog(bool),
+    /// 「加入後刪除 .torrent 檔」。
+    DeleteTorrentFile(bool),
+    /// 「取消加入的也刪除」。
+    DeleteCancelled(bool),
+    ExcludedEnabled(bool),
+    ExcludedNames(iced::widget::text_editor::Action),
+    ExcludeNoExtension(bool),
+    RunOnAddedEnabled(bool),
+    RunOnAdded(String),
+    RunOnFinishedEnabled(bool),
+    RunOnFinished(String),
+}
+
+/// 設定頁「速度」的變更。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpeedChange {
+    Download(String),
+    Upload(String),
+    AltDownload(String),
+    AltUpload(String),
+    Scheduler(bool),
+    Start(String),
+    End(String),
+    Days(ScheduleDays),
+    LimitUtp(bool),
+    LimitLan(bool),
 }
 
 /// 設定頁「Proxy 伺服器」的輸入內容（連接埠先存成文字）。
@@ -569,6 +732,29 @@ pub struct SettingsForm {
     pub auto_trackers: Option<Box<AutoTrackersForm>>,
     /// IP 過濾；後端不支援時是 `None`。
     pub ip_filter: Option<Box<IpFilterForm>>,
+    /// 速度；後端不支援時是 `None`。
+    pub speed: Option<Box<SpeedForm>>,
+    /// 下載；後端不支援時是 `None`。
+    pub downloads: Option<Box<DownloadsForm>>,
+}
+
+/// 「使用者」分頁右鍵選單的項目（qBittorrent `PeerListWidget::showPeerListMenu`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerCommand {
+    Add,
+    Copy,
+    Ban,
+}
+
+/// 命令列帶進來的是連結（磁力連結或網址）還是檔案。
+fn is_link_source(source: &str) -> bool {
+    let lower = source.trim().to_lowercase();
+    lower.starts_with("magnet:") || lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// 副檔名是 .torrent（只刪這種檔案）。
+fn is_torrent_path(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
 }
 
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
@@ -593,6 +779,10 @@ pub enum Dialog {
     Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
     /// 刪除 RSS 的 feed 或資料夾前確認。
     ConfirmRssRemove { path: String },
+    /// 永久封鎖使用者前確認（qBittorrent `banSelectedPeers`）。
+    ConfirmBanPeers { ips: Vec<String> },
+    /// 新增使用者（qBittorrent `PeersAdditionDialog`）：一行一個「IP:連接埠」。
+    AddPeers { id: TorrentId, text: creator::EditorText },
     /// RSS 下載器（自動下載規則編輯器）。
     RssDownloader(Box<RuleEditor>),
     /// 搜尋外掛（安裝、啟用、移除）。
@@ -684,6 +874,11 @@ pub enum Message {
     Sort(Column),
     RowPressed(TorrentId),
     RowRightPressed(TorrentId),
+    /// 「使用者」分頁的一列（鍵是「IP:連接埠」）：左鍵選取（Ctrl 切換、Shift 範圍）、右鍵先選取再開選單。
+    PeerPressed(String),
+    PeerRightPressed(String),
+    Peers(PeerCommand),
+    AddPeersText(iced::widget::text_editor::Action),
     RowDoubleClicked(TorrentId),
     TableScrolled(scrollable::Viewport),
     ColumnResizeStart(Column),
@@ -719,6 +914,8 @@ pub enum Message {
     SettingsAutoTrackers(AutoTrackersChange),
     SettingsIpFilter(IpFilterChange),
     SettingsConnection(ConnectionChange),
+    SettingsSpeed(SpeedChange),
+    SettingsDownloads(DownloadsChange),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
     /// 連線數上限：`true` 是每個 torrent，`false` 是全部。
@@ -866,6 +1063,9 @@ pub struct App {
     pub cursor: Option<TorrentId>,
     /// Shift 範圍選取的起點。
     anchor: Option<TorrentId>,
+    /// 「使用者」分頁選取的 peer（「IP:連接埠」）與 Shift 選取的起點。
+    pub peer_selection: BTreeSet<String>,
+    pub peer_anchor: Option<String>,
     pub focus: FocusArea,
     modifiers: Modifiers,
 
@@ -886,6 +1086,8 @@ pub struct App {
     dark_theme: Theme,
 
     pub dialog: Option<Dialog>,
+    /// 從命令列開啟、還在等新增對話框的 torrent（一次顯示一個，同 qBittorrent 每個檔案一個對話框）。
+    pub queued_adds: VecDeque<String>,
     pub menu: Option<MenuState>,
     /// 顯示在狀態列上方的訊息（錯誤或提示）。
     pub notice: Option<String>,
@@ -987,6 +1189,8 @@ impl App {
             selection: HashSet::new(),
             cursor: None,
             anchor: None,
+            peer_selection: BTreeSet::new(),
+            peer_anchor: None,
             focus: FocusArea::Table,
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
@@ -1002,6 +1206,7 @@ impl App {
             light_theme: theme::LIGHT.to_iced_theme(),
             dark_theme: theme::DARK.to_iced_theme(),
             dialog: None,
+            queued_adds: VecDeque::new(),
             menu: None,
             notice: None,
             flash: HashMap::new(),
@@ -1066,16 +1271,25 @@ impl App {
             }
         }
 
+        // 命令列（或檔案管理員）開啟的 torrent：設定成顯示新增對話框時逐一顯示，否則直接加入
+        // （qBittorrent `AddNewTorrentDialog/Enabled`、`AddTorrentStopped`）。
+        let downloads = app.backend.download_settings();
+        let show_dialog = downloads.as_ref().is_some_and(|d| d.show_add_dialog);
         for source in &options.add {
             let source = source.trim();
-            let lower = source.to_lowercase();
-            let is_link = lower.starts_with("magnet:") || lower.starts_with("http://") || lower.starts_with("https://");
+            if source.is_empty() {
+                continue;
+            }
+            if show_dialog {
+                app.queued_adds.push_back(source.to_string());
+                continue;
+            }
             let request = AddRequest {
-                source: if is_link { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
+                source: if is_link_source(source) { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
                 save_path: String::new(),
                 category: String::new(),
                 tags: Vec::new(),
-                stopped: false,
+                stopped: downloads.as_ref().is_some_and(|d| d.add_stopped),
                 only_files: None,
                 share_limits: Default::default(),
             };
@@ -1096,6 +1310,13 @@ impl App {
                     startup_menu = Some(root);
                 }
                 MenuId::RssArticle => startup_menu = Some(root),
+                MenuId::Peers => {
+                    // 截圖檢查用（搭配 --select 與 --tab peers）：選前兩個使用者，再開選單。
+                    app.focus = FocusArea::Details;
+                    app.peer_selection = app.detail.peers.iter().take(2).map(PeerInfo::address).collect();
+                    app.peer_anchor = app.detail.peers.first().map(PeerInfo::address);
+                    app.open_menu_with_keyboard(root);
+                }
                 MenuId::Category => {
                     // 截圖檢查用：先選第一個子分類。
                     app.filter.category = app.categories.iter().find(|c| c.contains('/')).cloned();
@@ -1149,6 +1370,7 @@ impl App {
         if options.dialog == Some(StartDialog::AddLink) {
             tasks.push(app.update(Message::AddLoadFiles));
         }
+        tasks.push(app.next_queued_add());
         if !matches!(options.backend, BackendChoice::Mock) {
             tasks.push(app.load_search_plugins());
         }
@@ -1347,6 +1569,26 @@ impl App {
                 self.focus = FocusArea::Table;
                 self.click_row(id);
             }
+            Message::PeerPressed(key) => {
+                self.focus = FocusArea::Details;
+                self.click_peer(key);
+            }
+            Message::PeerRightPressed(key) => {
+                self.focus = FocusArea::Details;
+                if !self.peer_selection.contains(&key) {
+                    self.peer_selection = BTreeSet::from([key.clone()]);
+                    self.peer_anchor = Some(key);
+                }
+            }
+            Message::Peers(command) => {
+                self.menu = None;
+                return self.peer_command(command);
+            }
+            Message::AddPeersText(action) => {
+                if let Some(Dialog::AddPeers { text, .. }) = &mut self.dialog {
+                    text.0.perform(action);
+                }
+            }
             Message::RowRightPressed(id) => {
                 self.focus = FocusArea::Table;
                 // 在未選取的列上按右鍵：改成只選這一列；在已選取的列上按右鍵：保留多選。
@@ -1422,7 +1664,20 @@ impl App {
                 if matches!(self.dialog, Some(Dialog::RssDownloader(_))) {
                     return self.update_rule_editor(RuleMessage::Close);
                 }
+                // 取消加入開啟的 .torrent 檔：設定成「取消加入的也刪除」時刪除（qBittorrent `TorrentFileGuard`）。
+                if let Some(Dialog::AddFile(form)) = &self.dialog {
+                    let delete = self.backend.download_settings().is_some_and(|d| d.delete_torrent_file == TorrentFileDelete::Always);
+                    if let Some(file) = form.opened_file.as_ref().filter(|f| delete && **f == form.source && is_torrent_path(f)) {
+                        if let Err(e) = std::fs::remove_file(file) {
+                            eprintln!("無法刪除取消加入的 .torrent 檔 {file}：{e}");
+                        }
+                    }
+                }
+                let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
                 self.dialog = None;
+                if was_add {
+                    return self.next_queued_add();
+                }
             }
             Message::DialogSource(text) => {
                 if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
@@ -1577,6 +1832,48 @@ impl App {
                     form.page = page;
                 }
             }
+            Message::SettingsDownloads(change) => {
+                if let Some(Dialog::Settings(SettingsForm { downloads: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        DownloadsChange::SavePath(v) => form.save_path = v,
+                        DownloadsChange::UseDownloadPath(v) => form.use_download_path = v,
+                        DownloadsChange::DownloadPath(v) => form.download_path = v,
+                        DownloadsChange::AddStopped(v) => form.add_stopped = v,
+                        DownloadsChange::ShowAddDialog(v) => form.show_add_dialog = v,
+                        DownloadsChange::DeleteTorrentFile(v) => {
+                            form.delete_torrent_file = if v { TorrentFileDelete::IfAdded } else { TorrentFileDelete::Never }
+                        }
+                        DownloadsChange::DeleteCancelled(v) => {
+                            if form.delete_torrent_file != TorrentFileDelete::Never {
+                                form.delete_torrent_file = if v { TorrentFileDelete::Always } else { TorrentFileDelete::IfAdded };
+                            }
+                        }
+                        DownloadsChange::ExcludedEnabled(v) => form.excluded_enabled = v,
+                        DownloadsChange::ExcludedNames(action) => form.excluded_names.0.perform(action),
+                        DownloadsChange::ExcludeNoExtension(v) => form.exclude_no_extension = v,
+                        DownloadsChange::RunOnAddedEnabled(v) => form.run_on_added_enabled = v,
+                        DownloadsChange::RunOnAdded(v) => form.run_on_added = v,
+                        DownloadsChange::RunOnFinishedEnabled(v) => form.run_on_finished_enabled = v,
+                        DownloadsChange::RunOnFinished(v) => form.run_on_finished = v,
+                    }
+                }
+            }
+            Message::SettingsSpeed(change) => {
+                if let Some(Dialog::Settings(SettingsForm { speed: Some(form), .. })) = &mut self.dialog {
+                    match change {
+                        SpeedChange::Download(v) => form.download = v,
+                        SpeedChange::Upload(v) => form.upload = v,
+                        SpeedChange::AltDownload(v) => form.alt_download = v,
+                        SpeedChange::AltUpload(v) => form.alt_upload = v,
+                        SpeedChange::Scheduler(v) => form.scheduler = v,
+                        SpeedChange::Start(v) => form.start = v,
+                        SpeedChange::End(v) => form.end = v,
+                        SpeedChange::Days(v) => form.days = v,
+                        SpeedChange::LimitUtp(v) => form.limit_utp = v,
+                        SpeedChange::LimitLan(v) => form.limit_lan = v,
+                    }
+                }
+            }
             Message::SettingsConnection(change) => {
                 if let Some(Dialog::Settings(SettingsForm { connection: Some(form), .. })) = &mut self.dialog {
                     match change {
@@ -1638,8 +1935,10 @@ impl App {
             }
             Message::GeoIpUpdated(result, user) => self.geoip_updated(result, user),
             Message::DialogSubmit => {
+                let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
                 self.submit_dialog();
-                return self.geoip_after_settings();
+                let next = if was_add && self.dialog.is_none() { self.next_queued_add() } else { Task::none() };
+                return Task::batch([self.geoip_after_settings(), next]);
             }
 
             Message::SetTheme(pref) => self.settings.theme = pref,
@@ -1915,6 +2214,11 @@ impl App {
 
     fn refresh_details(&mut self) {
         let id = self.current().map(|t| t.id.clone());
+        // 換了 torrent 或分頁：清掉使用者的選取；同一個 torrent 只留還在連線的。
+        if id != self.detail.id || self.active_tab != DetailTab::Peers {
+            self.peer_selection.clear();
+            self.peer_anchor = None;
+        }
         let mut detail = DetailData { id: id.clone(), ..DetailData::default() };
         if let Some(id) = id {
             // 只取目前分頁需要的資料。
@@ -1929,7 +2233,123 @@ impl App {
                 DetailTab::Trackers | DetailTab::Speed => {}
             }
         }
+        if !self.peer_selection.is_empty() {
+            let keys: BTreeSet<String> = detail.peers.iter().map(PeerInfo::address).collect();
+            self.peer_selection.retain(|k| keys.contains(k));
+        }
         self.detail = detail;
+    }
+
+    // ───────────────────────────── 使用者分頁 ─────────────────────────────
+
+    /// 滑鼠點一個 peer：單擊只選它；Ctrl 切換；Shift 從起點選到它（同 qBittorrent 的 ExtendedSelection）。
+    fn click_peer(&mut self, key: String) {
+        let keys: Vec<String> = self.detail.peers.iter().map(PeerInfo::address).collect();
+        let index = |k: &String| keys.iter().position(|x| x == k);
+        if self.modifiers.shift() {
+            if let (Some(from), Some(to)) = (self.peer_anchor.as_ref().and_then(index), index(&key)) {
+                let (low, high) = if from <= to { (from, to) } else { (to, from) };
+                self.peer_selection = keys[low..=high].iter().cloned().collect();
+                return;
+            }
+        }
+        if self.modifiers.command() {
+            if !self.peer_selection.remove(&key) {
+                self.peer_selection.insert(key.clone());
+            }
+        } else {
+            self.peer_selection = BTreeSet::from([key.clone()]);
+        }
+        self.peer_anchor = Some(key);
+    }
+
+    /// 鍵盤（使用者分頁有焦點）：↑↓ 移動選取，Shift 延伸；Home／End 到頭尾。
+    fn navigate_peers(&mut self, key: Named, extend: bool) {
+        let keys: Vec<String> = self.detail.peers.iter().map(PeerInfo::address).collect();
+        if keys.is_empty() {
+            return;
+        }
+        let last = keys.len() - 1;
+        // 目前的位置：最後一次點的（或移到的）那一個。
+        let current = self.peer_anchor.as_ref().and_then(|a| keys.iter().position(|k| k == a));
+        let target = match (key, current) {
+            (Named::Home, _) => 0,
+            (Named::End, _) => last,
+            (_, None) => 0,
+            (Named::ArrowUp, Some(i)) => i.saturating_sub(1),
+            (Named::PageUp, Some(i)) => i.saturating_sub(10),
+            (Named::ArrowDown, Some(i)) => (i + 1).min(last),
+            (_, Some(i)) => (i + 10).min(last),
+        };
+        if extend {
+            self.peer_selection.insert(keys[target].clone());
+        } else {
+            self.peer_selection = BTreeSet::from([keys[target].clone()]);
+        }
+        self.peer_anchor = Some(keys[target].clone());
+    }
+
+    /// 詳細面板有焦點、顯示的是使用者分頁。
+    fn peers_focused(&self) -> bool {
+        self.focus == FocusArea::Details && self.active_tab == DetailTab::Peers && self.current().is_some()
+    }
+
+    /// 可以新增使用者嗎？不行時回傳原因（同 qBittorrent 停用選單項目的條件，另外加上已停止）。
+    pub fn add_peers_blocked(&self) -> Option<&'static str> {
+        let t = self.current()?;
+        if t.is_private {
+            Some("私人 torrent 不能自己新增使用者")
+        } else if t.state.is_checking() {
+            Some("檢查中的 torrent 不能新增使用者")
+        } else if t.state.is_queued() {
+            Some("佇列中的 torrent 不能新增使用者")
+        } else if t.stopped {
+            Some("已停止的 torrent 不能新增使用者，請先開始")
+        } else {
+            None
+        }
+    }
+
+    fn peer_command(&mut self, command: PeerCommand) -> Task<Message> {
+        match command {
+            PeerCommand::Add => {
+                let Some(id) = self.current().map(|t| t.id.clone()) else { return Task::none() };
+                if let Some(why) = self.add_peers_blocked() {
+                    self.notice = Some(why.to_string());
+                    return Task::none();
+                }
+                self.open_dialog(Dialog::AddPeers { id, text: creator::EditorText::default() })
+            }
+            PeerCommand::Copy => {
+                if self.peer_selection.is_empty() {
+                    return Task::none();
+                }
+                // 同 qBittorrent：一行一個，IPv6 加中括號；照列表順序。
+                let text = self
+                    .detail
+                    .peers
+                    .iter()
+                    .map(PeerInfo::address)
+                    .filter(|k| self.peer_selection.contains(k))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                iced::clipboard::write(text)
+            }
+            PeerCommand::Ban => {
+                let mut ips: Vec<String> = self
+                    .detail
+                    .peers
+                    .iter()
+                    .filter(|p| self.peer_selection.contains(&p.address()))
+                    .map(|p| p.ip.clone())
+                    .collect();
+                ips.dedup();
+                if !ips.is_empty() {
+                    self.dialog = Some(Dialog::ConfirmBanPeers { ips });
+                }
+                Task::none()
+            }
+        }
     }
 
     // ───────────────────────────── 選取 ─────────────────────────────
@@ -2124,6 +2544,8 @@ impl App {
             Key::Named(Named::F2) => return self.perform(Action::Rename),
             Key::Named(Named::ContextMenu) => return self.open_context_menu(),
             Key::Named(Named::F10) if shift => return self.open_context_menu(),
+            // 同 qBittorrent：使用者分頁有焦點時，Delete 是永久封鎖選取的使用者。
+            Key::Named(Named::Delete) if self.peers_focused() => return self.peer_command(PeerCommand::Ban),
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
@@ -2134,6 +2556,11 @@ impl App {
                 return match self.focus {
                     FocusArea::Table => self.navigate_table(named, shift),
                     FocusArea::Sidebar => self.navigate_sidebar(named),
+                    // 使用者分頁：上下鍵移動選取（左右鍵照樣切換分頁）。
+                    FocusArea::Details if self.active_tab == DetailTab::Peers => {
+                        self.navigate_peers(named, shift);
+                        Task::none()
+                    }
                     FocusArea::Details => self.navigate_tabs(named),
                 };
             }
@@ -2144,6 +2571,7 @@ impl App {
             Key::Character(c) => {
                 let c = c.to_lowercase();
                 match (c.as_str(), ctrl, shift, alt) {
+                    ("c", true, false, false) if self.peers_focused() => return self.peer_command(PeerCommand::Copy),
                     ("a", true, false, false) => return self.perform(Action::SelectAll),
                     ("s", true, false, false) => return self.perform(Action::Start),
                     ("p", true, false, false) => return self.perform(Action::Stop),
@@ -2181,6 +2609,11 @@ impl App {
     fn open_context_menu(&mut self) -> Task<Message> {
         if self.page == Page::Rss {
             return self.update_rss(RssMessage::OpenContextMenu);
+        }
+        // 使用者分頁有焦點：使用者的右鍵選單。
+        if self.peers_focused() {
+            self.open_menu_with_keyboard(MenuId::Peers);
+            return Task::none();
         }
         // 側欄有焦點、選的是分類：分類的右鍵選單（滑鼠右鍵也是這一份）。
         if self.focus == FocusArea::Sidebar && self.filter.category.is_some() {
@@ -2617,6 +3050,8 @@ impl App {
                 })
             }),
             page: SettingsPage::default(),
+            speed: self.backend.speed_settings().map(|s| Box::new(SpeedForm::from_settings(&s))),
+            downloads: self.backend.download_settings().map(|d| Box::new(DownloadsForm::from_settings(&d))),
             connection: self.backend.connection_settings().map(|c| Box::new(ConnectionForm {
                 port: c.port.map(|p| p.to_string()).unwrap_or_default(),
                 port_forwarding: c.port_forwarding,
@@ -2700,7 +3135,8 @@ impl App {
             source: String::new(),
             save_path: self.backend.default_save_path(),
             category: self.filter.category.clone().unwrap_or_default(),
-            start: true,
+            // 「加入後不要開始下載」（qBittorrent `AddTorrentStopped`）是對話框的預設值。
+            start: !self.backend.download_settings().is_some_and(|d| d.add_stopped),
             ..AddForm::default()
         };
         if link {
@@ -2710,8 +3146,25 @@ impl App {
         }
     }
 
+    /// 顯示下一個從命令列開啟的 torrent 的新增對話框，並開始讀取檔案清單。
+    pub fn next_queued_add(&mut self) -> Task<Message> {
+        if self.dialog.is_some() {
+            return Task::none();
+        }
+        let Some(source) = self.queued_adds.pop_front() else {
+            return Task::none();
+        };
+        let link = is_link_source(&source);
+        let mut dialog = self.new_add_dialog(link);
+        if let Dialog::AddLink(form) | Dialog::AddFile(form) = &mut dialog {
+            form.opened_file = (!link).then(|| source.clone());
+            form.source = source;
+        }
+        Task::batch([self.open_dialog(dialog), self.update(Message::AddLoadFiles)])
+    }
+
     fn open_dialog(&mut self, dialog: Dialog) -> Task<Message> {
-        let has_input = matches!(dialog, Dialog::AddLink(_) | Dialog::AddFile(_) | Dialog::Prompt { .. });
+        let has_input = matches!(dialog, Dialog::AddLink(_) | Dialog::AddFile(_) | Dialog::Prompt { .. } | Dialog::AddPeers { .. });
         self.dialog = Some(dialog);
         if has_input {
             operation::focus(Id::new(DIALOG_INPUT_ID))
@@ -2732,11 +3185,10 @@ impl App {
                 } else {
                     AddSource::File(form.source.clone())
                 };
-                // 讀了檔案清單就只下載勾選的；全部都勾等於不限制。
+                // 讀了檔案清單就只下載勾選的。同 qBittorrent：清單裡選好的檔案是明確的選擇，「排除的檔名」
+                // 只套用在沒有讀取清單的時候。
                 let only_files = match &form.preview {
-                    PreviewState::Ready { preview, selected } if selected.len() < preview.files.len() => {
-                        Some(selected.iter().copied().collect())
-                    }
+                    PreviewState::Ready { selected, .. } => Some(selected.iter().copied().collect()),
                     _ => None,
                 };
                 self.backend.execute(Command::Add(AddRequest {
@@ -2754,6 +3206,37 @@ impl App {
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
             Dialog::ConfirmRssRemove { path } => self.rss_remove_item(path),
+            Dialog::ConfirmBanPeers { ips } => {
+                let result = self.backend.execute(Command::BanPeers(ips.clone()));
+                if result.is_ok() {
+                    self.peer_selection.clear();
+                    self.peer_anchor = None;
+                    self.refresh_details();
+                }
+                result
+            }
+            Dialog::AddPeers { id, text } => {
+                let lines: Vec<String> = text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                let parsed: Result<Vec<std::net::SocketAddr>, String> = lines
+                    .iter()
+                    .map(|l| crate::backend::parse_peer_address(l).ok_or_else(|| l.clone()))
+                    .collect();
+                match parsed {
+                    _ if lines.is_empty() => Err(BackendError::new("沒有輸入使用者", "請至少輸入一個「IP:連接埠」")),
+                    Err(bad) => Err(BackendError::new(
+                        format!("「{bad}」不是正確的使用者位址"),
+                        "格式是「IPv4:連接埠」或「[IPv6]:連接埠」，例如 192.0.2.1:6881",
+                    )),
+                    Ok(peers) => {
+                        let count = peers.len();
+                        let result = self.backend.execute(Command::AddPeers { id: id.clone(), peers });
+                        if result.is_ok() {
+                            self.notice = Some(format!("已經把 {count} 個使用者加到這個 torrent，正在連線"));
+                        }
+                        result
+                    }
+                }
+            }
             Dialog::RssFeedOptions { path, url, interval } => {
                 let secs = interval.trim();
                 match if secs.is_empty() { Some(0) } else { secs.parse::<u64>().ok() } {
@@ -2900,7 +3383,32 @@ impl App {
                     }
                     _ => Ok(()),
                 };
-                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
+                let downloads = match (&form.downloads, self.backend.download_settings()) {
+                    (Some(f), Some(saved)) => {
+                        let next = f.to_settings();
+                        let bad = next.excluded_enabled.then_some(()).and_then(|()| {
+                            next.excluded_names
+                                .iter()
+                                .find(|w| regex::RegexBuilder::new(&crate::rss::rule::wildcard_to_regex(w)).build().is_err())
+                        });
+                        match bad {
+                            Some(bad) => Err(BackendError::new(
+                                format!("排除的檔名「{bad}」不是正確的萬用字元樣式"),
+                                "請檢查方括號 [ ] 有沒有成對，或刪掉這一行",
+                            )),
+                            None if next == saved => Ok(()),
+                            None => self.backend.execute(Command::SetDownloadSettings(next.clone())),
+                        }
+                    }
+                    _ => Ok(()),
+                };
+                let speed = match (&form.speed, self.backend.speed_settings()) {
+                    (Some(f), Some(saved)) => f.to_settings().and_then(|next| {
+                        if next == saved { Ok(()) } else { self.backend.execute(Command::SetSpeedSettings(next)) }
+                    }),
+                    _ => Ok(()),
+                };
+                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(downloads).and(speed).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -4544,7 +5052,7 @@ mod tests {
         assert_eq!(page(&app), SettingsPage::Behavior);
         // Ctrl+Tab／Ctrl+Shift+Tab 換頁（循環）。
         let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL));
-        assert_eq!(page(&app), SettingsPage::Connection);
+        assert_eq!(page(&app), SettingsPage::Downloads, "同 qBittorrent：行為之後是下載");
         let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL | Modifiers::SHIFT));
         let _ = app.update(key_with(Key::Named(Named::Tab), Modifiers::CTRL | Modifiers::SHIFT));
         assert_eq!(page(&app), SettingsPage::Advanced);
@@ -4598,6 +5106,200 @@ mod tests {
         assert_eq!(saved.url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.rss_url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.general_url(), None);
+    }
+
+    #[test]
+    fn peer_list_menu_ban_copy_and_add() {
+        let mut app = app(30);
+        // 一個有使用者、可以新增使用者的 torrent。
+        let id = app
+            .order
+            .iter()
+            .find(|id| {
+                let t = &app.torrents[*id];
+                t.seeds_connected + t.leechers_connected >= 3 && !t.is_private && !t.stopped && !t.state.is_checking() && !t.state.is_queued()
+            })
+            .cloned()
+            .expect("假資料裡要有連線中的 torrent");
+        let _ = app.update(Message::RowPressed(id.clone()));
+        let _ = app.update(Message::TabSelected(DetailTab::Peers));
+        let keys: Vec<String> = app.detail.peers.iter().map(PeerInfo::address).collect();
+        assert!(keys.len() >= 3);
+        let entries = |app: &App| menu_bar::entries(app, MenuId::Peers);
+        let enabled = |list: &[Entry]| list.iter().filter(|e| matches!(e, Entry::Action { message: Some(_), .. })).count();
+        assert_eq!(enabled(&entries(&app)), 1, "沒有選取：只能新增使用者");
+
+        // 滑鼠：點一個、Ctrl 加一個、Shift 範圍。
+        let _ = app.update(Message::PeerPressed(keys[0].clone()));
+        assert_eq!(app.focus, FocusArea::Details);
+        app.modifiers = Modifiers::CTRL;
+        let _ = app.update(Message::PeerPressed(keys[2].clone()));
+        assert_eq!(app.peer_selection.len(), 2);
+        app.modifiers = Modifiers::SHIFT;
+        let _ = app.update(Message::PeerPressed(keys[0].clone()));
+        assert_eq!(app.peer_selection.len(), 3, "從 keys[2] 選到 keys[0]");
+        app.modifiers = Modifiers::default();
+        // 右鍵在已選取的列上：保留多選；在未選取的列上：只選它。
+        let _ = app.update(Message::PeerRightPressed(keys[1].clone()));
+        assert_eq!(app.peer_selection.len(), 3);
+        assert_eq!(enabled(&entries(&app)), 3);
+
+        // 鍵盤：↑↓ 移動選取（不會換分頁），Shift 延伸。
+        let _ = app.update(Message::PeerPressed(keys[0].clone()));
+        let _ = app.update(key(Named::ArrowDown));
+        assert_eq!(app.active_tab, DetailTab::Peers);
+        assert_eq!(app.peer_selection, BTreeSet::from([keys[1].clone()]));
+        let _ = app.update(key_with(Key::Named(Named::ArrowDown), Modifiers::SHIFT));
+        assert_eq!(app.peer_selection.len(), 2);
+        // Menu 鍵開啟使用者的選單。
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Peers));
+        let _ = app.update(key(Named::Escape));
+
+        // Delete：確認後永久封鎖（加到手動封鎖的清單，列表裡不再出現）。
+        let ips: Vec<String> =
+            app.detail.peers.iter().filter(|p| app.peer_selection.contains(&p.address())).map(|p| p.ip.clone()).collect();
+        let _ = app.update(key(Named::Delete));
+        assert!(matches!(&app.dialog, Some(Dialog::ConfirmBanPeers { ips: shown }) if *shown == ips));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let banned = app.backend.ip_filter().unwrap().banned;
+        assert!(ips.iter().all(|ip| banned.contains(ip)));
+        assert!(app.detail.peers.iter().all(|p| !ips.contains(&p.ip)));
+        assert!(app.peer_selection.is_empty());
+
+        // 新增使用者：格式錯誤時留在對話框。
+        let _ = app.update(Message::Peers(PeerCommand::Add));
+        assert!(matches!(app.dialog, Some(Dialog::AddPeers { .. })));
+        if let Some(Dialog::AddPeers { text, .. }) = &mut app.dialog {
+            *text = creator::EditorText(iced::widget::text_editor::Content::with_text("192.0.2.9:6881\n不是位址"));
+        }
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::AddPeers { .. })), "有錯誤：不送出");
+        if let Some(Dialog::AddPeers { text, .. }) = &mut app.dialog {
+            *text = creator::EditorText(iced::widget::text_editor::Content::with_text("192.0.2.9:6881\n\n[2001:db8::9]:6881"));
+        }
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains('2')));
+
+        // 換 torrent：選取清掉。
+        let _ = app.update(Message::PeerPressed(app.detail.peers[0].address()));
+        let other = app.order.iter().find(|x| **x != id).cloned().unwrap();
+        let _ = app.update(Message::RowPressed(other));
+        assert!(app.peer_selection.is_empty());
+    }
+
+    #[test]
+    fn downloads_settings_page() {
+        let mut app = app(10);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Downloads));
+        let set = |app: &mut App, c: DownloadsChange| {
+            let _ = app.update(Message::SettingsDownloads(c));
+        };
+        // 「取消加入的也刪除」要先勾「加入後刪除」。
+        set(&mut app, DownloadsChange::DeleteCancelled(true));
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        assert_eq!(form.downloads.as_ref().unwrap().delete_torrent_file, TorrentFileDelete::Never);
+        set(&mut app, DownloadsChange::DeleteTorrentFile(true));
+        set(&mut app, DownloadsChange::DeleteCancelled(true));
+        set(&mut app, DownloadsChange::AddStopped(true));
+        set(&mut app, DownloadsChange::SavePath(" /資料/完成 ".into()));
+        set(&mut app, DownloadsChange::ExcludedEnabled(true));
+        set(&mut app, DownloadsChange::ExcludedNames(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Paste(Arc::new("*.nfo\n\n[壞掉".into())),
+        )));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "萬用字元樣式錯誤：不送出");
+        let Some(Dialog::Settings(form)) = &mut app.dialog else { panic!() };
+        form.downloads.as_mut().unwrap().excluded_names =
+            creator::EditorText(iced::widget::text_editor::Content::with_text("*.nfo\n\nsample"));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let saved = app.backend.download_settings().unwrap();
+        assert_eq!(saved.save_path, "/資料/完成");
+        assert_eq!(saved.excluded_names, vec!["*.nfo".to_string(), "sample".to_string()], "空白行去掉");
+        assert_eq!(saved.delete_torrent_file, TorrentFileDelete::Always);
+        // 新增對話框：預設路徑與「加入後不要開始」。
+        let Dialog::AddLink(form) = app.new_add_dialog(true) else { panic!() };
+        assert_eq!(form.save_path, "/資料/完成");
+        assert!(!form.start);
+    }
+
+    #[test]
+    fn opened_files_show_add_dialogs_one_by_one() {
+        let dir = std::env::temp_dir().join(format!("qbt-opened-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("取消.torrent");
+        std::fs::write(&file, b"d4:infoe").unwrap();
+        let mut app = app(3);
+        app.queued_adds.extend([file.display().to_string(), "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()]);
+        let _ = app.next_queued_add();
+        let Some(Dialog::AddFile(form)) = &app.dialog else { panic!("第一個是檔案") };
+        assert_eq!(form.opened_file.as_deref(), Some(file.to_str().unwrap()));
+        // 預設不刪除：取消後檔案還在，接著顯示下一個。
+        let _ = app.update(Message::CloseDialog);
+        assert!(file.exists());
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(f)) if f.source.starts_with("magnet:")));
+        let _ = app.update(Message::CloseDialog);
+        assert!(app.dialog.is_none() && app.queued_adds.is_empty());
+
+        // 「取消加入的也刪除」：取消就刪除開啟的 .torrent 檔。
+        let d = app.backend.download_settings().unwrap();
+        app.backend
+            .execute(Command::SetDownloadSettings(DownloadSettings { delete_torrent_file: TorrentFileDelete::Always, ..d }))
+            .unwrap();
+        app.queued_adds.push_back(file.display().to_string());
+        let _ = app.next_queued_add();
+        // 使用者改了路徑就不是開啟的那個檔案，不刪。
+        let _ = app.update(Message::DialogSource("/別的/檔案.torrent".into()));
+        let _ = app.update(Message::CloseDialog);
+        assert!(file.exists());
+        app.queued_adds.push_back(file.display().to_string());
+        let _ = app.next_queued_add();
+        let _ = app.update(Message::CloseDialog);
+        assert!(!file.exists(), "取消加入的也刪除");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speed_settings_page() {
+        use crate::model::speed_schedule::parse_time;
+        let mut app = app(10);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Speed));
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        let f = form.speed.as_ref().expect("mock 支援速度設定");
+        assert_eq!((f.alt_download.as_str(), f.alt_upload.as_str()), ("1024", "256"), "以 KiB/s 顯示");
+        assert!(f.limit_utp && f.limit_lan, "預設都套用（同 qBittorrent）");
+
+        // 格式錯誤：留在對話框、不送出。
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Download("快".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some());
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Download("500".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Scheduler(true)));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Start("25:00".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "時間不對");
+
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Start("22:00".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::End("6:30".into())));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::Days(ScheduleDays::Weekend)));
+        let _ = app.update(Message::SettingsSpeed(SpeedChange::LimitLan(false)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let saved = app.backend.speed_settings().unwrap();
+        assert_eq!(saved.download, 500 * 1024);
+        assert_eq!(saved.upload, 0);
+        assert!(saved.scheduler && !saved.limit_lan && saved.limit_utp);
+        assert_eq!(saved.schedule.start, parse_time("22:00").unwrap());
+        assert_eq!(saved.schedule.end, parse_time("06:30").unwrap());
+        assert_eq!(saved.schedule.days, ScheduleDays::Weekend);
+        // 沒開替代速率：全域限制馬上用新的值。
+        app.refresh();
+        assert_eq!(app.session.download_limit, 500 * 1024);
     }
 
     #[test]

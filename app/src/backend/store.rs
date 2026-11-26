@@ -19,7 +19,7 @@ use super::BackendError;
 use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -75,6 +75,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE categories ADD COLUMN inactive_seeding_time_limit INTEGER NOT NULL DEFAULT -2;
      ALTER TABLE categories ADD COLUMN share_limits_mode INTEGER NOT NULL DEFAULT -1;
      ALTER TABLE categories ADD COLUMN share_limit_action INTEGER NOT NULL DEFAULT -1;",
+    // 第 8 版：未完成時放在另一個路徑的 torrent，完成後要搬去的儲存路徑。
+    "ALTER TABLE torrents ADD COLUMN move_on_finish TEXT;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -122,6 +124,8 @@ pub struct TorrentMeta {
     /// 上次有資料傳輸的時間（Unix 秒；qBittorrent 用 libtorrent 續傳資料裡的 last_upload／
     /// last_download）。
     pub last_activity: Option<i64>,
+    /// 下載完成後要搬去的儲存路徑（未完成時放在另一個路徑；qBittorrent 的 download path）。
+    pub move_on_finish: Option<String>,
 }
 
 /// 分享率上限存成 qBittorrent 的數字：-2 預設、-1 不限制。
@@ -266,7 +270,7 @@ impl MetadataStore {
                         download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                         sequential, first_last_piece, super_seeding,
                         ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action,
-                        last_activity
+                        last_activity, move_on_finish
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -304,6 +308,7 @@ impl MetadataStore {
                             action: ShareLimitAction::from_code(r.get(23)?),
                         },
                         last_activity: r.get(24)?,
+                        move_on_finish: r.get(25)?,
                     },
                 ))
             })
@@ -332,9 +337,9 @@ impl MetadataStore {
                                    download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                                    sequential, first_last_piece, super_seeding,
                                    ratio_limit, seeding_time_limit, inactive_seeding_time_limit,
-                                   share_limits_mode, share_limit_action, last_activity)
+                                   share_limits_mode, share_limit_action, last_activity, move_on_finish)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25)
+                     ?23, ?24, ?25, ?26)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
@@ -348,7 +353,7 @@ impl MetadataStore {
                 ratio_limit = excluded.ratio_limit, seeding_time_limit = excluded.seeding_time_limit,
                 inactive_seeding_time_limit = excluded.inactive_seeding_time_limit,
                 share_limits_mode = excluded.share_limits_mode, share_limit_action = excluded.share_limit_action,
-                last_activity = excluded.last_activity",
+                last_activity = excluded.last_activity, move_on_finish = excluded.move_on_finish",
             params![
                 info_hash,
                 meta.name_override,
@@ -374,7 +379,8 @@ impl MetadataStore {
                 encode_minutes(meta.share_limits.inactive_minutes),
                 meta.share_limits.mode.to_code(),
                 meta.share_limits.action.to_code(),
-                meta.last_activity
+                meta.last_activity,
+                meta.move_on_finish
             ],
         )
         .map_err(db_error)?;
@@ -609,6 +615,7 @@ mod tests {
                 action: ShareLimitAction::RemoveWithContent,
             },
             last_activity: Some(1_763_000_100),
+            move_on_finish: Some("/資料/完成".into()),
         }
     }
 
