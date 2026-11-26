@@ -12,6 +12,7 @@ mod geoip;
 mod autorun;
 mod log;
 mod ip_filter;
+mod ui_state;
 mod model;
 mod net;
 mod rss;
@@ -46,11 +47,11 @@ const USAGE: &str = "\
   --mock-count <數量>     假資料的 torrent 數量（會改用 mock）
   --seed <數字>           假資料的亂數種子（會改用 mock）
   --theme <system|light|dark>
-                          主題（預設跟隨系統）
-  --size <寬x高>          視窗大小，例如 1280x800
+                          主題（預設用上次的設定，第一次是跟隨系統）
+  --size <寬x高>          視窗大小，例如 1280x800（預設用上次的大小）
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
-                          詳細面板一開始顯示的分頁
+                          詳細面板一開始顯示的分頁（預設用上次的分頁）
   --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category|peers>
                           啟動時開啟這個選單（除錯用）
   --page <transfers|search|rss|log>
@@ -124,12 +125,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 options.seed = value()?.parse().map_err(|_| "--seed 必須是 0 以上的整數，請重新輸入".to_string())?;
             }
             "--theme" => {
-                options.theme = match value()?.as_str() {
+                options.theme = Some(match value()?.as_str() {
                     "system" => ThemePref::System,
                     "light" => ThemePref::Light,
                     "dark" => ThemePref::Dark,
                     other => return Err(format!("不認得主題「{other}」，請改用 system、light 或 dark")),
-                };
+                });
             }
             "--size" => {
                 let raw = value()?;
@@ -138,14 +139,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     .and_then(|(w, h)| Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?)))
                     .filter(|(w, h)| *w >= 320.0 && *h >= 240.0);
                 let (w, h) = parsed.ok_or_else(|| format!("視窗大小「{raw}」格式不對，請寫成「寬x高」，例如 1280x800（最小 320x240）"))?;
-                options.window_size = Size::new(w, h);
+                options.window_size = Some(Size::new(w, h));
             }
             "--select" => {
                 options.select =
                     Some(value()?.parse().map_err(|_| "--select 必須是 0 以上的整數，請重新輸入".to_string())?);
             }
             "--tab" => {
-                options.tab = match value()?.as_str() {
+                options.tab = Some(match value()?.as_str() {
                     "general" => DetailTab::General,
                     "trackers" => DetailTab::Trackers,
                     "peers" => DetailTab::Peers,
@@ -155,7 +156,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     other => {
                         return Err(format!("不認得分頁「{other}」，請改用 general、trackers、peers、content 或 speed"))
                     }
-                };
+                });
             }
             "--menu" => {
                 let raw = value()?;
@@ -255,7 +256,7 @@ mod tests {
     #[test]
     fn defaults_without_arguments() {
         let options = parse(&[]).unwrap().unwrap();
-        assert_eq!(options.theme, ThemePref::System);
+        assert_eq!(options.theme, None, "沒有指定：用上次保存的主題");
         assert!(matches!(options.backend, BackendChoice::Librqbit(_)), "命令列預設用真正的引擎");
         assert!(options.screenshot.is_none());
         assert!(options.tray, "預設在通知區域顯示圖示（同 qBittorrent）");
@@ -273,10 +274,10 @@ mod tests {
         assert_eq!(options.backend, BackendChoice::Mock, "--mock-count 會改用假資料");
         assert_eq!(options.mock_count, 5000);
         assert_eq!(options.seed, 7);
-        assert_eq!(options.theme, ThemePref::Light);
-        assert_eq!(options.window_size, Size::new(1440.0, 900.0));
+        assert_eq!(options.theme, Some(ThemePref::Light));
+        assert_eq!(options.window_size, Some(Size::new(1440.0, 900.0)));
         assert_eq!(options.select, Some(3));
-        assert_eq!(options.tab, DetailTab::Peers);
+        assert_eq!(options.tab, Some(DetailTab::Peers));
         assert_eq!(options.screenshot, Some(PathBuf::from("out.png")));
     }
 

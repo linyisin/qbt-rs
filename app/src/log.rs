@@ -98,6 +98,15 @@ impl MsgTypes {
         self.0 & kind.bit() != 0
     }
 
+    /// 存檔用的數字（同 qBittorrent 的 Log::MsgTypes 旗標）。
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub fn from_bits(bits: u8) -> Self {
+        MsgTypes(bits & 0xF)
+    }
+
     pub fn set(&mut self, kind: MsgType, on: bool) {
         if on {
             self.0 |= kind.bit();
