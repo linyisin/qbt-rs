@@ -403,6 +403,8 @@ struct State {
     session_transfer: HashMap<String, (u64, u64)>,
     /// 已經把資料庫裡的 HTTP 來源清單設定給引擎的 torrent。
     web_seeds_applied: HashSet<String>,
+    /// 已經把資料庫裡的 tracker 清單設定給引擎的 torrent。
+    trackers_applied: HashSet<String>,
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     downloads: DownloadSettings,
     /// 剛加入、還要執行「加入時」外部程式的 torrent（等下一次輪詢有完整的資料再執行）。
@@ -887,6 +889,7 @@ impl LibrqbitBackend {
             transfer_seen: HashMap::new(),
             session_transfer: HashMap::new(),
             web_seeds_applied: HashSet::new(),
+            trackers_applied: HashSet::new(),
             downloads,
             run_on_added: Vec::new(),
         };
@@ -1044,6 +1047,13 @@ impl LibrqbitBackend {
                     apply_web_seed_list(&handle, &list);
                 }
                 state.web_seeds_applied.insert(hash.clone());
+            }
+            // 使用者改過的 tracker 清單（librqbit 重新啟動時用 torrent 檔裡的，啟動後設定一次）。
+            if !state.trackers_applied.contains(&hash) {
+                if let Some(list) = state.meta.get(&hash).and_then(|m| m.trackers.clone()) {
+                    engine.session.set_trackers(&handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
+                }
+                state.trackers_applied.insert(hash.clone());
             }
             if !state.priorities_applied.contains(&hash) {
                 let stored = state.meta.get(&hash).and_then(|m| m.file_priorities.clone());
@@ -1229,6 +1239,7 @@ impl LibrqbitBackend {
             state.rates.remove(&hash);
             state.transfer_seen.remove(&hash);
             state.web_seeds_applied.remove(&hash);
+            state.trackers_applied.remove(&hash);
             state.session_transfer.remove(&hash);
             state.peer_counters.retain(|(h, _), _| h != &hash);
             let revision = state.bump();
@@ -1481,6 +1492,29 @@ impl LibrqbitBackend {
     }
 
     /// 新增或移除 HTTP 來源，並把結果清單記進資料庫（librqbit 不保存）。
+    /// 改 tracker 清單：交給引擎（執行中馬上生效），並記進資料庫（librqbit 不保存）。
+    fn edit_trackers(&self, id: &TorrentId, edit: impl FnOnce(&mut Vec<String>) -> Result<(), BackendError>) -> Result<(), BackendError> {
+        let (engine, handle) = self.handle(id)?;
+        let mut list: Vec<String> = handle.trackers().iter().map(|u| u.to_string()).collect();
+        let before = list.clone();
+        edit(&mut list)?;
+        let name = handle.name().unwrap_or_default();
+        for url in list.iter().filter(|u| !before.contains(u)) {
+            crate::log::log_msg(format!("已新增 tracker「{url}」到 torrent「{name}」"), crate::log::MsgType::Normal);
+        }
+        for url in before.iter().filter(|u| !list.contains(u)) {
+            crate::log::log_msg(format!("已從 torrent「{name}」移除 tracker「{url}」"), crate::log::MsgType::Normal);
+        }
+        engine.session.set_trackers(&handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
+        let hash = id.as_str().to_string();
+        let mut state = self.shared.lock();
+        if let Some(meta) = state.meta.get_mut(&hash) {
+            meta.trackers = Some(list);
+            state.save_meta(&hash);
+        }
+        Ok(())
+    }
+
     fn edit_web_seeds(&self, id: &TorrentId, urls: &[String], add: bool) -> Result<(), BackendError> {
         let (_, handle) = self.handle(id)?;
         for text in urls {
@@ -1815,6 +1849,22 @@ fn load_auto_trackers(store: Option<&MetadataStore>) -> AutoTrackers {
         from_url_enabled: store.setting::<u8>("add_trackers_from_url").is_some_and(|v| v == 1),
         url: store.setting::<String>("additional_trackers_url").unwrap_or_default(),
     }
+}
+
+/// 把 `old` 換成 `new`（qBittorrent `editSelectedTracker`：新網址已經在清單裡時不改）。
+pub(crate) fn edit_tracker_in(list: &mut [String], old: &str, new: String) -> Result<(), BackendError> {
+    if old == new {
+        return Ok(());
+    }
+    if list.contains(&new) {
+        return Err(BackendError::new("這個 tracker 已經在清單裡了", "請輸入別的網址，或直接移除原本的那一個"));
+    }
+    let slot = list
+        .iter_mut()
+        .find(|u| **u == old)
+        .ok_or_else(|| BackendError::new("找不到要編輯的 tracker", "它可能已經被移除了，請重新整理清單"))?;
+    *slot = new;
+    Ok(())
 }
 
 fn folder_hint() -> &'static str {
@@ -2235,7 +2285,7 @@ fn build_snapshot(
     // Tracker 狀態（fork 補上的）：每次宣告與 scrape 的結果。從來沒有執行過的 torrent 還沒有紀錄，
     // 這時只列出網址、狀態是「尚未聯絡」。
     let statuses: HashMap<String, librqbit::TrackerStatus> = handle.tracker_statuses().into_iter().collect();
-    let mut urls: Vec<String> = handle.shared().trackers.iter().map(|u| u.to_string()).collect();
+    let mut urls: Vec<String> = handle.trackers().iter().map(|u| u.to_string()).collect();
     urls.sort();
     let now = Instant::now();
     t.trackers = urls
@@ -2738,6 +2788,31 @@ impl TorrentBackend for LibrqbitBackend {
                     engine.session.set_rate_limit_scope(speed.limit_utp, speed.limit_lan);
                 }
                 self.reschedule();
+                Ok(())
+            }
+            Command::AddTrackers { id, urls } => {
+                let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
+                self.edit_trackers(&id, |list| {
+                    for url in urls {
+                        if !list.contains(&url) {
+                            list.push(url);
+                        }
+                    }
+                    Ok(())
+                })
+            }
+            Command::EditTracker { id, old, new } => {
+                let new = crate::backend::parse_tracker_url(&new)?;
+                self.edit_trackers(&id, |list| edit_tracker_in(list, &old, new))
+            }
+            Command::RemoveTrackers { id, urls } => self.edit_trackers(&id, |list| {
+                list.retain(|u| !urls.contains(u));
+                Ok(())
+            }),
+            Command::ReannounceTrackers { id, urls } => {
+                let (engine, handle) = self.handle(&id)?;
+                let urls: Vec<reqwest::Url> = urls.iter().filter_map(|u| reqwest::Url::parse(u).ok()).collect();
+                engine.session.reannounce_trackers(&handle, &urls);
                 Ok(())
             }
             Command::BanPeers(ips) => {
@@ -3837,6 +3912,27 @@ mod tests {
             .execute(Command::SetFilePriority { id: id.clone(), files: vec![one, two], priority: DownloadPriority::Ignored })
             .is_err());
 
+        // Tracker 分頁的編輯：新增、編輯、移除，馬上交給引擎（重新啟動後檢查還在）。
+        let a = "udp://a.example.invalid:6969/announce".to_string();
+        let b = "http://b.example.invalid/announce".to_string();
+        let c = "https://c.example.invalid/announce".to_string();
+        backend.execute(Command::AddTrackers { id: id.clone(), urls: vec![a.clone(), b.clone()] }).unwrap();
+        assert!(backend.execute(Command::AddTrackers { id: id.clone(), urls: vec!["ftp://x/announce".into()] }).is_err());
+        assert!(
+            backend.execute(Command::EditTracker { id: id.clone(), old: b.clone(), new: a.clone() }).unwrap_err().message().contains("已經在清單裡"),
+            "改成已經有的網址"
+        );
+        backend.execute(Command::EditTracker { id: id.clone(), old: b.clone(), new: c.clone() }).unwrap();
+        backend.execute(Command::RemoveTrackers { id: id.clone(), urls: vec![a.clone()] }).unwrap();
+        let engine_trackers = |backend: &LibrqbitBackend| -> Vec<String> {
+            backend.handle(&id).map(|(_, h)| h.trackers().iter().map(|u| u.to_string()).collect()).unwrap_or_default()
+        };
+        assert_eq!(engine_trackers(&backend), vec![c.clone()]);
+        wait_for("Tracker 分頁顯示新的清單", 10, || {
+            snapshot(&backend, &id).filter(|t| t.trackers.iter().map(|e| e.url.clone()).collect::<Vec<_>>() == vec![c.clone()])
+        });
+        backend.execute(Command::ReannounceTrackers { id: id.clone(), urls: vec![c.clone()] }).unwrap();
+
         // 關掉引擎、重新啟動：librqbit 從續傳狀態恢復 torrent，優先度由資料庫補回去。
         let session = Arc::clone(&backend.shared.engine.get().unwrap().session);
         drop(guard);
@@ -3847,6 +3943,7 @@ mod tests {
         let backend = LibrqbitBackend::start(config(free_port()));
         wait_ready(&backend);
         check(&backend, "重新啟動後優先度還在");
+        wait_for("重新啟動後 tracker 清單是改過的", 20, || (engine_trackers(&backend) == vec![c.clone()]).then_some(()));
         piece_order(&backend, "重新啟動後依順序下載還在");
         assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
         assert_eq!(backend.encryption(), Some(EncryptionMode::Require), "加密模式的設定也要保存");

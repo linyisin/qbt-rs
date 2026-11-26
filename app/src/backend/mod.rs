@@ -260,6 +260,19 @@ impl TorrentFileDelete {
     }
 }
 
+/// 檢查 tracker 網址：要是 http://、https:// 或 udp://（引擎支援的三種，同 libtorrent 一般用的），
+/// UDP 要有連接埠。回傳正規化後的網址。
+pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
+    let text = text.trim();
+    let bad = || BackendError::new(format!("「{text}」不是正確的 tracker 網址"), "請輸入 http://、https:// 或 udp:// 開頭的完整網址，例如 udp://tracker.example.org:6969/announce");
+    let url = reqwest::Url::parse(text).map_err(|_| bad())?;
+    match url.scheme() {
+        "http" | "https" if url.host().is_some() => Ok(url.to_string()),
+        "udp" if url.host().is_some() && url.port().is_some() => Ok(url.to_string()),
+        _ => Err(bad()),
+    }
+}
+
 /// 解析「IP:連接埠」（qBittorrent `PeerAddress::parse`）：IPv6 要加中括號，例如 `[2001:db8::1]:6881`；
 /// 連接埠是 1～65535。格式不對時回傳 `None`。
 pub fn parse_peer_address(text: &str) -> Option<std::net::SocketAddr> {
@@ -477,6 +490,14 @@ pub enum Command {
     SetSpeedSettings(SpeedSettings),
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     SetDownloadSettings(DownloadSettings),
+    /// 新增 tracker（qBittorrent「新增 tracker…」）；網址要先經過 [`parse_tracker_url`]。
+    AddTrackers { id: TorrentId, urls: Vec<String> },
+    /// 編輯 tracker 網址（qBittorrent「編輯 tracker 網址…」）。
+    EditTracker { id: TorrentId, old: String, new: String },
+    /// 移除 tracker。
+    RemoveTrackers { id: TorrentId, urls: Vec<String> },
+    /// 只對這些 tracker 強制重新宣告（qBittorrent「對選取的 tracker 強制重新宣告」）。
+    ReannounceTrackers { id: TorrentId, urls: Vec<String> },
     /// 永久封鎖這些 IP（加到手動封鎖的清單；qBittorrent `Session::banIP`）。
     BanPeers(Vec<String>),
     /// 連線到使用者輸入的 peer（qBittorrent「新增使用者…」，`Torrent::connectPeer`）。

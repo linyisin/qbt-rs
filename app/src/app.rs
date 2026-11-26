@@ -742,6 +742,97 @@ pub struct SettingsForm {
     pub downloads: Option<Box<DownloadsForm>>,
 }
 
+/// 詳細面板表格（使用者、Tracker）的多選：同 qBittorrent 的 ExtendedSelection。鍵是每一列的識別文字。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListSelection {
+    pub selected: BTreeSet<String>,
+    /// Shift 選取的起點，也是鍵盤目前所在的那一列。
+    pub anchor: Option<String>,
+}
+
+impl ListSelection {
+    /// 點一列：單擊只選它；Ctrl 切換；Shift 從起點選到它。
+    pub fn click(&mut self, keys: &[String], key: String, ctrl: bool, shift: bool) {
+        let index = |k: &String| keys.iter().position(|x| x == k);
+        if shift {
+            if let (Some(from), Some(to)) = (self.anchor.as_ref().and_then(index), index(&key)) {
+                let (low, high) = if from <= to { (from, to) } else { (to, from) };
+                self.selected = keys[low..=high].iter().cloned().collect();
+                return;
+            }
+        }
+        if ctrl {
+            if !self.selected.remove(&key) {
+                self.selected.insert(key.clone());
+            }
+        } else {
+            self.selected = BTreeSet::from([key.clone()]);
+        }
+        self.anchor = Some(key);
+    }
+
+    /// 右鍵：在沒選取的列上先只選它（在選取的列上保留多選）。
+    pub fn right_press(&mut self, key: String) {
+        if !self.selected.contains(&key) {
+            self.selected = BTreeSet::from([key.clone()]);
+            self.anchor = Some(key);
+        }
+    }
+
+    /// 鍵盤：↑↓／PageUp／PageDown 移動、Home／End 到頭尾，`extend`（Shift）時延伸選取。
+    pub fn navigate(&mut self, keys: &[String], key: Named, extend: bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let last = keys.len() - 1;
+        let current = self.anchor.as_ref().and_then(|a| keys.iter().position(|k| k == a));
+        let target = match (key, current) {
+            (Named::Home, _) => 0,
+            (Named::End, _) => last,
+            (_, None) => 0,
+            (Named::ArrowUp, Some(i)) => i.saturating_sub(1),
+            (Named::PageUp, Some(i)) => i.saturating_sub(10),
+            (Named::ArrowDown, Some(i)) => (i + 1).min(last),
+            (_, Some(i)) => (i + 10).min(last),
+        };
+        if extend {
+            self.selected.insert(keys[target].clone());
+        } else {
+            self.selected = BTreeSet::from([keys[target].clone()]);
+        }
+        self.anchor = Some(keys[target].clone());
+    }
+
+    /// 只留還在清單裡的。
+    pub fn retain(&mut self, keys: &BTreeSet<String>) {
+        self.selected.retain(|k| keys.contains(k));
+        if self.anchor.as_ref().is_some_and(|a| !keys.contains(a)) {
+            self.anchor = None;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    /// 照 `keys` 的順序列出選取的。
+    pub fn in_order(&self, keys: &[String]) -> Vec<String> {
+        keys.iter().filter(|k| self.selected.contains(*k)).cloned().collect()
+    }
+}
+
+/// 「Tracker」分頁右鍵選單的項目（qBittorrent `TrackerListWidget::showTrackerListMenu`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackerCommand {
+    Add,
+    Edit,
+    Remove,
+    Copy,
+    ReannounceSelected,
+    ReannounceAll,
+}
+
 /// 「使用者」分頁右鍵選單的項目（qBittorrent `PeerListWidget::showPeerListMenu`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerCommand {
@@ -787,6 +878,10 @@ pub enum Dialog {
     Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
     /// 刪除 RSS 的 feed 或資料夾前確認。
     ConfirmRssRemove { path: String },
+    /// 新增 tracker（qBittorrent `TrackersAdditionDialog`）：一行一個網址，也可以從網址下載清單。
+    AddTrackers { id: TorrentId, text: creator::EditorText, list_url: String, downloading: bool },
+    /// 編輯 tracker 網址（qBittorrent `editSelectedTracker`）。
+    EditTracker { id: TorrentId, old: String, value: String },
     /// 永久封鎖使用者前確認（qBittorrent `banSelectedPeers`）。
     ConfirmBanPeers { ips: Vec<String> },
     /// 新增使用者（qBittorrent `PeersAdditionDialog`）：一行一個「IP:連接埠」。
@@ -886,6 +981,16 @@ pub enum Message {
     PeerPressed(String),
     PeerRightPressed(String),
     Peers(PeerCommand),
+    /// 「Tracker」分頁的一列（鍵是網址）。
+    TrackerPressed(String),
+    TrackerRightPressed(String),
+    Trackers(TrackerCommand),
+    AddTrackersText(iced::widget::text_editor::Action),
+    AddTrackersListUrl(String),
+    /// 「下載 tracker 清單」與結果。
+    AddTrackersDownload,
+    AddTrackersDownloaded(Result<String, String>),
+    EditTrackerValue(String),
     AddPeersText(iced::widget::text_editor::Action),
     RowDoubleClicked(TorrentId),
     TableScrolled(scrollable::Viewport),
@@ -1072,9 +1177,9 @@ pub struct App {
     pub cursor: Option<TorrentId>,
     /// Shift 範圍選取的起點。
     anchor: Option<TorrentId>,
-    /// 「使用者」分頁選取的 peer（「IP:連接埠」）與 Shift 選取的起點。
-    pub peer_selection: BTreeSet<String>,
-    pub peer_anchor: Option<String>,
+    /// 「使用者」分頁選取的 peer（「IP:連接埠」）與「Tracker」分頁選取的 tracker（網址）。
+    pub peer_list: ListSelection,
+    pub tracker_list: ListSelection,
     pub focus: FocusArea,
     modifiers: Modifiers,
 
@@ -1212,8 +1317,8 @@ impl App {
             selection: HashSet::new(),
             cursor: None,
             anchor: None,
-            peer_selection: BTreeSet::new(),
-            peer_anchor: None,
+            peer_list: ListSelection::default(),
+            tracker_list: ListSelection::default(),
             focus: FocusArea::Table,
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
@@ -1345,11 +1450,19 @@ impl App {
                     startup_menu = Some(root);
                 }
                 MenuId::RssArticle => startup_menu = Some(root),
+                MenuId::Trackers => {
+                    // 截圖檢查用（搭配 --select 與 --tab trackers）：選前兩個 tracker，再開選單。
+                    app.focus = FocusArea::Details;
+                    let keys = app.tracker_keys();
+                    app.tracker_list.selected = keys.iter().take(2).cloned().collect();
+                    app.tracker_list.anchor = keys.get(1).cloned();
+                    app.open_menu_with_keyboard(root);
+                }
                 MenuId::Peers => {
                     // 截圖檢查用（搭配 --select 與 --tab peers）：選前兩個使用者，再開選單。
                     app.focus = FocusArea::Details;
-                    app.peer_selection = app.detail.peers.iter().take(2).map(PeerInfo::address).collect();
-                    app.peer_anchor = app.detail.peers.first().map(PeerInfo::address);
+                    app.peer_list.selected = app.detail.peers.iter().take(2).map(PeerInfo::address).collect();
+                    app.peer_list.anchor = app.detail.peers.first().map(PeerInfo::address);
                     app.open_menu_with_keyboard(root);
                 }
                 MenuId::Category => {
@@ -1675,9 +1788,68 @@ impl App {
             }
             Message::PeerRightPressed(key) => {
                 self.focus = FocusArea::Details;
-                if !self.peer_selection.contains(&key) {
-                    self.peer_selection = BTreeSet::from([key.clone()]);
-                    self.peer_anchor = Some(key);
+                self.peer_list.right_press(key);
+            }
+            Message::TrackerPressed(key) => {
+                self.focus = FocusArea::Details;
+                let keys = self.tracker_keys();
+                let (ctrl, shift) = (self.modifiers.command(), self.modifiers.shift());
+                self.tracker_list.click(&keys, key, ctrl, shift);
+            }
+            Message::TrackerRightPressed(key) => {
+                self.focus = FocusArea::Details;
+                self.tracker_list.right_press(key);
+            }
+            Message::Trackers(command) => {
+                self.menu = None;
+                return self.tracker_command(command);
+            }
+            Message::AddTrackersText(action) => {
+                if let Some(Dialog::AddTrackers { text, .. }) = &mut self.dialog {
+                    text.0.perform(action);
+                }
+            }
+            Message::AddTrackersListUrl(value) => {
+                if let Some(Dialog::AddTrackers { list_url, .. }) = &mut self.dialog {
+                    *list_url = value;
+                }
+            }
+            Message::AddTrackersDownload => {
+                if let Some(Dialog::AddTrackers { list_url, downloading, .. }) = &mut self.dialog {
+                    let url = list_url.trim().to_string();
+                    if url.is_empty() {
+                        self.notice = Some("請先輸入 tracker 清單的網址".to_string());
+                        return Task::none();
+                    }
+                    *downloading = true;
+                    // 同 qBittorrent：用「一般用途」的 proxy 設定下載。
+                    return Task::perform(crate::rss::fetch::fetch_for(crate::net::Purpose::General, url), |r| {
+                        Message::AddTrackersDownloaded(
+                            r.map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{}（{}）", e.message, e.detail)),
+                        )
+                    });
+                }
+            }
+            Message::AddTrackersDownloaded(result) => {
+                if let Some(Dialog::AddTrackers { text, downloading, .. }) = &mut self.dialog {
+                    *downloading = false;
+                    match result {
+                        Ok(list) => {
+                            // 同 qBittorrent：接在目前的內容後面，原樣加入。
+                            let mut current = text.text();
+                            if !current.is_empty() && !current.ends_with('\n') {
+                                current.push('\n');
+                            }
+                            current.push_str(list.trim());
+                            *text = creator::EditorText(iced::widget::text_editor::Content::with_text(&current));
+                        }
+                        Err(why) => self.notice = Some(format!("無法下載 tracker 清單，請確認網址正確、網路連線正常：{why}")),
+                    }
+                }
+            }
+            Message::EditTrackerValue(value) => {
+                if let Some(Dialog::EditTracker { value: v, .. }) = &mut self.dialog {
+                    *v = value;
                 }
             }
             Message::Peers(command) => {
@@ -2347,10 +2519,15 @@ impl App {
 
     fn refresh_details(&mut self) {
         let id = self.current().map(|t| t.id.clone());
-        // 換了 torrent 或分頁：清掉使用者的選取；同一個 torrent 只留還在連線的。
+        // 換了 torrent 或分頁：清掉使用者與 tracker 的選取；同一個 torrent 只留還在清單裡的。
         if id != self.detail.id || self.active_tab != DetailTab::Peers {
-            self.peer_selection.clear();
-            self.peer_anchor = None;
+            self.peer_list.clear();
+        }
+        if id != self.detail.id || self.active_tab != DetailTab::Trackers {
+            self.tracker_list.clear();
+        } else {
+            let keys: BTreeSet<String> = self.tracker_keys().into_iter().collect();
+            self.tracker_list.retain(&keys);
         }
         let mut detail = DetailData { id: id.clone(), ..DetailData::default() };
         if let Some(id) = id {
@@ -2366,9 +2543,9 @@ impl App {
                 DetailTab::Trackers | DetailTab::Speed => {}
             }
         }
-        if !self.peer_selection.is_empty() {
+        if !self.peer_list.selected.is_empty() {
             let keys: BTreeSet<String> = detail.peers.iter().map(PeerInfo::address).collect();
-            self.peer_selection.retain(|k| keys.contains(k));
+            self.peer_list.selected.retain(|k| keys.contains(k));
         }
         self.detail = detail;
     }
@@ -2378,48 +2555,65 @@ impl App {
     /// 滑鼠點一個 peer：單擊只選它；Ctrl 切換；Shift 從起點選到它（同 qBittorrent 的 ExtendedSelection）。
     fn click_peer(&mut self, key: String) {
         let keys: Vec<String> = self.detail.peers.iter().map(PeerInfo::address).collect();
-        let index = |k: &String| keys.iter().position(|x| x == k);
-        if self.modifiers.shift() {
-            if let (Some(from), Some(to)) = (self.peer_anchor.as_ref().and_then(index), index(&key)) {
-                let (low, high) = if from <= to { (from, to) } else { (to, from) };
-                self.peer_selection = keys[low..=high].iter().cloned().collect();
-                return;
-            }
-        }
-        if self.modifiers.command() {
-            if !self.peer_selection.remove(&key) {
-                self.peer_selection.insert(key.clone());
-            }
-        } else {
-            self.peer_selection = BTreeSet::from([key.clone()]);
-        }
-        self.peer_anchor = Some(key);
+        let (ctrl, shift) = (self.modifiers.command(), self.modifiers.shift());
+        self.peer_list.click(&keys, key, ctrl, shift);
     }
 
     /// 鍵盤（使用者分頁有焦點）：↑↓ 移動選取，Shift 延伸；Home／End 到頭尾。
     fn navigate_peers(&mut self, key: Named, extend: bool) {
         let keys: Vec<String> = self.detail.peers.iter().map(PeerInfo::address).collect();
-        if keys.is_empty() {
-            return;
+        self.peer_list.navigate(&keys, key, extend);
+    }
+
+    /// 「Tracker」分頁的列（網址，照畫面順序）。
+    pub fn tracker_keys(&self) -> Vec<String> {
+        self.current().map(|t| t.trackers.iter().map(|e| e.url.clone()).collect()).unwrap_or_default()
+    }
+
+    /// 詳細面板有焦點、顯示的是 Tracker 分頁。
+    fn trackers_focused(&self) -> bool {
+        self.focus == FocusArea::Details && self.active_tab == DetailTab::Trackers && self.current().is_some()
+    }
+
+    /// 「Tracker」分頁的右鍵選單與快捷鍵（qBittorrent `TrackerListWidget`）。
+    fn tracker_command(&mut self, command: TrackerCommand) -> Task<Message> {
+        let Some(id) = self.current().map(|t| t.id.clone()) else { return Task::none() };
+        let selected = self.tracker_list.in_order(&self.tracker_keys());
+        match command {
+            TrackerCommand::Add => {
+                return self.open_dialog(Dialog::AddTrackers {
+                    id,
+                    text: creator::EditorText::default(),
+                    list_url: String::new(),
+                    downloading: false,
+                });
+            }
+            TrackerCommand::Edit => {
+                // 同 qBittorrent：多選時編輯最後一個（鍵盤所在的那一個）。
+                let old = self.tracker_list.anchor.clone().filter(|a| selected.contains(a)).or_else(|| selected.last().cloned());
+                if let Some(old) = old {
+                    return self.open_dialog(Dialog::EditTracker { id, value: old.clone(), old });
+                }
+            }
+            TrackerCommand::Remove => {
+                if !selected.is_empty() {
+                    self.run(Command::RemoveTrackers { id, urls: selected });
+                    self.tracker_list.clear();
+                }
+            }
+            TrackerCommand::Copy => {
+                if !selected.is_empty() {
+                    return iced::clipboard::write(selected.join("\n"));
+                }
+            }
+            TrackerCommand::ReannounceSelected => {
+                if !selected.is_empty() {
+                    self.run(Command::ReannounceTrackers { id, urls: selected });
+                }
+            }
+            TrackerCommand::ReannounceAll => self.run(Command::Reannounce(vec![id])),
         }
-        let last = keys.len() - 1;
-        // 目前的位置：最後一次點的（或移到的）那一個。
-        let current = self.peer_anchor.as_ref().and_then(|a| keys.iter().position(|k| k == a));
-        let target = match (key, current) {
-            (Named::Home, _) => 0,
-            (Named::End, _) => last,
-            (_, None) => 0,
-            (Named::ArrowUp, Some(i)) => i.saturating_sub(1),
-            (Named::PageUp, Some(i)) => i.saturating_sub(10),
-            (Named::ArrowDown, Some(i)) => (i + 1).min(last),
-            (_, Some(i)) => (i + 10).min(last),
-        };
-        if extend {
-            self.peer_selection.insert(keys[target].clone());
-        } else {
-            self.peer_selection = BTreeSet::from([keys[target].clone()]);
-        }
-        self.peer_anchor = Some(keys[target].clone());
+        Task::none()
     }
 
     /// 詳細面板有焦點、顯示的是使用者分頁。
@@ -2454,7 +2648,7 @@ impl App {
                 self.open_dialog(Dialog::AddPeers { id, text: creator::EditorText::default() })
             }
             PeerCommand::Copy => {
-                if self.peer_selection.is_empty() {
+                if self.peer_list.selected.is_empty() {
                     return Task::none();
                 }
                 // 同 qBittorrent：一行一個，IPv6 加中括號；照列表順序。
@@ -2463,7 +2657,7 @@ impl App {
                     .peers
                     .iter()
                     .map(PeerInfo::address)
-                    .filter(|k| self.peer_selection.contains(k))
+                    .filter(|k| self.peer_list.selected.contains(k))
                     .collect::<Vec<_>>()
                     .join("\n");
                 iced::clipboard::write(text)
@@ -2473,7 +2667,7 @@ impl App {
                     .detail
                     .peers
                     .iter()
-                    .filter(|p| self.peer_selection.contains(&p.address()))
+                    .filter(|p| self.peer_list.selected.contains(&p.address()))
                     .map(|p| p.ip.clone())
                     .collect();
                 ips.dedup();
@@ -2680,11 +2874,14 @@ impl App {
                     (FocusArea::Details, false) | (FocusArea::Table, true) => FocusArea::Sidebar,
                 };
             }
+            // 同 qBittorrent：Tracker 分頁有焦點時，F2 編輯 tracker 網址。
+            Key::Named(Named::F2) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Edit),
             Key::Named(Named::F2) => return self.perform(Action::Rename),
             Key::Named(Named::ContextMenu) => return self.open_context_menu(),
             Key::Named(Named::F10) if shift => return self.open_context_menu(),
             // 同 qBittorrent：使用者分頁有焦點時，Delete 是永久封鎖選取的使用者。
             Key::Named(Named::Delete) if self.peers_focused() => return self.peer_command(PeerCommand::Ban),
+            Key::Named(Named::Delete) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Remove),
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
@@ -2700,6 +2897,11 @@ impl App {
                         self.navigate_peers(named, shift);
                         Task::none()
                     }
+                    FocusArea::Details if self.active_tab == DetailTab::Trackers => {
+                        let keys = self.tracker_keys();
+                        self.tracker_list.navigate(&keys, named, shift);
+                        Task::none()
+                    }
                     FocusArea::Details => self.navigate_tabs(named),
                 };
             }
@@ -2711,6 +2913,7 @@ impl App {
                 let c = c.to_lowercase();
                 match (c.as_str(), ctrl, shift, alt) {
                     ("c", true, false, false) if self.peers_focused() => return self.peer_command(PeerCommand::Copy),
+                    ("c", true, false, false) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Copy),
                     ("a", true, false, false) => return self.perform(Action::SelectAll),
                     ("s", true, false, false) => return self.perform(Action::Start),
                     ("p", true, false, false) => return self.perform(Action::Stop),
@@ -2748,6 +2951,10 @@ impl App {
     fn open_context_menu(&mut self) -> Task<Message> {
         if self.page == Page::Rss {
             return self.update_rss(RssMessage::OpenContextMenu);
+        }
+        if self.trackers_focused() {
+            self.open_menu_with_keyboard(MenuId::Trackers);
+            return Task::none();
         }
         // 使用者分頁有焦點：使用者的右鍵選單。
         if self.peers_focused() {
@@ -3303,7 +3510,15 @@ impl App {
     }
 
     fn open_dialog(&mut self, dialog: Dialog) -> Task<Message> {
-        let has_input = matches!(dialog, Dialog::AddLink(_) | Dialog::AddFile(_) | Dialog::Prompt { .. } | Dialog::AddPeers { .. });
+        let has_input = matches!(
+            dialog,
+            Dialog::AddLink(_)
+                | Dialog::AddFile(_)
+                | Dialog::Prompt { .. }
+                | Dialog::AddPeers { .. }
+                | Dialog::AddTrackers { .. }
+                | Dialog::EditTracker { .. }
+        );
         self.dialog = Some(dialog);
         if has_input {
             operation::focus(Id::new(DIALOG_INPUT_ID))
@@ -3345,11 +3560,26 @@ impl App {
             }
             Dialog::Prompt { kind, ids, value } => self.submit_prompt(*kind, ids.clone(), value.trim()),
             Dialog::ConfirmRssRemove { path } => self.rss_remove_item(path),
+            Dialog::AddTrackers { id, text, .. } => {
+                // 一行一個；空行在 qBittorrent 是分層級，引擎不分層級，這裡略過。
+                let urls: Vec<String> = text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                if urls.is_empty() {
+                    Err(BackendError::new("沒有輸入 tracker", "請一行輸入一個 tracker 網址"))
+                } else {
+                    match urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>() {
+                        Err(e) => Err(e),
+                        Ok(urls) => self.backend.execute(Command::AddTrackers { id: id.clone(), urls }),
+                    }
+                }
+            }
+            Dialog::EditTracker { id, old, value } => {
+                self.backend.execute(Command::EditTracker { id: id.clone(), old: old.clone(), new: value.trim().to_string() })
+            }
             Dialog::ConfirmBanPeers { ips } => {
                 let result = self.backend.execute(Command::BanPeers(ips.clone()));
                 if result.is_ok() {
-                    self.peer_selection.clear();
-                    self.peer_anchor = None;
+                    self.peer_list.selected.clear();
+                    self.peer_list.anchor = None;
                     self.refresh_details();
                 }
                 result
@@ -5315,7 +5545,9 @@ mod tests {
         app.refresh();
         let mine = |app: &App| app.log_page.rows().into_iter().filter(|r| r.text.starts_with("執行紀錄測試")).count();
         assert_eq!(mine(&app), 1, "輪詢時取得新的紀錄");
-        assert_eq!(app.log_page.rows()[0].text, "執行紀錄測試：警告", "最新的在最上面");
+        // 最新的在最上面（紀錄是全域的，同時執行的其他測試也會寫，所以只檢查順序）。
+        let ids: Vec<u64> = app.log_page.rows().iter().map(|r| r.id).collect();
+        assert!(ids.windows(2).all(|w| w[0] > w[1]), "最新的在最上面");
 
         // 篩選掉警告。
         let _ = app.update(Message::Log(LogMessage::ToggleType(crate::log::MsgType::Warning)));
@@ -5345,6 +5577,92 @@ mod tests {
     }
 
     #[test]
+    fn tracker_list_menu_add_edit_remove() {
+        let mut app = app(30);
+        let id = app
+            .order
+            .iter()
+            .find(|id| app.torrents[*id].trackers.len() >= 2 && !app.torrents[*id].stopped)
+            .cloned()
+            .expect("假資料裡要有兩個以上 tracker 的執行中 torrent");
+        let _ = app.update(Message::RowPressed(id.clone()));
+        let _ = app.update(Message::TabSelected(DetailTab::Trackers));
+        let titles = |app: &App| -> Vec<&'static str> {
+            menu_bar::entries(app, MenuId::Trackers)
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Action { title, .. } => Some(*title),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(titles(&app), vec!["新增 tracker…", "對全部強制重新宣告"], "沒有選取時");
+
+        // 選取：鍵盤 ↓ 選第一個，Shift+↓ 加選下一個。
+        let _ = app.update(Message::TrackerPressed(app.tracker_keys()[0].clone()));
+        assert_eq!(app.focus, FocusArea::Details);
+        let _ = app.update(key_with(Key::Named(Named::ArrowDown), Modifiers::SHIFT));
+        assert_eq!(app.tracker_list.selected.len(), 2);
+        assert_eq!(app.active_tab, DetailTab::Trackers, "↑↓ 不換分頁");
+        assert!(titles(&app).contains(&"對選取的 tracker 強制重新宣告"));
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Trackers));
+        let _ = app.update(key(Named::Escape));
+
+        // F2：編輯鍵盤所在的那一個。
+        let second = app.tracker_keys()[1].clone();
+        let _ = app.update(key(Named::F2));
+        assert!(matches!(&app.dialog, Some(Dialog::EditTracker { old, .. }) if *old == second));
+        let _ = app.update(Message::EditTrackerValue("不是網址".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "格式錯誤：留在對話框");
+        let _ = app.update(Message::EditTrackerValue("udp://new.example.org:6969/announce".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        assert!(app.tracker_keys().contains(&"udp://new.example.org:6969/announce".to_string()));
+        assert!(!app.tracker_keys().contains(&second));
+
+        // Delete：移除選取的（同 qBittorrent 不另外確認）。
+        let before = app.tracker_keys().len();
+        let _ = app.update(Message::TrackerPressed(app.tracker_keys()[0].clone()));
+        let _ = app.update(key(Named::Delete));
+        app.refresh();
+        assert_eq!(app.tracker_keys().len(), before - 1);
+        assert!(app.tracker_list.selected.is_empty());
+
+        // 新增：空的、格式錯誤的留在對話框；重複的不重複加入。
+        let _ = app.update(Message::Trackers(TrackerCommand::Add));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::AddTrackers { .. })), "沒有輸入");
+        let existing = app.tracker_keys()[0].clone();
+        if let Some(Dialog::AddTrackers { text, .. }) = &mut app.dialog {
+            *text = creator::EditorText(iced::widget::text_editor::Content::with_text(&format!(
+                "https://add.example.org/announce\n\n{existing}\n"
+            )));
+        }
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        let keys = app.tracker_keys();
+        assert!(keys.contains(&"https://add.example.org/announce".to_string()));
+        assert_eq!(keys.iter().filter(|k| **k == existing).count(), 1);
+
+        // 下載清單：結果接在後面。
+        let _ = app.update(Message::Trackers(TrackerCommand::Add));
+        let _ = app.update(Message::AddTrackersDownloaded(Ok("udp://x.example.org:1/announce\nudp://y.example.org:2/announce".into())));
+        let Some(Dialog::AddTrackers { text, downloading, .. }) = &app.dialog else { panic!() };
+        assert!(!downloading);
+        assert_eq!(text.text().lines().filter(|l| !l.is_empty()).count(), 2);
+        let _ = app.update(Message::CloseDialog);
+
+        // 停止的 torrent：沒有重新宣告。
+        let _ = app.update(Message::Do(Action::Stop));
+        app.refresh();
+        assert!(!titles(&app).iter().any(|t| t.contains("重新宣告")));
+    }
+
+    #[test]
     fn peer_list_menu_ban_copy_and_add() {
         let mut app = app(30);
         // 一個有使用者、可以新增使用者的 torrent。
@@ -5370,23 +5688,23 @@ mod tests {
         assert_eq!(app.focus, FocusArea::Details);
         app.modifiers = Modifiers::CTRL;
         let _ = app.update(Message::PeerPressed(keys[2].clone()));
-        assert_eq!(app.peer_selection.len(), 2);
+        assert_eq!(app.peer_list.selected.len(), 2);
         app.modifiers = Modifiers::SHIFT;
         let _ = app.update(Message::PeerPressed(keys[0].clone()));
-        assert_eq!(app.peer_selection.len(), 3, "從 keys[2] 選到 keys[0]");
+        assert_eq!(app.peer_list.selected.len(), 3, "從 keys[2] 選到 keys[0]");
         app.modifiers = Modifiers::default();
         // 右鍵在已選取的列上：保留多選；在未選取的列上：只選它。
         let _ = app.update(Message::PeerRightPressed(keys[1].clone()));
-        assert_eq!(app.peer_selection.len(), 3);
+        assert_eq!(app.peer_list.selected.len(), 3);
         assert_eq!(enabled(&entries(&app)), 3);
 
         // 鍵盤：↑↓ 移動選取（不會換分頁），Shift 延伸。
         let _ = app.update(Message::PeerPressed(keys[0].clone()));
         let _ = app.update(key(Named::ArrowDown));
         assert_eq!(app.active_tab, DetailTab::Peers);
-        assert_eq!(app.peer_selection, BTreeSet::from([keys[1].clone()]));
+        assert_eq!(app.peer_list.selected, BTreeSet::from([keys[1].clone()]));
         let _ = app.update(key_with(Key::Named(Named::ArrowDown), Modifiers::SHIFT));
-        assert_eq!(app.peer_selection.len(), 2);
+        assert_eq!(app.peer_list.selected.len(), 2);
         // Menu 鍵開啟使用者的選單。
         let _ = app.update(key(Named::ContextMenu));
         assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Peers));
@@ -5394,7 +5712,7 @@ mod tests {
 
         // Delete：確認後永久封鎖（加到手動封鎖的清單，列表裡不再出現）。
         let ips: Vec<String> =
-            app.detail.peers.iter().filter(|p| app.peer_selection.contains(&p.address())).map(|p| p.ip.clone()).collect();
+            app.detail.peers.iter().filter(|p| app.peer_list.selected.contains(&p.address())).map(|p| p.ip.clone()).collect();
         let _ = app.update(key(Named::Delete));
         assert!(matches!(&app.dialog, Some(Dialog::ConfirmBanPeers { ips: shown }) if *shown == ips));
         let _ = app.update(Message::DialogSubmit);
@@ -5402,7 +5720,7 @@ mod tests {
         let banned = app.backend.ip_filter().unwrap().banned;
         assert!(ips.iter().all(|ip| banned.contains(ip)));
         assert!(app.detail.peers.iter().all(|p| !ips.contains(&p.ip)));
-        assert!(app.peer_selection.is_empty());
+        assert!(app.peer_list.selected.is_empty());
 
         // 新增使用者：格式錯誤時留在對話框。
         let _ = app.update(Message::Peers(PeerCommand::Add));
@@ -5423,7 +5741,7 @@ mod tests {
         let _ = app.update(Message::PeerPressed(app.detail.peers[0].address()));
         let other = app.order.iter().find(|x| **x != id).cloned().unwrap();
         let _ = app.update(Message::RowPressed(other));
-        assert!(app.peer_selection.is_empty());
+        assert!(app.peer_list.selected.is_empty());
     }
 
     #[test]

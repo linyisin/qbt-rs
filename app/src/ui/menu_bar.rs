@@ -46,6 +46,8 @@ pub enum MenuId {
     Category,
     /// 詳細面板「使用者」分頁的右鍵選單（`PeerListWidget::showPeerListMenu`）。
     Peers,
+    /// 詳細面板「Tracker」分頁的右鍵選單（`TrackerListWidget::showTrackerListMenu`）。
+    Trackers,
     /// 執行紀錄的右鍵選單（`ExecutionLogWidget::displayContextMenu`）。
     Log,
 }
@@ -65,6 +67,7 @@ impl MenuId {
             MenuId::RssArticle => "rss-article",
             MenuId::Category => "category",
             MenuId::Peers => "peers",
+            MenuId::Trackers => "trackers",
             MenuId::Log => "log",
         }
     }
@@ -78,7 +81,7 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers | MenuId::Log => "",
+            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers | MenuId::Trackers | MenuId::Log => "",
         }
     }
 
@@ -239,6 +242,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         MenuId::RssFeed => rss_feed_entries(app),
         MenuId::Category => category_entries(app),
         MenuId::Peers => peer_entries(app),
+        MenuId::Trackers => tracker_entries(app),
         MenuId::Log => log_entries(app),
         MenuId::RssArticle => rss_article_entries(app),
     }
@@ -300,10 +304,35 @@ fn log_entries(app: &App) -> Vec<Entry> {
     list
 }
 
+/// 「Tracker」分頁的右鍵選單（qBittorrent `TrackerListWidget::showTrackerListMenu`：有選取時才有編輯、
+/// 移除、複製；停止的 torrent 沒有重新宣告）。
+fn tracker_entries(app: &App) -> Vec<Entry> {
+    use crate::app::TrackerCommand as T;
+    let tr = |c: T| Some(Message::Trackers(c));
+    let Some(t) = app.current() else { return Vec::new() };
+    let has_selection = !app.tracker_list.selected.is_empty();
+    let mut list = vec![Entry::with_icon(Icon::Plus, "新增 tracker…", "", tr(T::Add))];
+    if has_selection {
+        list.extend([
+            Entry::with_icon(Icon::Pencil, "編輯 tracker 網址…", "F2", tr(T::Edit)),
+            Entry::with_icon(Icon::Close, "移除 tracker", "Delete", tr(T::Remove)),
+            Entry::with_icon(Icon::Copy, "複製 tracker 網址", "Ctrl+C", tr(T::Copy)),
+        ]);
+    }
+    if !t.stopped {
+        if has_selection {
+            list.push(Entry::with_icon(Icon::Refresh, "對選取的 tracker 強制重新宣告", "", tr(T::ReannounceSelected)));
+        }
+        list.push(Entry::Separator);
+        list.push(Entry::with_icon(Icon::Refresh, "對全部強制重新宣告", "", tr(T::ReannounceAll)));
+    }
+    list
+}
+
 /// 「使用者」分頁的右鍵選單（qBittorrent `PeerListWidget::showPeerListMenu`，順序與快捷鍵相同）。
 fn peer_entries(app: &App) -> Vec<Entry> {
     use crate::app::PeerCommand;
-    let has_selection = !app.peer_selection.is_empty();
+    let has_selection = !app.peer_list.selected.is_empty();
     let can_add = app.current().is_some() && app.add_peers_blocked().is_none();
     vec![
         Entry::with_icon(Icon::Plus, "新增使用者…", "", can_add.then_some(Message::Peers(PeerCommand::Add))),
@@ -610,7 +639,27 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
             .detail
             .peers
             .iter()
-            .position(|p| app.peer_selection.contains(&p.address()))
+            .position(|p| app.peer_list.selected.contains(&p.address()))
+            .unwrap_or(0);
+        let first_row = view.y + view.height + size::SCROLLBAR + 2.0 + size::TAB_BAR_HEIGHT + size::HEADER_HEIGHT;
+        let top = (first_row + index as f32 * size::ROW_HEIGHT).min(app.window_size.height - size::ROW_HEIGHT);
+        let row = Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT };
+        place_below_row(row, panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Trackers {
+        // 同上：Tracker 分頁選取的那一列下面。
+        let view = app.table_viewport.unwrap_or(Rectangle {
+            x: 0.0,
+            y: app.window_size.height * 0.4,
+            width: app.window_size.width,
+            height: 0.0,
+        });
+        let keys = app.tracker_keys();
+        let index = app
+            .tracker_list
+            .anchor
+            .as_ref()
+            .and_then(|a| keys.iter().position(|k| k == a))
+            .or_else(|| keys.iter().position(|k| app.tracker_list.selected.contains(k)))
             .unwrap_or(0);
         let first_row = view.y + view.height + size::SCROLLBAR + 2.0 + size::TAB_BAR_HEIGHT + size::HEADER_HEIGHT;
         let top = (first_row + index as f32 * size::ROW_HEIGHT).min(app.window_size.height - size::ROW_HEIGHT);
