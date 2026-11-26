@@ -9,7 +9,9 @@ mod app;
 mod backend;
 mod format;
 mod geoip;
+mod ip_filter;
 mod model;
+mod net;
 mod rss;
 mod search;
 mod theme;
@@ -53,6 +55,8 @@ const USAGE: &str = "\
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
   --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator|share-limits|category>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
+  --settings-page <behavior|connection|bittorrent|rss|search|advanced>
+                          設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
   -h, --help              顯示這段說明";
 
@@ -190,6 +194,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "category" => StartDialog::Category,
                     other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-plugins、creator、share-limits 或 category")),
                 });
+            }
+            "--settings-page" => {
+                let raw = value()?;
+                options.settings_page = crate::app::SettingsPage::ALL
+                    .into_iter()
+                    .find(|p| format!("{p:?}").to_lowercase() == raw)
+                    .ok_or_else(|| format!("不認得設定頁「{raw}」，請改用 behavior、connection、bittorrent、rss、search 或 advanced"))?;
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
             "--no-tray" => options.tray = false,

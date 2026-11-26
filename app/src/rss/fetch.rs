@@ -4,21 +4,14 @@
 // 對應 qBittorrent 用 `Net::DownloadManager` 下載 feed 的部分（src/base/net）。大小上限同 qBittorrent
 // 讀 RSS 設定檔的 10 MiB；錯誤訊息照 CLAUDE.md：說明發生什麼事與怎麼處理，原始錯誤只放在 detail。
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// feed 內容的大小上限。
 const MAX_SIZE: usize = 10 * 1024 * 1024;
 
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_default()
-    })
+/// HTTP client：依設定裡的 proxy（「用於 RSS」或「一般用途」）。
+fn client(purpose: crate::net::Purpose) -> reqwest::Client {
+    crate::net::client(purpose, Duration::from_secs(30))
 }
 
 /// 下載失敗的說明。
@@ -28,13 +21,18 @@ pub struct FetchError {
     pub detail: String,
 }
 
-/// 下載一個 feed 的內容。
+/// 下載一個 feed 的內容（「用於 RSS」的 proxy）。
 pub async fn fetch(url: String) -> Result<Vec<u8>, FetchError> {
+    fetch_for(crate::net::Purpose::Rss, url).await
+}
+
+/// 下載一個網址的內容，用指定用途的 proxy（tracker 清單用「一般用途」）。
+pub async fn fetch_for(purpose: crate::net::Purpose, url: String) -> Result<Vec<u8>, FetchError> {
     let fail = |message: &str, detail: String| FetchError { message: message.to_string(), detail };
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(fail("只支援 http:// 或 https:// 開頭的網址，請確認訂閱的網址", url));
     }
-    let response = client().get(&url).send().await.map_err(|e| {
+    let response = client(purpose).get(&url).send().await.map_err(|e| {
         if e.is_timeout() {
             fail("網站太久沒有回應，稍後會再自動更新；一直失敗的話請確認網址", e.to_string())
         } else {

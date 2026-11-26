@@ -28,7 +28,7 @@ quick-xml = { version = "0.41", features = ["encoding"] }
 # 自動下載規則的正規表示式、日期格式。
 regex = "1"
 # 下載 feed。用 rustls，和 librqbit 一樣不依賴系統的 OpenSSL。
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
 # feed 的識別碼（同 qBittorrent 用 UUID）。
 uuid = { version = "1", features = ["v4"] }
 # 匯入／匯出 RSS 自動下載規則（qBittorrent 的 JSON 格式）；librqbit 已經依賴它。

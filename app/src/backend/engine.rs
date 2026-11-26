@@ -41,7 +41,8 @@ use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
     AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
-    PreviewFuture, Revision, TorrentBackend, TorrentPreview, UploadSlots,
+    PreviewFuture, ProxyKind, ProxySettings, Revision, TorrentBackend, TorrentPreview, UploadSlots, AutoTrackers,
+    ConnectionLimits, ConnectionSettings, IpFilterSettings,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
@@ -365,6 +366,16 @@ struct State {
     share_limits: ShareLimits,
     /// 上傳名額（交給 fork 的 choker）。
     upload_slots: UploadSlots,
+    /// 儲存的連線設定（下次啟動才生效；這次執行用的是啟動時讀到的值）。
+    connection: ConnectionSettings,
+    /// 連線數上限（馬上生效）。
+    connection_limits: ConnectionLimits,
+    /// 自動加到新下載的 tracker，以及上次從網址下載到的清單。
+    auto_trackers: AutoTrackers,
+    trackers_from_url: Vec<String>,
+    /// IP 過濾的設定與上次套用的結果。
+    ip_filter: IpFilterSettings,
+    ip_filter_status: Option<String>,
     /// 每個分類自己的分享限制。
     category_limits: HashMap<String, ShareLimits>,
     /// 排程送出、還沒完成的開始／停止（避免重複送出）。
@@ -447,6 +458,8 @@ struct Shared {
     config: EngineConfig,
     engine: OnceLock<Engine>,
     state: Mutex<State>,
+    /// 「自動從網址新增 tracker」的設定改變了（叫醒下載清單的工作）。
+    tracker_list_changed: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -487,9 +500,15 @@ impl Shared {
         // 和預設下載資料夾相同時不傳，交給 librqbit 的預設行為。
         let save_path = request.save_path.trim().to_string();
         let save_path = (!save_path.is_empty() && std::path::Path::new(&save_path) != self.config.download_dir).then_some(save_path);
+        // 同 qBittorrent：自動加到新下載的 tracker（fork 不會加到私人 torrent）。
+        let extra_trackers = {
+            let state = self.lock();
+            state.auto_trackers.trackers(&state.trackers_from_url)
+        };
         let options = AddTorrentOptions {
             paused: request.stopped,
             save_path,
+            trackers: (!extra_trackers.is_empty()).then_some(extra_trackers),
             only_files: request.only_files.clone(),
             // 同 qBittorrent：資料夾裡已經有的檔案先檢查，能用的部分就不必重新下載。
             overwrite: true,
@@ -543,6 +562,83 @@ impl Shared {
             Ok(())
         });
         Ok(())
+    }
+
+    /// 「自動從網址新增 tracker」：開啟時下載清單，之後每 24 小時一次（qBittorrent
+    /// `updateTrackersFromURL`）；設定改變時馬上重新下載。清單存在資料夾裡，下次啟動先用它。
+    fn spawn_tracker_list_updater(self: &Arc<Self>) {
+        let shared = Arc::clone(self);
+        self.runtime.spawn(async move {
+            loop {
+                let wake = shared.tracker_list_changed.notified();
+                let (enabled, url) = {
+                    let state = shared.lock();
+                    (state.auto_trackers.from_url_enabled, state.auto_trackers.url.trim().to_string())
+                };
+                if enabled && !url.is_empty() {
+                    match crate::rss::fetch::fetch_for(crate::net::Purpose::General, url).await {
+                        Ok(bytes) => {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            let list = parse_tracker_list(&text);
+                            let _ = std::fs::write(shared.config.data_dir.join(TRACKERS_FROM_URL_FILE), &text);
+                            eprintln!("已更新 tracker 清單（{} 個）", list.len());
+                            shared.lock().trackers_from_url = list;
+                        }
+                        Err(e) => shared.lock().push_error(
+                            BackendError::new("無法更新自動新增的 tracker 清單", "請確認設定裡的網址正確、網路連線正常；24 小時後會再試一次")
+                                .with_detail(e.detail),
+                        ),
+                    }
+                }
+                tokio::select! {
+                    _ = wake => {}
+                    _ = tokio::time::sleep(TRACKERS_FROM_URL_INTERVAL) => {}
+                }
+            }
+        });
+    }
+
+    /// 讀 IP 過濾檔（在背景執行緒，檔案可能很大）加上手動封鎖的 IP，交給引擎（qBittorrent
+    /// `SessionImpl::processBannedIPs`／`enableIPFilter`）。
+    fn apply_ip_filter(self: &Arc<Self>) {
+        let Some(engine) = self.engine.get() else { return };
+        let session = Arc::clone(&engine.session);
+        let settings = self.lock().ip_filter.clone();
+        let shared = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let parsed = tokio::task::spawn_blocking(move || {
+                let mut ranges = Vec::new();
+                let mut status = None;
+                if settings.enabled && !settings.path.trim().is_empty() {
+                    match crate::ip_filter::load(std::path::Path::new(settings.path.trim())) {
+                        Ok(f) => {
+                            status = Some(if f.errors > 0 {
+                                format!("已封鎖 {} 個範圍，{} 行格式不對而略過", f.ranges.len(), f.errors)
+                            } else {
+                                format!("已封鎖 {} 個範圍", f.ranges.len())
+                            });
+                            ranges = f.ranges;
+                        }
+                        Err(e) => status = Some(e),
+                    }
+                }
+                ranges.extend(settings.banned.iter().filter_map(|ip| crate::ip_filter::parse_ip(ip)).map(|ip| ip..=ip));
+                (ranges, status)
+            })
+            .await;
+            let Ok((ranges, status)) = parsed else { return };
+            let dropped = session.set_ip_filter(ranges);
+            if dropped > 0 {
+                eprintln!("IP 過濾：中斷 {dropped} 個被封鎖的使用者");
+            }
+            shared.lock().ip_filter_status = status;
+        });
+    }
+
+    fn apply_connection_limits(&self, limits: ConnectionLimits) {
+        if let Some(engine) = self.engine.get() {
+            engine.session.set_connection_limits(limits.global.map(|n| n as usize), limits.per_torrent.map(|n| n as usize));
+        }
     }
 
     fn apply_upload_slots(&self, slots: UploadSlots) {
@@ -660,6 +756,17 @@ impl LibrqbitBackend {
         let queue = load_queue_settings(store.as_ref());
         let share_limits = load_share_limits(store.as_ref());
         let upload_slots = load_upload_slots(store.as_ref());
+        let connection = load_connection_settings(store.as_ref());
+        // RSS 與一般用途的 proxy 馬上生效。
+        crate::net::set(connection.proxy.clone());
+        let connection_limits = load_connection_limits(store.as_ref());
+        let auto_trackers = load_auto_trackers(store.as_ref());
+        let ip_filter = load_ip_filter(store.as_ref());
+        let trackers_from_url = std::fs::read_to_string(config.data_dir.join(TRACKERS_FROM_URL_FILE))
+            .map(|text| parse_tracker_list(&text))
+            .unwrap_or_default();
+        // 這次啟動實際用的：命令列的 --no-upnp／--no-dht／--no-lsd 優先。
+        let net = effective_connection(&config, &connection);
         let category_limits = store.as_ref().and_then(|s| s.category_share_limits().ok()).unwrap_or_default();
         let peer_protocol = store
             .as_ref()
@@ -693,6 +800,12 @@ impl LibrqbitBackend {
             share_limits,
             upload_slots,
             category_limits,
+            connection,
+            connection_limits,
+            auto_trackers,
+            trackers_from_url,
+            ip_filter,
+            ip_filter_status: None,
             pending_ops: HashSet::new(),
             priorities_applied: HashSet::new(),
             rates: HashMap::new(),
@@ -716,24 +829,28 @@ impl LibrqbitBackend {
             config: config.clone(),
             engine: OnceLock::new(),
             state: Mutex::new(state),
+            tracker_list_changed: tokio::sync::Notify::new(),
         });
 
         let task = Arc::clone(&shared);
         shared.runtime.spawn(async move {
             let attempts = if random { RANDOM_PORT_ATTEMPTS } else { 1 };
-            match create_session_retrying(&task.config, port, attempts, random_port, peer_protocol, encryption).await {
+            match create_session_retrying(&task.config, &net, port, attempts, random_port, peer_protocol, encryption).await {
                 Ok((session, port)) => {
                     if stored_port != Some(port) {
                         task.lock().persist(|store| store.set_setting("listen_port", port));
                     }
                     let api = Api::new(Arc::clone(&session), None);
                     if task.engine.set(Engine { session, api }).is_ok() {
-                        let (limits, pending, slots) = {
+                        let (limits, pending, slots, connections) = {
                             let mut state = task.lock();
-                            (state.limits, std::mem::take(&mut state.pending_adds), state.upload_slots)
+                            (state.limits, std::mem::take(&mut state.pending_adds), state.upload_slots, state.connection_limits)
                         };
                         task.apply_limits(limits);
                         task.apply_upload_slots(slots);
+                        task.apply_connection_limits(connections);
+                        task.spawn_tracker_list_updater();
+                        task.apply_ip_filter();
                         for request in pending {
                             if let Err(error) = task.add(request) {
                                 task.lock().push_error(error);
@@ -1351,6 +1468,76 @@ fn share_limit_reached(
     share_limits::check(&limits, &status).map(|reached| (limits.action, reached.describe()))
 }
 
+/// 連線設定存在 settings 表（監聽埠是原本的 listen_port）。
+fn load_connection_settings(store: Option<&MetadataStore>) -> ConnectionSettings {
+    let defaults = ConnectionSettings::default();
+    let Some(store) = store else {
+        return defaults;
+    };
+    let flag = |key: &str, default: bool| store.setting::<u8>(key).map(|v| v == 1).unwrap_or(default);
+    ConnectionSettings {
+        port: store.setting::<u16>("listen_port"),
+        port_forwarding: flag("port_forwarding", defaults.port_forwarding),
+        dht: flag("dht", defaults.dht),
+        pex: flag("pex", defaults.pex),
+        lsd: flag("lsd", defaults.lsd),
+        max_checking: store.setting::<u32>("max_checking").filter(|&n| n > 0).unwrap_or(defaults.max_checking),
+        anonymous: flag("anonymous_mode", defaults.anonymous),
+        proxy: {
+            let d = ProxySettings::default();
+            let text = |key: &str| store.setting::<String>(key).unwrap_or_default();
+            ProxySettings {
+                kind: store.setting::<String>("proxy_type").and_then(|k| ProxyKind::from_key(&k)).unwrap_or(d.kind),
+                host: text("proxy_host"),
+                port: store.setting::<u16>("proxy_port").unwrap_or(d.port),
+                auth: flag("proxy_auth", d.auth),
+                username: text("proxy_username"),
+                password: text("proxy_password"),
+                hostname_lookup: flag("proxy_hostname_lookup", d.hostname_lookup),
+                bittorrent: flag("proxy_bittorrent", d.bittorrent),
+                peers: flag("proxy_peers", d.peers),
+                rss: flag("proxy_rss", d.rss),
+                general: flag("proxy_general", d.general),
+            }
+        },
+    }
+}
+
+fn save_connection_settings(store: &mut MetadataStore, s: &ConnectionSettings) -> Result<(), BackendError> {
+    if let Some(port) = s.port {
+        store.set_setting("listen_port", port)?;
+    }
+    store.set_setting("port_forwarding", u8::from(s.port_forwarding))?;
+    store.set_setting("dht", u8::from(s.dht))?;
+    store.set_setting("pex", u8::from(s.pex))?;
+    store.set_setting("lsd", u8::from(s.lsd))?;
+    store.set_setting("max_checking", s.max_checking.max(1))?;
+    store.set_setting("anonymous_mode", u8::from(s.anonymous))?;
+    let p = &s.proxy;
+    store.set_setting("proxy_type", p.kind.key())?;
+    store.set_setting("proxy_host", p.host.trim())?;
+    store.set_setting("proxy_port", p.port)?;
+    store.set_setting("proxy_auth", u8::from(p.auth))?;
+    store.set_setting("proxy_username", &p.username)?;
+    // 同 qBittorrent：密碼以未加密的方式儲存（設定頁有說明）。
+    store.set_setting("proxy_password", &p.password)?;
+    store.set_setting("proxy_hostname_lookup", u8::from(p.hostname_lookup))?;
+    store.set_setting("proxy_bittorrent", u8::from(p.bittorrent))?;
+    store.set_setting("proxy_peers", u8::from(p.peers))?;
+    store.set_setting("proxy_rss", u8::from(p.rss))?;
+    store.set_setting("proxy_general", u8::from(p.general))
+}
+
+/// 這次啟動實際用的連線設定：命令列關掉的（--no-upnp、--no-dht、--no-lsd）優先於儲存的設定。
+fn effective_connection(config: &EngineConfig, saved: &ConnectionSettings) -> ConnectionSettings {
+    ConnectionSettings {
+        port_forwarding: saved.port_forwarding && config.upnp,
+        dht: saved.dht && config.dht,
+        lsd: saved.lsd && config.lsd,
+        ..saved.clone()
+    }
+}
+
 /// 全域分享限制存在 settings 表，數字同 qBittorrent 的設定檔（-1 不限制）。
 fn load_share_limits(store: Option<&MetadataStore>) -> ShareLimits {
     let defaults = ShareLimits::GLOBAL_DEFAULT;
@@ -1378,6 +1565,59 @@ fn load_share_limits(store: Option<&MetadataStore>) -> ShareLimits {
             Some(ShareLimitAction::Default) | None => defaults.action,
             Some(action) => action,
         },
+    }
+}
+
+/// 從網址下載的 tracker 清單存在資料夾裡的這個檔案（qBittorrent 也存一份）。
+const TRACKERS_FROM_URL_FILE: &str = "additional_trackers_from_url.txt";
+/// 多久重新下載一次（qBittorrent 的 m_updateTrackersFromURLTimer）。
+const TRACKERS_FROM_URL_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+
+/// tracker 清單：一行一個，空行與前後空白不算（qBittorrent `parseTrackerEntries`，層級不用）。
+fn parse_tracker_list(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+fn load_ip_filter(store: Option<&MetadataStore>) -> IpFilterSettings {
+    let Some(store) = store else {
+        return IpFilterSettings::default();
+    };
+    IpFilterSettings {
+        enabled: store.setting::<u8>("ip_filter_enabled").is_some_and(|v| v == 1),
+        path: store.setting::<String>("ip_filter_path").unwrap_or_default(),
+        banned: store
+            .setting::<String>("banned_ips")
+            .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+            .unwrap_or_default(),
+    }
+}
+
+fn load_auto_trackers(store: Option<&MetadataStore>) -> AutoTrackers {
+    let Some(store) = store else {
+        return AutoTrackers::default();
+    };
+    AutoTrackers {
+        enabled: store.setting::<u8>("add_trackers").is_some_and(|v| v == 1),
+        list: store.setting::<String>("additional_trackers").unwrap_or_default(),
+        from_url_enabled: store.setting::<u8>("add_trackers_from_url").is_some_and(|v| v == 1),
+        url: store.setting::<String>("additional_trackers_url").unwrap_or_default(),
+    }
+}
+
+/// 連線數上限存在 settings 表；-1（或 0）表示不限制（同 qBittorrent 的 MaxConnections）。
+fn load_connection_limits(store: Option<&MetadataStore>) -> ConnectionLimits {
+    let defaults = ConnectionLimits::default();
+    let Some(store) = store else {
+        return defaults;
+    };
+    let limit = |key: &str, default: Option<u32>| match store.setting::<i64>(key) {
+        Some(v) if v <= 0 => None,
+        Some(v) => Some(v.min(i64::from(u32::MAX)) as u32),
+        None => default,
+    };
+    ConnectionLimits {
+        global: limit("max_connections", defaults.global),
+        per_torrent: limit("max_connections_per_torrent", defaults.per_torrent),
     }
 }
 
@@ -1432,6 +1672,7 @@ const RANDOM_PORT_ATTEMPTS: usize = 5;
 /// 啟動引擎；失敗時用 `pick` 換一個埠再試，總共試 `attempts` 次。回傳引擎與實際用的埠。
 async fn create_session_retrying(
     config: &EngineConfig,
+    net: &ConnectionSettings,
     mut port: u16,
     attempts: usize,
     mut pick: impl FnMut() -> u16,
@@ -1440,7 +1681,7 @@ async fn create_session_retrying(
 ) -> Result<(Arc<Session>, u16), BackendError> {
     let mut tried = 1;
     loop {
-        match create_session(config, port, protocol, encryption).await {
+        match create_session(config, net, port, protocol, encryption).await {
             Ok(session) => return Ok((session, port)),
             Err(error) if tried >= attempts => return Err(error),
             Err(error) => {
@@ -1454,6 +1695,7 @@ async fn create_session_retrying(
 
 async fn create_session(
     config: &EngineConfig,
+    net: &ConnectionSettings,
     port: u16,
     protocol: PeerProtocol,
     encryption: EncryptionMode,
@@ -1470,7 +1712,7 @@ async fn create_session(
     std::fs::create_dir_all(&session_dir).map_err(|e| folder_error(&session_dir, e))?;
 
     let options = SessionOptions {
-        dht: config.dht.then(|| DhtSessionConfig {
+        dht: net.dht.then(|| DhtSessionConfig {
             bootstrap_addrs: None,
             port: None,
             persistence: Some(DhtPersistenceConfig {
@@ -1484,14 +1726,20 @@ async fn create_session(
         listen: Some(ListenerOptions {
             mode: listener_mode(protocol),
             listen_addr: SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], port)),
-            enable_upnp_port_forwarding: config.upnp,
+            enable_upnp_port_forwarding: net.port_forwarding,
             // qBittorrent 的「使用 UPnP / NAT-PMP 連接埠轉發」同時開啟兩者。
-            enable_natpmp_port_forwarding: config.upnp,
+            enable_natpmp_port_forwarding: net.port_forwarding,
             ..ListenerOptions::default()
         }),
-        disable_local_service_discovery: !config.lsd,
+        disable_local_service_discovery: !net.lsd,
+        disable_pex: !net.pex,
+        anonymous_mode: net.anonymous,
+        concurrent_init_limit: Some(net.max_checking.max(1) as usize),
         connect: Some(librqbit::ConnectionOptions {
             encryption: encryption_policy(encryption),
+            // qBittorrent「用於 BitTorrent」：tracker 一律走 proxy，peer 只在「peer 連線也用」時。
+            proxy_url: net.proxy.bittorrent_url(),
+            proxy_trackers_only: !net.proxy.peers,
             ..librqbit::ConnectionOptions::default()
         }),
         client_name_and_version: Some(format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))),
@@ -1927,6 +2175,30 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().upload_slots)
     }
 
+    fn listen_port(&self) -> Option<u16> {
+        LibrqbitBackend::listen_port(self)
+    }
+
+    fn connection_settings(&self) -> Option<ConnectionSettings> {
+        Some(self.shared.lock().connection.clone())
+    }
+
+    fn connection_limits(&self) -> Option<ConnectionLimits> {
+        Some(self.shared.lock().connection_limits)
+    }
+
+    fn auto_trackers(&self) -> Option<AutoTrackers> {
+        Some(self.shared.lock().auto_trackers.clone())
+    }
+
+    fn ip_filter(&self) -> Option<IpFilterSettings> {
+        Some(self.shared.lock().ip_filter.clone())
+    }
+
+    fn ip_filter_status(&self) -> Option<String> {
+        self.shared.lock().ip_filter_status.clone()
+    }
+
     fn category_share_limits(&self) -> Option<HashMap<String, ShareLimits>> {
         Some(self.shared.lock().category_limits.clone())
     }
@@ -2042,6 +2314,68 @@ impl TorrentBackend for LibrqbitBackend {
                     state.reload_labels();
                 }
                 self.reschedule();
+                Ok(())
+            }
+            Command::SetConnectionSettings(settings) => {
+                if settings.port == Some(0) {
+                    return Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字"));
+                }
+                let settings = ConnectionSettings { max_checking: settings.max_checking.max(1), ..settings };
+                crate::net::set(settings.proxy.clone());
+                let mut state = self.shared.lock();
+                state.persist(|store| save_connection_settings(store, &settings));
+                state.connection = settings;
+                Ok(())
+            }
+            Command::SetIpFilter(filter) => {
+                if let Some(bad) = filter.banned.iter().find(|ip| crate::ip_filter::parse_ip(ip).is_none()) {
+                    return Err(BackendError::new(format!("「{bad}」不是正確的 IP 位址"), "請一行輸入一個 IPv4 或 IPv6 位址"));
+                }
+                {
+                    let mut state = self.shared.lock();
+                    state.persist(|store| {
+                        store.set_setting("ip_filter_enabled", u8::from(filter.enabled))?;
+                        store.set_setting("ip_filter_path", filter.path.trim())?;
+                        store.set_setting("banned_ips", filter.banned.join("\n"))
+                    });
+                    state.ip_filter = filter;
+                }
+                self.shared.apply_ip_filter();
+                Ok(())
+            }
+            Command::SetAutoTrackers(auto) => {
+                {
+                    let mut state = self.shared.lock();
+                    state.persist(|store| {
+                        store.set_setting("add_trackers", u8::from(auto.enabled))?;
+                        store.set_setting("additional_trackers", &auto.list)?;
+                        store.set_setting("add_trackers_from_url", u8::from(auto.from_url_enabled))?;
+                        store.set_setting("additional_trackers_url", auto.url.trim())
+                    });
+                    if !auto.from_url_enabled || auto.url.trim().is_empty() {
+                        state.trackers_from_url.clear();
+                    }
+                    state.auto_trackers = auto;
+                }
+                self.shared.tracker_list_changed.notify_one();
+                Ok(())
+            }
+            Command::SetConnectionLimits(limits) => {
+                // 同 qBittorrent：0 和 -1 都是不限制。
+                let limits = ConnectionLimits {
+                    global: limits.global.filter(|&n| n > 0),
+                    per_torrent: limits.per_torrent.filter(|&n| n > 0),
+                };
+                {
+                    let mut state = self.shared.lock();
+                    state.connection_limits = limits;
+                    let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
+                    state.persist(|store| {
+                        store.set_setting("max_connections", limit(limits.global))?;
+                        store.set_setting("max_connections_per_torrent", limit(limits.per_torrent))
+                    });
+                }
+                self.shared.apply_connection_limits(limits);
                 Ok(())
             }
             Command::SetUploadSlots(slots) => {
@@ -2343,6 +2677,33 @@ mod tests {
     fn transient_none_state_is_not_an_error() {
         assert!(is_transient_engine_error("bug: torrent in broken \"None\" state"));
         assert!(!is_transient_engine_error("No space left on device"));
+    }
+
+    #[test]
+    fn command_line_switches_override_saved_connection_settings() {
+        let mut config = EngineConfig::platform_default();
+        let saved = ConnectionSettings { pex: false, max_checking: 3, ..ConnectionSettings::default() };
+        assert_eq!(effective_connection(&config, &saved), saved, "沒有命令列選項時照儲存的");
+        config.dht = false;
+        config.upnp = false;
+        let net = effective_connection(&config, &saved);
+        assert!(!net.dht && !net.port_forwarding, "--no-dht／--no-upnp 優先");
+        assert!(net.lsd && !net.pex && net.max_checking == 3);
+        // 儲存與讀回。
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        assert_eq!(load_connection_settings(Some(&store)), ConnectionSettings::default());
+        let changed = ConnectionSettings {
+            port: Some(6881),
+            port_forwarding: false,
+            dht: false,
+            pex: false,
+            lsd: false,
+            max_checking: 4,
+            anonymous: true,
+            proxy: ProxySettings { kind: ProxyKind::Http, host: "127.0.0.1".into(), port: 3128, rss: true, ..ProxySettings::default() },
+        };
+        save_connection_settings(&mut store, &changed).unwrap();
+        assert_eq!(load_connection_settings(Some(&store)), changed);
     }
 
     #[test]
@@ -2978,6 +3339,11 @@ mod tests {
         assert_eq!(engine_slots(&backend), (Some(20), Some(4)));
         backend.execute(Command::SetUploadSlots(UploadSlots { global: Some(8), per_torrent: Some(0) })).unwrap();
         assert_eq!(engine_slots(&backend), (Some(8), None));
+        // 連線數上限（預設同 qBittorrent 500／100），馬上交給 fork。
+        let engine_connections = |backend: &LibrqbitBackend| backend.shared.engine.get().unwrap().session.connection_limits();
+        assert_eq!(engine_connections(&backend), (Some(500), Some(100)));
+        backend.execute(Command::SetConnectionLimits(ConnectionLimits { global: Some(50), per_torrent: None })).unwrap();
+        assert_eq!(engine_connections(&backend), (Some(50), None));
 
         // 重新啟動：全域設定和個別設定都還在。
         let session = Arc::clone(&backend.shared.engine.get().unwrap().session);
@@ -2991,6 +3357,7 @@ mod tests {
         assert_eq!(backend.global_share_limits(), Some(global));
         assert_eq!(backend.upload_slots(), Some(UploadSlots { global: Some(8), per_torrent: None }));
         assert_eq!(backend.category_share_limits().unwrap().get("影片"), Some(&movies), "分類的設定也要保存");
+        assert_eq!(engine_connections(&backend), (Some(50), None), "連線數上限也要保存");
         assert_eq!(engine_slots(&backend), (Some(8), None));
         let t = wait_for("重新啟動後的乙", 30, || snapshot(&backend, b));
         assert_eq!(t.share_limits, own(ShareLimitAction::Stop));
@@ -3000,6 +3367,126 @@ mod tests {
 
         drop(backend);
         drop(guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// IP 過濾：過濾檔（.p2p）加上手動封鎖的 IP 交給引擎；狀態說明封鎖了幾個範圍。不連網路。
+    #[test]
+    fn ip_filter_reaches_the_engine() {
+        let root = TempDir::new("ip-filter");
+        let filter = root.0.join("過濾.p2p");
+        std::fs::write(&filter, "# 註解\nSome:Org:10.0.0.0-10.0.0.255\n壞掉的一行\n").unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("下載"),
+            data_dir: root.0.join("資料"),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        assert_eq!(backend.ip_filter(), Some(IpFilterSettings::default()), "預設關閉");
+        let blocked = |ip: &str| backend.shared.engine.get().unwrap().session.blocklist.load().has(ip.parse().unwrap());
+
+        let bad = IpFilterSettings { enabled: false, path: String::new(), banned: vec!["不是位址".into()] };
+        assert!(backend.execute(Command::SetIpFilter(bad)).unwrap_err().message().contains("不是正確的 IP"));
+
+        // 手動封鎖的 IP 不受開關影響（同 qBittorrent）。
+        let settings = IpFilterSettings { enabled: false, path: filter.display().to_string(), banned: vec!["203.0.113.7".into()] };
+        backend.execute(Command::SetIpFilter(settings.clone())).unwrap();
+        wait_for("手動封鎖", 10, || blocked("203.0.113.7").then_some(()));
+        assert!(!blocked("10.0.0.5"), "過濾檔沒有啟用");
+
+        backend.execute(Command::SetIpFilter(IpFilterSettings { enabled: true, ..settings })).unwrap();
+        wait_for("過濾檔生效", 10, || blocked("10.0.0.5").then_some(()));
+        assert!(blocked("::ffff:10.0.0.9"), "IPv4 對應的 IPv6 位址也擋");
+        assert!(blocked("203.0.113.7"));
+        assert_eq!(backend.ip_filter_status().as_deref(), Some("已封鎖 1 個範圍，1 行格式不對而略過"));
+
+        drop(backend);
+        drop(_guard);
+        rt.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    /// 自動加到新下載的 tracker（qBittorrent「選項 → BitTorrent」）：設定裡的清單，加上從網址
+    /// （本機的 HTTP 伺服器）下載的清單，都加到之後新增的 torrent。不連外部網路。
+    #[test]
+    fn auto_trackers_are_added_to_new_downloads() {
+        use std::io::{Read, Write};
+        let root = TempDir::new("auto-trackers");
+        let download_dir = root.0.join("下載");
+        let data_dir = root.0.join("資料");
+        std::fs::create_dir_all(&download_dir).unwrap();
+        // 本機的 tracker 清單網址。
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let list_url = format!("http://{}/trackers.txt", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in server.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = "udp://from-url.example:6969/announce\n\nhttp://a.example/announce\n";
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+
+        let content: Vec<u8> = (0..256 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 9) as u8).collect();
+        let file = download_dir.join("清單測試.bin");
+        std::fs::write(&file, &content).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(64 * 1024) };
+            librqbit::create_torrent(&file, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("清單測試.torrent");
+        std::fs::write(&torrent_path, &bytes).unwrap();
+
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: download_dir.clone(),
+            data_dir: data_dir.clone(),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        assert_eq!(backend.auto_trackers(), Some(AutoTrackers::default()), "預設關閉（同 qBittorrent）");
+        let auto = AutoTrackers {
+            enabled: true,
+            list: "http://a.example/announce\n\n  udp://b.example:1337/announce  \n".into(),
+            from_url_enabled: true,
+            url: list_url,
+        };
+        backend.execute(Command::SetAutoTrackers(auto.clone())).unwrap();
+        wait_for("下載 tracker 清單", 15, || data_dir.join(TRACKERS_FROM_URL_FILE).exists().then_some(()));
+        wait_for("清單生效", 5, || (!backend.shared.lock().trackers_from_url.is_empty()).then_some(()));
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: download_dir.display().to_string(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: None,
+                share_limits: Default::default(),
+            }))
+            .unwrap();
+        let t = wait_for("新增", 30, || backend.poll(0).changed.into_iter().find(|t| t.name == "清單測試.bin"));
+        let mut urls: Vec<String> = t.trackers.iter().map(|e| e.url.clone()).collect();
+        urls.sort();
+        assert_eq!(
+            urls,
+            vec!["http://a.example/announce", "udp://b.example:1337/announce", "udp://from-url.example:6969/announce"],
+            "設定的清單與網址下載的清單都加上，重複的只加一次"
+        );
+        assert_eq!(backend.auto_trackers(), Some(auto));
+
+        drop(backend);
+        drop(_guard);
         rt.shutdown_timeout(Duration::from_secs(2));
     }
 
@@ -3257,8 +3744,10 @@ mod tests {
         };
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         let mut picked = 0;
+        let net = effective_connection(&config, &ConnectionSettings::default());
         let result = rt.block_on(create_session_retrying(
             &config,
+            &net,
             taken,
             RANDOM_PORT_ATTEMPTS,
             || {
@@ -3275,6 +3764,7 @@ mod tests {
         // 只試一次（使用者指定的埠）：直接失敗。
         let once = rt.block_on(create_session_retrying(
             &config,
+            &net,
             taken,
             1,
             || unreachable!(),

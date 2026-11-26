@@ -120,6 +120,9 @@ pub mod size {
     pub const SEARCH_WIDTH: f32 = 220.0;
     pub const CONTROL_HEIGHT: f32 = 28.0;
     pub const DIALOG_WIDTH: f32 = 480.0;
+    /// 設定對話框：左邊頁面清單＋右邊內容。
+    pub const SETTINGS_DIALOG_WIDTH: f32 = 760.0;
+    pub const SETTINGS_NAV_WIDTH: f32 = 140.0;
     /// 「分享限制」對話框：每一列有三段選擇＋數值欄。
     pub const SHARE_DIALOG_WIDTH: f32 = 560.0;
     /// 分享限制的數值欄。

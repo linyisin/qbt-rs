@@ -7,8 +7,8 @@
 //   - Session.json：{"Tabs": [{"ID", "SearchPattern"}], "CurrentTab": ID}（`Search/StoreSearchJobs`，預設關閉）
 //   - <ID>.json：那個分頁的結果（`Search/StoreSearchJobResults`，預設關閉），鍵名 FileName、FileURL、
 //     FileSize、SeedersCount、LeechersCount、EngineName、SiteURL、DescrLink、PubDate
-// qBittorrent 的這三個設定在「選項 → 進階」與搜尋分頁；這裡放在 SearchUI/settings.json，連同搜尋外掛
-// 用的 proxy（qBittorrent 用全域 proxy 設定，qbt-rs 還沒有全域 proxy）。
+// qBittorrent 的這三個設定在「選項 → 進階」與搜尋分頁；這裡放在 SearchUI/settings.json。搜尋外掛的
+// proxy 同 qBittorrent 用全域的 proxy 設定（`crate::net`，「一般用途」）。
 
 use std::path::{Path, PathBuf};
 
@@ -30,47 +30,11 @@ pub struct SearchSettings {
     pub store_tabs: bool,
     /// 連同分頁的結果一起記住。
     pub store_results: bool,
-    /// 搜尋外掛用的 proxy：`http://主機:埠` 或 `socks5://主機:埠`（也可以 socks4、socks5h）；空字串表示不用。
-    pub proxy: String,
 }
 
 impl Default for SearchSettings {
     fn default() -> Self {
-        SearchSettings { history_length: 50, store_tabs: false, store_results: false, proxy: String::new() }
-    }
-}
-
-impl SearchSettings {
-    /// 執行 Python 外掛時要加的環境變數（同 `SearchPluginManager::applyProxySettings`：HTTP proxy 給
-    /// urllib 用的 http_proxy／https_proxy，SOCKS 給 nova3 helpers 的 qbt_socks_proxy）。
-    pub fn proxy_env(&self) -> Vec<(&'static str, String)> {
-        let proxy = self.proxy.trim();
-        if proxy.is_empty() {
-            return Vec::new();
-        }
-        if proxy.starts_with("socks") {
-            vec![("qbt_socks_proxy", proxy.to_string())]
-        } else {
-            vec![("http_proxy", proxy.to_string()), ("https_proxy", proxy.to_string())]
-        }
-    }
-
-    /// 檢查 proxy 網址；錯誤訊息是「發生什麼事＋怎麼處理」。
-    pub fn check_proxy(text: &str) -> Result<String, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(String::new());
-        }
-        match reqwest::Url::parse(text) {
-            Ok(url)
-                if matches!(url.scheme(), "http" | "socks4" | "socks5" | "socks5h")
-                    && url.host().is_some()
-                    && url.port().is_some() =>
-            {
-                Ok(text.to_string())
-            }
-            _ => Err("proxy 的格式不對，請輸入像「http://127.0.0.1:8080」或「socks5://127.0.0.1:1080」這樣含連接埠的網址".into()),
-        }
+        SearchSettings { history_length: 50, store_tabs: false, store_results: false }
     }
 }
 
@@ -103,7 +67,6 @@ pub fn load_settings(data_dir: &Path) -> SearchSettings {
         history_length: value["HistoryLength"].as_u64().map_or(d.history_length, |v| (v as usize).min(MAX_HISTORY_LENGTH)),
         store_tabs: value["StoreSearchJobs"].as_bool().unwrap_or(d.store_tabs),
         store_results: value["StoreSearchJobResults"].as_bool().unwrap_or(d.store_results),
-        proxy: value["Proxy"].as_str().unwrap_or_default().to_string(),
     }
 }
 
@@ -112,7 +75,6 @@ pub fn save_settings(data_dir: &Path, s: &SearchSettings) -> Result<(), String> 
         "HistoryLength": s.history_length,
         "StoreSearchJobs": s.store_tabs,
         "StoreSearchJobResults": s.store_results,
-        "Proxy": s.proxy,
     });
     write(&ui_dir(data_dir).join("settings.json"), serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes())
 }
@@ -318,22 +280,10 @@ mod tests {
         remove_session(&d);
         assert!(load_session(&d, true).0.is_empty());
 
-        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false, proxy: "socks5://127.0.0.1:1080".into() };
+        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false };
         save_settings(&d, &s).unwrap();
         assert_eq!(load_settings(&d), s);
-        assert_eq!(s.proxy_env(), vec![("qbt_socks_proxy", "socks5://127.0.0.1:1080".to_string())]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn proxy_urls_are_checked() {
-        assert_eq!(SearchSettings::check_proxy(" ").unwrap(), "");
-        assert!(SearchSettings::check_proxy("http://127.0.0.1:8080").is_ok());
-        assert!(SearchSettings::check_proxy("socks5h://proxy.example:1080").is_ok());
-        assert!(SearchSettings::check_proxy("127.0.0.1:8080").is_err());
-        assert!(SearchSettings::check_proxy("ftp://x:1").is_err());
-        assert!(SearchSettings::check_proxy("http://x").is_err(), "要有連接埠");
-        let http = SearchSettings { proxy: "http://p:3128".into(), ..Default::default() };
-        assert_eq!(http.proxy_env().len(), 2);
-    }
 }

@@ -18,7 +18,7 @@ use crate::model::{
     TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots};
+use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots, AutoTrackers, ConnectionLimits, ConnectionSettings, IpFilterSettings};
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareStatus};
 
 const KIB: u64 = 1024;
@@ -202,6 +202,11 @@ struct Inner {
     upload_slots: UploadSlots,
     /// 每個分類自己的分享限制。
     category_limits: std::collections::HashMap<String, ShareLimits>,
+    /// 連線設定：只保存、顯示在設定頁。
+    connection: ConnectionSettings,
+    connection_limits: ConnectionLimits,
+    auto_trackers: AutoTrackers,
+    ip_filter: IpFilterSettings,
 }
 
 /// 檢查分享限制並執行達到後的動作（規則同 qBittorrent，見 `model::share_limits`）。回傳 `true`
@@ -355,6 +360,10 @@ impl Inner {
             share_limits: ShareLimits::GLOBAL_DEFAULT,
             upload_slots: UploadSlots::default(),
             category_limits: Default::default(),
+            connection: ConnectionSettings { port: Some(51413), ..ConnectionSettings::default() },
+            connection_limits: ConnectionLimits::default(),
+            auto_trackers: AutoTrackers::default(),
+            ip_filter: IpFilterSettings::default(),
             peer_protocol: PeerProtocol::default(),
             encryption: EncryptionMode::default(),
             rng: Rng::new(seed),
@@ -911,6 +920,12 @@ impl Inner {
         torrent.snap.seeding_time_secs = 0;
         torrent.snap.stopped = request.stopped;
         torrent.snap.share_limits = request.share_limits;
+        // 同真實後端：自動加到新下載的 tracker。
+        for url in self.auto_trackers.trackers(&[]) {
+            if !torrent.snap.trackers.iter().any(|t| t.url == url) {
+                torrent.snap.trackers.push(crate::model::TrackerEntry { url, ..Default::default() });
+            }
+        }
         torrent.snap.ratio_limit = request.share_limits.resolve(&self.share_limits).ratio.value();
         // 新增前選了檔案：檔案清單換成預覽時看到的那一份，沒勾的設成「不下載」。
         if let Some(selected) = &request.only_files {
@@ -1212,6 +1227,26 @@ impl TorrentBackend for MockBackend {
         Some(self.lock().upload_slots)
     }
 
+    fn listen_port(&self) -> Option<u16> {
+        self.lock().connection.port
+    }
+
+    fn connection_settings(&self) -> Option<ConnectionSettings> {
+        Some(self.lock().connection.clone())
+    }
+
+    fn connection_limits(&self) -> Option<ConnectionLimits> {
+        Some(self.lock().connection_limits)
+    }
+
+    fn auto_trackers(&self) -> Option<AutoTrackers> {
+        Some(self.lock().auto_trackers.clone())
+    }
+
+    fn ip_filter(&self) -> Option<IpFilterSettings> {
+        Some(self.lock().ip_filter.clone())
+    }
+
     fn category_share_limits(&self) -> Option<std::collections::HashMap<String, ShareLimits>> {
         Some(self.lock().category_limits.clone())
     }
@@ -1338,6 +1373,21 @@ impl TorrentBackend for MockBackend {
                 inner.refresh_ratio_limits();
             }
             Command::SetUploadSlots(slots) => inner.upload_slots = slots,
+            Command::SetConnectionLimits(limits) => inner.connection_limits = limits,
+            Command::SetAutoTrackers(auto) => inner.auto_trackers = auto,
+            Command::SetIpFilter(filter) => {
+                if let Some(bad) = filter.banned.iter().find(|ip| crate::ip_filter::parse_ip(ip).is_none()) {
+                    return Err(BackendError::new(format!("「{bad}」不是正確的 IP 位址"), "請一行輸入一個 IPv4 或 IPv6 位址"));
+                }
+                inner.ip_filter = filter;
+            }
+            Command::SetConnectionSettings(settings) => {
+                if settings.port == Some(0) {
+                    return Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字"));
+                }
+                crate::net::set(settings.proxy.clone());
+                inner.connection = ConnectionSettings { max_checking: settings.max_checking.max(1), ..settings };
+            }
             Command::SetGlobalShareLimits(limits) => {
                 inner.share_limits = limits;
                 inner.refresh_ratio_limits();

@@ -296,8 +296,6 @@ pub struct SearchEngine {
     pub dir: Option<PathBuf>,
     pub plugins: Vec<PluginInfo>,
     disabled: BTreeSet<String>,
-    /// 執行外掛時加上的 proxy 環境變數（`storage::SearchSettings::proxy_env`）。
-    pub proxy_env: Vec<(&'static str, String)>,
 }
 
 impl SearchEngine {
@@ -311,7 +309,7 @@ impl SearchEngine {
             }
         }
         let disabled = dir.as_ref().map(|d| load_disabled(d)).unwrap_or_default();
-        let engine = SearchEngine { python: find_python(), dir, plugins: Vec::new(), disabled, proxy_env: Vec::new() };
+        let engine = SearchEngine { python: find_python(), dir, plugins: Vec::new(), disabled };
         (engine, error)
     }
 
@@ -348,7 +346,8 @@ impl SearchEngine {
         let python = self.python.clone();
         let dir = self.dir.clone();
         let disabled = self.disabled.clone();
-        let env = self.proxy_env.clone();
+        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
+        let env = crate::net::current().search_env();
         async move {
             let (Some(python), Some(dir)) = (python, dir) else { return Ok(Vec::new()) };
             let output = tokio::process::Command::new(&python.exe)
@@ -452,7 +451,8 @@ impl SearchEngine {
     pub fn search(&self, plugins: Vec<String>, category: String, pattern: String) -> impl Stream<Item = SearchEvent> + use<> {
         let python = self.python.clone();
         let dir = self.dir.clone();
-        let env = self.proxy_env.clone();
+        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
+        let env = crate::net::current().search_env();
         iced::stream::channel(64, async move |mut output: iced::futures::channel::mpsc::Sender<SearchEvent>| {
             let result = run_search(python, dir, env, plugins, category, pattern, &mut output).await;
             let _ = output.send(SearchEvent::Finished(result)).await;
@@ -463,7 +463,8 @@ impl SearchEngine {
     pub fn download_task(&self, plugin: String, url: String) -> impl std::future::Future<Output = Result<String, String>> + use<> {
         let python = self.python.clone();
         let dir = self.dir.clone();
-        let env = self.proxy_env.clone();
+        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
+        let env = crate::net::current().search_env();
         async move {
             let (Some(python), Some(dir)) = (python, dir) else { return Err("搜尋引擎還沒準備好".to_string()) };
             let output = tokio::process::Command::new(&python.exe)

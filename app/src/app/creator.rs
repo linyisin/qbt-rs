@@ -76,6 +76,8 @@ impl PartialEq for EditorText {
     }
 }
 
+impl Eq for EditorText {}
+
 impl std::fmt::Debug for EditorText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("EditorText").field(&self.0.text()).finish()
