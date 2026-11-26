@@ -24,6 +24,8 @@ pub enum Page {
     Transfers,
     Search,
     Rss,
+    /// 執行紀錄（qBittorrent「檢視 → 執行紀錄」打開的分頁）。
+    Log,
 }
 
 /// feed 列表選到的項目。

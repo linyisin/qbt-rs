@@ -330,9 +330,35 @@ const SCRIPTED: [TorrentState; 18] = [
     TorrentState::MissingFiles,
 ];
 
+/// 示範用的執行紀錄（介面開發與截圖用；位址取自保留給文件使用的網段）。
+fn sample_log() {
+    use crate::log::{add_peer, log_msg, MsgType::*};
+    log_msg("HTTP User-Agent：「qbt-rs/0.1.0」", Info);
+    log_msg("分散式雜湊表（DHT）：開啟", Info);
+    log_msg("區域網路使用者探索（LSD）：開啟", Info);
+    log_msg("使用者交換（PeX）：開啟", Info);
+    log_msg("協定加密：允許加密", Info);
+    log_msg("正在監聽連接埠 51413（只用 TCP）", Normal);
+    log_msg("IP 過濾：已封鎖 231,846 個範圍", Info);
+    log_msg("已新增 torrent「ubuntu-26.10-desktop-amd64.iso」", Normal);
+    log_msg("已更新 RSS feed「https://example.org/rss」，新增 3 篇文章", Normal);
+    log_msg(
+        "無法下載 RSS feed「https://feeds.example.net/anime」：連不上這個網站，請確認網址正確、網路連線正常（connection refused）",
+        Warning,
+    );
+    log_msg("torrent 下載完成「archlinux-2026.11.01-x86_64.iso」", Normal);
+    log_msg("執行外部程式。torrent：「archlinux-2026.11.01-x86_64.iso」，命令：/usr/bin/notify-send 下載完成 archlinux-2026.11.01-x86_64.iso", Normal);
+    log_msg("無法把下載完成的檔案搬到儲存路徑，檔案還在未完成的資料夾（Permission denied）", Critical);
+    log_msg("已手動封鎖使用者「198.51.100.23」", Normal);
+    add_peer("198.51.100.23", false, "");
+    add_peer("203.0.113.77", true, "IP 過濾（連入）");
+    add_peer("192.0.2.140", true, "IP 過濾（連出）");
+}
+
 impl MockBackend {
     /// 預設的假資料：依實際時間自動推進。
     pub fn new(seed: u64, count: usize) -> Self {
+        sample_log();
         MockBackend { inner: Mutex::new(Inner::generate(seed, count)), auto_advance: true }
     }
 
