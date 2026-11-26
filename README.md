@@ -128,6 +128,12 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **內容配置與停止條件**（2026-11-27；對照 qBittorrent `TorrentContentLayout`、`Torrent::StopCondition`）：新增對話框多了「內容配置」與「停止條件」，預設值在「設定 → 下載」。
+  - **內容配置**：原始（多檔案的 torrent 放在以它命名的資料夾）、建立子資料夾（單一檔案的也放進資料夾，名稱是檔名去掉副檔名，同 qBittorrent `addRootFolder`）、不建立子資料夾（多檔案的直接放在儲存路徑）。fork 新增 `AddTorrentOptions::content_layout`；`ManagedTorrent::content_root` 從實際的位置判斷 torrent 自己的資料夾，所以儲存路徑的顯示與「搬移儲存位置」在三種配置下都正確，重新啟動後也是。
+  - **停止條件**：無、收到 metadata 時、檔案檢查完成時。「收到 metadata 時」：librqbit 新增磁力連結時會先拿到 metadata 才加入，所以等於加入後不要開始；.torrent 檔沒有這個選項（同 qBittorrent：已經有 metadata 時拿掉，預設是它的話改成不開始）。「檔案檢查完成時」：第一次檢查完就停止，並寫進執行紀錄。「加入後立即開始」沒勾時停止條件停用。
+  - **順帶修正**：單一檔案的 torrent（和不建立子資料夾的）儲存路徑原本會多一個結尾的斜線（`…/下載/`）。
+  - **和 qBittorrent 不同**：資料夾名稱只去掉最後一個副檔名（`a.tar.gz` 變 `a.tar`；qBittorrent 用 MIME 資料庫，會變 `a`）。「檔案檢查完成時」等待中的狀態只在這次執行有效，重新啟動前還沒檢查完的不會停止。如果儲存路徑剛好以單一檔案的檔名（去掉副檔名）結尾，會被當成「建立子資料夾」。
+  - **測試**：fork 的 `tests/e2e_content_layout.rs`（單一／多檔案 × 三種配置的位置與儲存路徑、兩種配置的搬移）；引擎整合（不建立子資料夾、檢查完就停止、.torrent 檔的「收到 metadata 時」）；設定的存取；新增對話框的預設值與送出。截圖確認過深淺色主題。
 - [x] **Tracker 分頁的編輯**（2026-11-26；對照 qBittorrent `TrackerListWidget`、`TrackersAdditionDialog`）：
   - **選取**：Tracker 分頁的列可以選取（點一下、Ctrl／Shift 多選）；分頁有焦點時 ↑↓／Home／End 移動、Shift 延伸（←→ 照樣切換分頁）。使用者分頁和 Tracker 分頁共用同一套選取邏輯（`ListSelection`）。
   - **選單**（右鍵或 Menu 鍵／Shift+F10）：「新增 tracker…」；有選取時「編輯 tracker 網址…」（F2）、「移除 tracker」（Delete，同 qBittorrent 不另外確認）、「複製 tracker 網址」（Ctrl+C）；torrent 沒有停止時「對選取的 tracker 強制重新宣告」與「對全部強制重新宣告」。沒有 tracker 的 torrent 也可以按右鍵新增。

@@ -335,6 +335,8 @@ impl App {
                             stopped: false,
                             only_files: None,
                             share_limits,
+                            content_layout: None,
+                            stop_condition: None,
                         };
                         self.run(Command::Add(request));
                     }

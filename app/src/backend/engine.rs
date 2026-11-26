@@ -407,6 +407,8 @@ struct State {
     trackers_applied: HashSet<String>,
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     downloads: DownloadSettings,
+    /// 停止條件是「檔案檢查完成時」、還在等第一次檢查完的 torrent。
+    stop_after_check: HashSet<String>,
     /// 剛加入、還要執行「加入時」外部程式的 torrent（等下一次輪詢有完整的資料再執行）。
     run_on_added: Vec<String>,
 }
@@ -545,8 +547,22 @@ impl Shared {
                 .collect(),
             without_extension: downloads.exclude_no_extension,
         });
+        // 停止條件（qBittorrent `TorrentImpl::setStopCondition`）：「收到 metadata 時」在這裡等於加入後
+        // 不要開始（librqbit 新增磁力連結時會先拿到 metadata 才加入）；「檔案檢查完成時」在輪詢時處理。
+        let stop_condition = if request.stopped {
+            crate::backend::StopCondition::None
+        } else {
+            request.stop_condition.unwrap_or(downloads.stop_condition)
+        };
+        let stopped = request.stopped || stop_condition == crate::backend::StopCondition::MetadataReceived;
+        let content_layout = match request.content_layout.unwrap_or(downloads.content_layout) {
+            crate::backend::ContentLayout::Original => librqbit::ContentLayout::Original,
+            crate::backend::ContentLayout::Subfolder => librqbit::ContentLayout::Subfolder,
+            crate::backend::ContentLayout::NoSubfolder => librqbit::ContentLayout::NoSubfolder,
+        };
         let options = AddTorrentOptions {
-            paused: request.stopped,
+            paused: stopped,
+            content_layout,
             save_path,
             trackers: (!extra_trackers.is_empty()).then_some(extra_trackers),
             excluded_file_names,
@@ -556,7 +572,6 @@ impl Shared {
             ..AddTorrentOptions::default()
         };
         let category = request.category.trim().to_string();
-        let stopped = request.stopped;
         let share_limits = request.share_limits;
         let tags: BTreeSet<String> = request.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
         // 加入後刪除 .torrent 檔（qBittorrent `TorrentFileGuard`；只刪副檔名是 .torrent 的檔案）。
@@ -614,6 +629,9 @@ impl Shared {
             state.save_meta(&hash);
             state.reload_labels();
             crate::log::log_msg(format!("已新增 torrent「{}」", handle.name().unwrap_or_else(|| hash.clone())), crate::log::MsgType::Normal);
+            if stop_condition == crate::backend::StopCondition::FilesChecked {
+                state.stop_after_check.insert(hash.clone());
+            }
             if state.downloads.run_on_added_enabled {
                 state.run_on_added.push(hash);
             }
@@ -892,6 +910,7 @@ impl LibrqbitBackend {
             trackers_applied: HashSet::new(),
             downloads,
             run_on_added: Vec::new(),
+            stop_after_check: HashSet::new(),
         };
         state.reload_labels();
 
@@ -1064,6 +1083,20 @@ impl LibrqbitBackend {
             }
 
             let stats = handle.stats();
+            // 停止條件「檔案檢查完成時」：第一次檢查完（不再是 Initializing）就停止（qBittorrent
+            // `handleTorrentChecked`）。
+            if state.stop_after_check.contains(&hash) && !matches!(stats.state, TorrentStatsState::Initializing { .. }) {
+                state.stop_after_check.remove(&hash);
+                if let Some(meta) = state.meta.get_mut(&hash) {
+                    meta.user_stopped = Some(true);
+                    meta.forced = false;
+                }
+                state.save_meta(&hash);
+                crate::log::log_msg(
+                    format!("檔案檢查完成，依停止條件停止 torrent「{}」", handle.name().unwrap_or_else(|| hash.clone())),
+                    crate::log::MsgType::Normal,
+                );
+            }
             // 累計啟用與做種時間（只在引擎真的在跑的時候算）。
             if let (Some(tick), TorrentStatsState::Live) = (tick, &stats.state) {
                 if let Some(meta) = state.meta.get_mut(&hash) {
@@ -1927,6 +1960,8 @@ fn load_download_settings(store: Option<&MetadataStore>, download_dir: &std::pat
         use_download_path: flag("download_path_enabled", d.use_download_path),
         download_path,
         add_stopped: flag("add_stopped", d.add_stopped),
+        content_layout: store.setting::<u8>("content_layout").map(crate::backend::ContentLayout::from_code).unwrap_or_default(),
+        stop_condition: store.setting::<u8>("stop_condition").map(crate::backend::StopCondition::from_code).unwrap_or_default(),
         show_add_dialog: flag("show_add_dialog", d.show_add_dialog),
         delete_torrent_file: store.setting::<u8>("torrent_file_delete").map(TorrentFileDelete::from_code).unwrap_or_default(),
         excluded_enabled: flag("excluded_names_enabled", d.excluded_enabled),
@@ -1948,6 +1983,8 @@ fn save_download_settings(store: &mut MetadataStore, d: &DownloadSettings) -> Re
     store.set_setting("download_path_enabled", u8::from(d.use_download_path))?;
     store.set_setting("download_path", &d.download_path)?;
     store.set_setting("add_stopped", u8::from(d.add_stopped))?;
+    store.set_setting("content_layout", d.content_layout.to_code())?;
+    store.set_setting("stop_condition", d.stop_condition.to_code())?;
     store.set_setting("show_add_dialog", u8::from(d.show_add_dialog))?;
     store.set_setting("torrent_file_delete", d.delete_torrent_file.to_code())?;
     store.set_setting("excluded_names_enabled", u8::from(d.excluded_enabled))?;
@@ -3153,6 +3190,8 @@ mod tests {
             excluded_names: vec!["*.nfo".into(), "sample".into()],
             delete_torrent_file: TorrentFileDelete::Always,
             run_on_finished: "notify-send \"%N\"".into(),
+            content_layout: crate::backend::ContentLayout::NoSubfolder,
+            stop_condition: crate::backend::StopCondition::FilesChecked,
             ..d
         };
         save_download_settings(&mut store, &changed).unwrap();
@@ -3427,6 +3466,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let done = wait_for("完成後搬到儲存路徑", 30, || {
@@ -3468,6 +3509,82 @@ mod tests {
             backend.execute(Command::AddPeers { id: id.clone(), peers: vec![closed] }).err()
         });
         assert!(error.message().contains("沒有在執行"));
+    }
+
+    /// 內容配置與停止條件（qBittorrent 的同名選項）：不建立子資料夾的多檔案 torrent 直接放在儲存路徑；
+    /// 「檔案檢查完成時」檢查完就停止；「收到 metadata 時」對 .torrent 檔等於加入後不要開始。不連網路。
+    #[test]
+    fn content_layout_and_stop_conditions() {
+        use crate::backend::{ContentLayout, StopCondition};
+        let root = TempDir::new("engine-layout");
+        let save = root.0.join("下載");
+        let source = root.0.join("來源").join("合集");
+        std::fs::create_dir_all(&source).unwrap();
+        let content: Vec<u8> = (0..128 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(source.join("一.bin"), &content).unwrap();
+        std::fs::write(source.join("二.bin"), &content).unwrap();
+        // 不建立子資料夾：檔案直接放在儲存路徑，事先放好讓檢查直接通過。
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(save.join("一.bin"), &content).unwrap();
+        std::fs::write(save.join("二.bin"), &content).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let torrent_bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(64 * 1024) };
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("合集.torrent");
+        std::fs::write(&torrent_path, &torrent_bytes).unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: save.clone(),
+            data_dir: root.0.join("資料"),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        let add = |layout, stop| {
+            backend.execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: false,
+                only_files: None,
+                share_limits: Default::default(),
+                content_layout: Some(layout),
+                stop_condition: Some(stop),
+            }))
+        };
+        let current = || backend.shared.lock().snapshots.values().next().map(|(t, _)| t.clone());
+
+        add(ContentLayout::NoSubfolder, StopCondition::FilesChecked).unwrap();
+        let t = wait_for("檢查完就停止", 30, || {
+            backend.poll(0);
+            current().filter(|t| t.stopped && t.progress >= 1.0)
+        });
+        assert_eq!(t.save_path, save.display().to_string());
+        assert!(!save.join("合集").exists(), "不建立子資料夾");
+        assert!(
+            crate::log::messages(None).iter().any(|m| m.text.contains("依停止條件停止")),
+            "寫進執行紀錄"
+        );
+        backend.execute(Command::Remove { ids: vec![t.id.clone()], delete_files: false }).unwrap();
+        wait_for("移除", 10, || {
+            backend.poll(0);
+            current().is_none().then_some(())
+        });
+
+        // 「收到 metadata 時」：.torrent 檔已經有 metadata，加入後就是停止的。
+        add(ContentLayout::NoSubfolder, StopCondition::MetadataReceived).unwrap();
+        let t = wait_for("加入就停止", 30, || {
+            backend.poll(0);
+            current()
+        });
+        assert!(t.stopped);
     }
 
     /// 不連網路：用本機檔案做一個 torrent，加進引擎，確認它會檢查現有的檔案並開始做種，
@@ -3515,6 +3632,8 @@ mod tests {
             stopped: false,
             only_files: None,
             share_limits: Default::default(),
+            content_layout: None,
+            stop_condition: None,
         }));
         assert!(bad.unwrap_err().message().contains('請'));
 
@@ -3527,6 +3646,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
 
@@ -3665,6 +3786,8 @@ mod tests {
                     stopped: false,
                     only_files: None,
                     share_limits: Default::default(),
+                    content_layout: None,
+                    stop_condition: None,
                 }))
                 .unwrap();
         }
@@ -3743,6 +3866,8 @@ mod tests {
                     stopped: false,
                     only_files: None,
                     share_limits: Default::default(),
+                    content_layout: None,
+                    stop_condition: None,
                 }))
                 .unwrap();
             let id = wait_for("加入", 20, || {
@@ -3842,6 +3967,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
@@ -3998,6 +4125,8 @@ mod tests {
                     stopped: false,
                     only_files: None,
                     share_limits: Default::default(),
+                    content_layout: None,
+                    stop_condition: None,
                 }))
                 .unwrap();
         }
@@ -4188,6 +4317,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let t = wait_for("新增", 30, || backend.poll(0).changed.into_iter().find(|t| t.name == "清單測試.bin"));
@@ -4247,6 +4378,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let seeding = wait_for("找到現有的檔案並做種", 30, || {
@@ -4328,6 +4461,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let started = Instant::now();
@@ -4566,6 +4701,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
 
@@ -4704,6 +4841,8 @@ mod tests {
                 stopped: true,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         // 個別下載限速（小於一個 16 KiB 區塊也要能下載，fork 的 Limits 分次取得額度）。
@@ -4809,6 +4948,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
         };
         add(&torrent_path).unwrap();
@@ -4963,6 +5104,8 @@ mod tests {
                 stopped: false,
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let done = wait_for("從 HTTP 來源下載完成", 60, || {
@@ -5053,6 +5196,8 @@ mod tests {
                 stopped: false,
                 only_files: Some(keep.clone()),
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));

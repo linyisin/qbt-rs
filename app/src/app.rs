@@ -42,7 +42,7 @@ use crate::backend::mock::MockBackend;
 use crate::backend::{
     AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, IpFilterSettings, ProxyKind,
     ProxySettings, ConnectionSettings, EncryptionMode, PeerProtocol,
-    DownloadSettings, QueueSettings, Revision, ScheduleDays, SpeedSettings, TorrentBackend, TorrentFileDelete, TorrentPreview,
+    ContentLayout, DownloadSettings, QueueSettings, StopCondition, Revision, ScheduleDays, SpeedSettings, TorrentBackend, TorrentFileDelete, TorrentPreview,
     UploadSlots,
 };
 use crate::format::{self, UnitSystem};
@@ -322,6 +322,9 @@ pub struct AddForm {
     pub save_path: String,
     pub category: String,
     pub start: bool,
+    /// 內容配置與停止條件（預設是設定裡的值）。
+    pub content_layout: ContentLayout,
+    pub stop_condition: StopCondition,
     /// 檔案清單（讀取之後才能選要下載哪些檔案；沒讀取就下載全部）。
     pub preview: PreviewState,
     /// 每次讀取加一；結果回來時比對，來源改過之後的舊結果就丟掉。
@@ -489,6 +492,8 @@ pub struct DownloadsForm {
     pub use_download_path: bool,
     pub download_path: String,
     pub add_stopped: bool,
+    pub content_layout: ContentLayout,
+    pub stop_condition: StopCondition,
     pub show_add_dialog: bool,
     pub delete_torrent_file: TorrentFileDelete,
     pub excluded_enabled: bool,
@@ -508,6 +513,8 @@ impl DownloadsForm {
             use_download_path: d.use_download_path,
             download_path: d.download_path.clone(),
             add_stopped: d.add_stopped,
+            content_layout: d.content_layout,
+            stop_condition: d.stop_condition,
             show_add_dialog: d.show_add_dialog,
             delete_torrent_file: d.delete_torrent_file,
             excluded_enabled: d.excluded_enabled,
@@ -526,6 +533,8 @@ impl DownloadsForm {
             use_download_path: self.use_download_path,
             download_path: self.download_path.trim().to_string(),
             add_stopped: self.add_stopped,
+            content_layout: self.content_layout,
+            stop_condition: self.stop_condition,
             show_add_dialog: self.show_add_dialog,
             delete_torrent_file: self.delete_torrent_file,
             excluded_enabled: self.excluded_enabled,
@@ -546,6 +555,8 @@ pub enum DownloadsChange {
     UseDownloadPath(bool),
     DownloadPath(String),
     AddStopped(bool),
+    ContentLayout(ContentLayout),
+    StopCondition(StopCondition),
     ShowAddDialog(bool),
     /// 「加入後刪除 .torrent 檔」。
     DeleteTorrentFile(bool),
@@ -1010,6 +1021,8 @@ pub enum Message {
     DialogSavePath(String),
     DialogCategory(String),
     DialogStart(bool),
+    DialogContentLayout(ContentLayout),
+    DialogStopCondition(StopCondition),
     DialogDeleteFiles(bool),
     DialogValue(String),
     /// 讀取新增對話框裡那個來源的檔案清單。
@@ -1432,6 +1445,8 @@ impl App {
                 stopped: downloads.as_ref().is_some_and(|d| d.add_stopped),
                 only_files: None,
                 share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
             };
             if let Err(error) = app.backend.execute(Command::Add(request)) {
                 app.report(&error);
@@ -2027,6 +2042,16 @@ impl App {
                     form.start = start;
                 }
             }
+            Message::DialogContentLayout(layout) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.content_layout = layout;
+                }
+            }
+            Message::DialogStopCondition(condition) => {
+                if let Some(Dialog::AddLink(form) | Dialog::AddFile(form)) = &mut self.dialog {
+                    form.stop_condition = condition;
+                }
+            }
             Message::DialogDeleteFiles(delete) => {
                 if let Some(Dialog::ConfirmRemove { delete_files, .. }) = &mut self.dialog {
                     *delete_files = delete;
@@ -2117,6 +2142,8 @@ impl App {
                         DownloadsChange::UseDownloadPath(v) => form.use_download_path = v,
                         DownloadsChange::DownloadPath(v) => form.download_path = v,
                         DownloadsChange::AddStopped(v) => form.add_stopped = v,
+                        DownloadsChange::ContentLayout(v) => form.content_layout = v,
+                        DownloadsChange::StopCondition(v) => form.stop_condition = v,
                         DownloadsChange::ShowAddDialog(v) => form.show_add_dialog = v,
                         DownloadsChange::DeleteTorrentFile(v) => {
                             form.delete_torrent_file = if v { TorrentFileDelete::IfAdded } else { TorrentFileDelete::Never }
@@ -3477,14 +3504,23 @@ impl App {
     }
 
     pub fn new_add_dialog(&self, link: bool) -> Dialog {
-        let form = AddForm {
+        let downloads = self.backend.download_settings();
+        let mut form = AddForm {
             source: String::new(),
             save_path: self.backend.default_save_path(),
             category: self.filter.category.clone().unwrap_or_default(),
             // 「加入後不要開始下載」（qBittorrent `AddTorrentStopped`）是對話框的預設值。
-            start: !self.backend.download_settings().is_some_and(|d| d.add_stopped),
+            start: !downloads.as_ref().is_some_and(|d| d.add_stopped),
+            content_layout: downloads.as_ref().map(|d| d.content_layout).unwrap_or_default(),
+            stop_condition: downloads.as_ref().map(|d| d.stop_condition).unwrap_or_default(),
             ..AddForm::default()
         };
+        // 同 qBittorrent `AddNewTorrentDialog`：已經有 metadata（.torrent 檔）時沒有「收到 metadata 時」，
+        // 預設是它的話改成加入後不要開始。
+        if !link && form.stop_condition == StopCondition::MetadataReceived {
+            form.start = false;
+            form.stop_condition = StopCondition::None;
+        }
         if link {
             Dialog::AddLink(form)
         } else {
@@ -3553,6 +3589,8 @@ impl App {
                     stopped: !form.start,
                     only_files,
                     share_limits: Default::default(),
+                    content_layout: Some(form.content_layout),
+                    stop_condition: Some(if form.start { form.stop_condition } else { StopCondition::None }),
                 }))
             }
             Dialog::ConfirmRemove { ids, delete_files } => {
@@ -5574,6 +5612,37 @@ mod tests {
         // 關閉分頁：回到傳輸。
         let _ = app.update(Message::Log(LogMessage::Toggle));
         assert_eq!(app.page, Page::Transfers);
+    }
+
+    #[test]
+    fn add_dialog_content_layout_and_stop_condition() {
+        let mut app = app(3);
+        let d = app.backend.download_settings().unwrap();
+        app.backend
+            .execute(Command::SetDownloadSettings(DownloadSettings {
+                content_layout: ContentLayout::Subfolder,
+                stop_condition: StopCondition::MetadataReceived,
+                ..d
+            }))
+            .unwrap();
+        // 連結：照設定的預設值。
+        let Dialog::AddLink(form) = app.new_add_dialog(true) else { panic!() };
+        assert_eq!((form.content_layout, form.stop_condition, form.start), (ContentLayout::Subfolder, StopCondition::MetadataReceived, true));
+        // .torrent 檔已經有 metadata：沒有「收到 metadata 時」，改成加入後不要開始（同 qBittorrent）。
+        let Dialog::AddFile(form) = app.new_add_dialog(false) else { panic!() };
+        assert_eq!((form.stop_condition, form.start), (StopCondition::None, false));
+
+        // 送出：不開始時停止條件不算。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_add_dialog(true))));
+        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()));
+        let _ = app.update(Message::DialogContentLayout(ContentLayout::NoSubfolder));
+        let _ = app.update(Message::DialogStopCondition(StopCondition::FilesChecked));
+        let _ = app.update(Message::DialogStart(false));
+        let Some(Dialog::AddLink(form)) = &app.dialog else { panic!() };
+        assert_eq!(form.content_layout, ContentLayout::NoSubfolder);
+        assert_eq!(form.stop_condition, StopCondition::FilesChecked, "選擇還在，只是送出時不算");
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
     }
 
     #[test]
