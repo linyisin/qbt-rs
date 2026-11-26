@@ -49,6 +49,45 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
             vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         ),
         Dialog::ConfirmRssRemove { path } => confirm_rss_remove(app, path),
+        Dialog::AddTrackers { text, list_url, downloading, .. } => frame(
+            "新增 tracker",
+            column![
+                label("要新增的 tracker（一行一個）"),
+                iced::widget::text_editor(&text.0)
+                    .id(iced::widget::Id::new(DIALOG_INPUT_ID))
+                    .placeholder("udp://tracker.example.org:6969/announce")
+                    .on_action(Message::AddTrackersText)
+                    .font(theme::FONT_MONO)
+                    .size(size::TEXT_TABLE)
+                    .padding([size::SPACE_1, size::SPACE_2])
+                    .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
+                    .style(theme::text_area),
+                labeled(
+                    "從網址下載 tracker 清單（µTorrent 相容格式）",
+                    row![
+                        input("https://example.org/trackers.txt", list_url, Message::AddTrackersListUrl, false),
+                        secondary_button(
+                            if *downloading { "下載中…" } else { "下載清單" },
+                            (!*downloading && !list_url.trim().is_empty()).then_some(Message::AddTrackersDownload),
+                        ),
+                    ]
+                    .spacing(size::SPACE_2)
+                    .align_y(Alignment::Center)
+                    .into(),
+                ),
+                note("支援 http://、https://、udp://。已經在清單裡的不會重複加入。"),
+            ]
+            .spacing(size::SPACE_2)
+            .into(),
+            vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("新增", Some(Message::DialogSubmit))],
+        ),
+        Dialog::EditTracker { value, .. } => frame(
+            "編輯 tracker",
+            column![labeled("Tracker 網址", input("udp://tracker.example.org:6969/announce", value, Message::EditTrackerValue, true))]
+                .spacing(size::SPACE_2)
+                .into(),
+            vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
+        ),
         Dialog::ConfirmBanPeers { ips } => frame(
             "永久封鎖使用者",
             column![

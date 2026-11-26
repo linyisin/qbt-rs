@@ -1520,6 +1520,33 @@ impl TorrentBackend for MockBackend {
                 (inner.session.download_limit, inner.session.upload_limit) =
                     if enabled { (s.alt_download, s.alt_upload) } else { (s.download, s.upload) };
             }
+            Command::AddTrackers { id, urls } => {
+                let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
+                inner.modify(&[id], |t| {
+                    for url in &urls {
+                        if !t.snap.trackers.iter().any(|e| e.url == *url) {
+                            t.snap.trackers.push(crate::model::TrackerEntry { url: url.clone(), ..Default::default() });
+                        }
+                    }
+                });
+            }
+            Command::EditTracker { id, old, new } => {
+                let new = crate::backend::parse_tracker_url(&new)?;
+                let t = inner.find(&id).ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了"))?;
+                let mut list: Vec<String> = t.snap.trackers.iter().map(|e| e.url.clone()).collect();
+                crate::backend::engine::edit_tracker_in(&mut list, &old, new.clone())?;
+                inner.modify(&[id], |t| {
+                    if let Some(e) = t.snap.trackers.iter_mut().find(|e| e.url == old) {
+                        *e = crate::model::TrackerEntry { url: new.clone(), tier: e.tier, ..Default::default() };
+                    }
+                });
+            }
+            Command::RemoveTrackers { id, urls } => inner.modify(&[id], |t| t.snap.trackers.retain(|e| !urls.contains(&e.url))),
+            Command::ReannounceTrackers { id, urls } => inner.modify(&[id], |t| {
+                for e in t.snap.trackers.iter_mut().filter(|e| urls.contains(&e.url)) {
+                    e.updating = true;
+                }
+            }),
             Command::BanPeers(ips) => {
                 inner.revision += 1;
                 for ip in ips {

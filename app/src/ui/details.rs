@@ -450,8 +450,9 @@ fn tracker_status(state: TrackerState, updating: bool) -> (Icon, IconTone, &'sta
     }
 }
 
-fn trackers<'a>(_app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
+fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
     let c = TRACKER_COLUMNS;
+    let focused = app.focus == crate::app::FocusArea::Details;
     let rows = t
         .trackers
         .iter()
@@ -464,7 +465,11 @@ fn trackers<'a>(_app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
             let status_cell =
                 row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center);
             let secs = |s: Option<u64>| s.map(format::format_duration).unwrap_or_else(|| format::NO_DATA.to_string());
-            table_row(vec![
+            // 可以選取（多選同 qBittorrent）；右鍵先選取，再由外層的 ContextMenu 開選單。
+            let key = tr.url.clone();
+            let selected = app.tracker_list.selected.contains(&key);
+            let cursor = focused && app.tracker_list.anchor.as_ref() == Some(&key);
+            let cells = vec![
                 text_cell(c[0], tr.url.clone(), false),
                 text_cell(c[1], tr.tier.to_string(), true),
                 cell(c[2], status_cell.into()),
@@ -475,10 +480,21 @@ fn trackers<'a>(_app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
                 text_cell(c[7], if tr.message.is_empty() { String::new() } else { tr.message.clone() }, false),
                 text_cell(c[8], secs(tr.next_announce_secs), true),
                 text_cell(c[9], secs(tr.min_announce_secs), true),
-            ])
+            ];
+            iced::widget::mouse_area(
+                button(Row::with_children(cells))
+                    .padding(0)
+                    .style(theme::table_row(selected, cursor))
+                    .on_press(Message::TrackerPressed(key.clone())),
+            )
+            .on_right_press(Message::TrackerRightPressed(key))
+            .into()
         })
         .collect();
-    table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）")
+    let body = table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）。按右鍵可以新增。");
+    iced_aw::ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Trackers))
+        .style(theme::context_menu)
+        .into()
 }
 
 // ───────────────────────────── HTTP 來源 ─────────────────────────────
@@ -633,8 +649,8 @@ fn peers(app: &App) -> Element<'_, Message> {
             ]);
             // 可以選取（同 qBittorrent 的 ExtendedSelection）；右鍵先選取，再由外層的 ContextMenu 開選單。
             let key = p.address();
-            let selected = app.peer_selection.contains(&key);
-            let cursor = focused && app.peer_anchor.as_ref() == Some(&key);
+            let selected = app.peer_list.selected.contains(&key);
+            let cursor = focused && app.peer_list.anchor.as_ref() == Some(&key);
             iced::widget::mouse_area(
                 button(Row::with_children(cells))
                     .padding(0)

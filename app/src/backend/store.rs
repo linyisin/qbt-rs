@@ -19,7 +19,7 @@ use super::BackendError;
 use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -77,6 +77,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE categories ADD COLUMN share_limit_action INTEGER NOT NULL DEFAULT -1;",
     // 第 8 版：未完成時放在另一個路徑的 torrent，完成後要搬去的儲存路徑。
     "ALTER TABLE torrents ADD COLUMN move_on_finish TEXT;",
+    // 第 9 版：使用者改過的 tracker 清單（一行一個；NULL 表示用 torrent 檔裡的）。
+    "ALTER TABLE torrents ADD COLUMN trackers TEXT;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -126,6 +128,8 @@ pub struct TorrentMeta {
     pub last_activity: Option<i64>,
     /// 下載完成後要搬去的儲存路徑（未完成時放在另一個路徑；qBittorrent 的 download path）。
     pub move_on_finish: Option<String>,
+    /// 使用者改過的 tracker 清單（librqbit 重新啟動時用 torrent 檔裡的）；`None` 表示沒改過。
+    pub trackers: Option<Vec<String>>,
 }
 
 /// 分享率上限存成 qBittorrent 的數字：-2 預設、-1 不限制。
@@ -270,7 +274,7 @@ impl MetadataStore {
                         download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                         sequential, first_last_piece, super_seeding,
                         ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action,
-                        last_activity, move_on_finish
+                        last_activity, move_on_finish, trackers
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -309,6 +313,9 @@ impl MetadataStore {
                         },
                         last_activity: r.get(24)?,
                         move_on_finish: r.get(25)?,
+                        trackers: r
+                            .get::<_, Option<String>>(26)?
+                            .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()),
                     },
                 ))
             })
@@ -337,9 +344,9 @@ impl MetadataStore {
                                    download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                                    sequential, first_last_piece, super_seeding,
                                    ratio_limit, seeding_time_limit, inactive_seeding_time_limit,
-                                   share_limits_mode, share_limit_action, last_activity, move_on_finish)
+                                   share_limits_mode, share_limit_action, last_activity, move_on_finish, trackers)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, ?26)
+                     ?23, ?24, ?25, ?26, ?27)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
@@ -353,7 +360,8 @@ impl MetadataStore {
                 ratio_limit = excluded.ratio_limit, seeding_time_limit = excluded.seeding_time_limit,
                 inactive_seeding_time_limit = excluded.inactive_seeding_time_limit,
                 share_limits_mode = excluded.share_limits_mode, share_limit_action = excluded.share_limit_action,
-                last_activity = excluded.last_activity, move_on_finish = excluded.move_on_finish",
+                last_activity = excluded.last_activity, move_on_finish = excluded.move_on_finish,
+                trackers = excluded.trackers",
             params![
                 info_hash,
                 meta.name_override,
@@ -380,7 +388,8 @@ impl MetadataStore {
                 meta.share_limits.mode.to_code(),
                 meta.share_limits.action.to_code(),
                 meta.last_activity,
-                meta.move_on_finish
+                meta.move_on_finish,
+                meta.trackers.as_ref().map(|list| list.join("\n"))
             ],
         )
         .map_err(db_error)?;
@@ -616,6 +625,7 @@ mod tests {
             },
             last_activity: Some(1_763_000_100),
             move_on_finish: Some("/資料/完成".into()),
+            trackers: Some(vec!["udp://tracker.example.org:6969/announce".into(), "https://t.example.net/announce".into()]),
         }
     }
 

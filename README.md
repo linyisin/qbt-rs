@@ -128,6 +128,14 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **Tracker 分頁的編輯**（2026-11-26；對照 qBittorrent `TrackerListWidget`、`TrackersAdditionDialog`）：
+  - **選取**：Tracker 分頁的列可以選取（點一下、Ctrl／Shift 多選）；分頁有焦點時 ↑↓／Home／End 移動、Shift 延伸（←→ 照樣切換分頁）。使用者分頁和 Tracker 分頁共用同一套選取邏輯（`ListSelection`）。
+  - **選單**（右鍵或 Menu 鍵／Shift+F10）：「新增 tracker…」；有選取時「編輯 tracker 網址…」（F2）、「移除 tracker」（Delete，同 qBittorrent 不另外確認）、「複製 tracker 網址」（Ctrl+C）；torrent 沒有停止時「對選取的 tracker 強制重新宣告」與「對全部強制重新宣告」。沒有 tracker 的 torrent 也可以按右鍵新增。
+  - **新增 tracker**：一行一個，也可以輸入網址下載 µTorrent 相容的清單（用「一般用途」的 proxy 設定），接在現有內容後面。只接受 http://、https://、udp://（引擎支援的），已經有的不重複加入。**編輯**：新網址已經在清單裡時不改（同 qBittorrent）。
+  - **引擎**：fork 新增 `Session::set_trackers`、`reannounce_trackers` 與 `ManagedTorrent::trackers`。執行中新增的 tracker 馬上開始宣告（原本沒有 tracker 的 torrent 也會另外開始），移除的在下一次宣告前停止、馬上從清單消失；重新宣告可以只針對選取的 tracker。
+  - **保存**：librqbit 重新啟動時用 torrent 檔裡的 tracker，所以改過的清單存在 SQLite（資料庫第 9 版），啟動後再設定一次（同 HTTP 來源）。改動也寫進執行紀錄。
+  - **和 qBittorrent 不同**：引擎不分層級（qBittorrent 用空行分層級），新增的都在同一層；沒有 DHT／PeX／LSD 那三列。重新啟動後，原本 torrent 檔裡、已經被移除的 tracker 在改回清單前可能先宣告一次。
+  - **測試**：fork 的 `tests/e2e_edit_trackers.rs`（本機假 tracker：執行中新增並靠它下載完成、再新增一個、只對選取的重新宣告、移除後不再宣告、加回來）；引擎整合（新增、格式錯誤、編輯成重複的、移除，重新啟動後還是改過的清單）；App 的選取、鍵盤、選單內容（停止時沒有重新宣告）、F2 編輯、Delete 移除、新增對話框的驗證與下載清單。截圖確認過深淺色主題。
 - [x] **保存介面設定**（2026-11-26；對照 qBittorrent 存在 qBittorrent.ini 的介面設定）：原本主題、單位、工具列等每次啟動都回到預設，現在存在資料資料夾的 `ui.json`（`ui_state.rs`），下次啟動還原。
   - **保存的項目**：主題、大小單位、減少動態效果、工具列／狀態列／篩選側欄／詳細面板的顯示、關閉視窗縮到通知區域、執行紀錄的「顯示」與訊息類型、列表的欄寬與顯示的欄、排序（主要與次要）、列表與詳細面板的比例、詳細面板的分頁、視窗大小。
   - **時機**：每秒檢查一次，有變才寫；結束程式前也會寫。先寫暫存檔再改名，不會留下寫到一半的檔案。

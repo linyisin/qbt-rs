@@ -52,7 +52,7 @@ const USAGE: &str = "\
   --select <列>           啟動時選取第幾列（從 0 起算）
   --tab <general|trackers|peers|http|content|speed>
                           詳細面板一開始顯示的分頁（預設用上次的分頁）
-  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category|peers>
+  --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category|peers|trackers>
                           啟動時開啟這個選單（除錯用）
   --page <transfers|search|rss|log>
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
@@ -171,8 +171,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "rss-article" => MenuId::RssArticle,
                     "category" => MenuId::Category,
                     "peers" => MenuId::Peers,
+                    "trackers" => MenuId::Trackers,
                     other => {
-                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article、category 或 peers"))
+                        return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article、category、peers 或 trackers"))
                     }
                 });
             }
