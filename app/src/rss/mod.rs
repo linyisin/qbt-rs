@@ -268,6 +268,8 @@ impl Rss {
         let data = match result {
             Ok(data) => data,
             Err(error) => {
+                // 同 qBittorrent `Feed::handleDownloadFinished`。
+                crate::log::log_msg(format!("無法下載 RSS feed「{feed_url}」：{}", error.message), crate::log::MsgType::Warning);
                 self.session.fail(uid, error.message);
                 return (Vec::new(), None);
             }
@@ -277,7 +279,13 @@ impl Rss {
         let max = self.max_articles();
         let outcome = self.session.apply_result(uid, parsed, max, now);
         if let (Some(error), Some(feed)) = (parse_error, self.session.feed_mut(uid)) {
+            crate::log::log_msg(format!("無法解析 RSS feed「{feed_url}」：{error}"), crate::log::MsgType::Warning);
             feed.error = Some(format!("這個網址的內容不是有效的 RSS／Atom feed，請確認網址（{error}）"));
+        } else {
+            crate::log::log_msg(
+                format!("已更新 RSS feed「{feed_url}」，新增 {} 篇文章", outcome.new_articles.len()),
+                crate::log::MsgType::Normal,
+            );
         }
         let mut save_error = None;
         if outcome.renamed_to.is_some() {
@@ -288,6 +296,13 @@ impl Rss {
         } else {
             Vec::new()
         };
+        for add in &adds {
+            // 同 qBittorrent `AutoDownloader::processJob`。
+            crate::log::log_msg(
+                format!("RSS 文章「{}」符合規則「{}」，正在新增 torrent", add.title, add.rule),
+                crate::log::MsgType::Normal,
+            );
+        }
         if let Err(e) = self.save_feed(uid) {
             save_error.get_or_insert(e);
         }

@@ -423,6 +423,12 @@ impl State {
         if let Some(detail) = &error.detail {
             eprintln!("引擎錯誤：{}（{detail}）", error.message());
         }
+        // 執行紀錄：給使用者看的說明，加上原始的錯誤（qBittorrent 的警告訊息也附上原因）。
+        let text = match &error.detail {
+            Some(detail) => format!("{}（{detail}）", error.message()),
+            None => error.message(),
+        };
+        crate::log::log_msg(text, crate::log::MsgType::Warning);
         self.errors.push(error);
     }
 
@@ -605,6 +611,7 @@ impl Shared {
             );
             state.save_meta(&hash);
             state.reload_labels();
+            crate::log::log_msg(format!("已新增 torrent「{}」", handle.name().unwrap_or_else(|| hash.clone())), crate::log::MsgType::Normal);
             if state.downloads.run_on_added_enabled {
                 state.run_on_added.push(hash);
             }
@@ -631,6 +638,7 @@ impl Shared {
                             let list = parse_tracker_list(&text);
                             let _ = std::fs::write(shared.config.data_dir.join(TRACKERS_FROM_URL_FILE), &text);
                             eprintln!("已更新 tracker 清單（{} 個）", list.len());
+                            crate::log::log_msg(format!("已更新自動新增的 tracker 清單（{} 個）", list.len()), crate::log::MsgType::Info);
                             shared.lock().trackers_from_url = list;
                         }
                         Err(e) => shared.lock().push_error(
@@ -676,6 +684,14 @@ impl Shared {
             })
             .await;
             let Ok((ranges, status)) = parsed else { return };
+            if let Some(status) = &status {
+                // 同 qBittorrent：讀取 IP 過濾檔的結果寫進執行紀錄（成功是資訊，失敗是警告）。
+                let ok = status.starts_with("已封鎖");
+                crate::log::log_msg(
+                    format!("IP 過濾：{status}"),
+                    if ok { crate::log::MsgType::Info } else { crate::log::MsgType::Warning },
+                );
+            }
             let dropped = session.set_ip_filter(ranges);
             if dropped > 0 {
                 eprintln!("IP 過濾：中斷 {dropped} 個被封鎖的使用者");
@@ -895,6 +911,17 @@ impl LibrqbitBackend {
             let attempts = if random { RANDOM_PORT_ATTEMPTS } else { 1 };
             match create_session_retrying(&task.config, &net, port, attempts, random_port, peer_protocol, encryption).await {
                 Ok((session, port)) => {
+                    // 同 qBittorrent 啟動時記下的資訊（SessionImpl::initializeNativeSession）。
+                    use crate::log::{log_msg, MsgType::Info};
+                    let on = |v: bool| if v { "開啟" } else { "關閉" };
+                    log_msg(format!("HTTP User-Agent：「qbt-rs/{}」", env!("CARGO_PKG_VERSION")), Info);
+                    log_msg(format!("分散式雜湊表（DHT）：{}", on(net.dht)), Info);
+                    log_msg(format!("區域網路使用者探索（LSD）：{}", on(net.lsd)), Info);
+                    log_msg(format!("使用者交換（PeX）：{}", on(net.pex)), Info);
+                    log_msg(format!("匿名模式：{}", on(net.anonymous)), Info);
+                    log_msg(format!("協定加密：{}", encryption.label()), Info);
+                    log_msg(format!("UPnP / NAT-PMP 連接埠轉送：{}", on(net.port_forwarding)), Info);
+                    log_msg(format!("正在監聽連接埠 {port}（{}）", peer_protocol.label()), crate::log::MsgType::Normal);
                     if stored_port != Some(port) {
                         task.lock().persist(|store| store.set_setting("listen_port", port));
                     }
@@ -960,6 +987,15 @@ impl LibrqbitBackend {
 
     /// 讀取 librqbit 的狀態，更新快取的快照（只有內容真的改變的才會換新的版本號）。
     fn refresh(&self, engine: &Engine, state: &mut State) {
+        // ── 0. IP 過濾擋下的使用者寫進執行紀錄的「封鎖的 IP」（qBittorrent handlePeerBlockedAlert） ──
+        for blocked in engine.session.take_blocked_peers() {
+            let reason = match blocked.kind {
+                librqbit::BlockedPeerKind::Incoming => "IP 過濾（連入）",
+                librqbit::BlockedPeerKind::Outgoing => "IP 過濾（連出）",
+                librqbit::BlockedPeerKind::Disconnected => "IP 過濾（已中斷連線）",
+            };
+            crate::log::add_peer(blocked.addr.ip().to_canonical().to_string(), true, reason);
+        }
         // ── 0. 替代速率的排程（qBittorrent `BandwidthScheduler`：只在進出時段時切換） ──
         if state.scheduler {
             let local = chrono::Local::now().naive_local();
@@ -1034,6 +1070,7 @@ impl LibrqbitBackend {
                     meta.completed_on = Some(now_unix());
                 }
                 state.save_meta(&hash);
+                crate::log::log_msg(format!("torrent 下載完成「{}」", handle.name().unwrap_or_else(|| hash.clone())), crate::log::MsgType::Normal);
                 finished_now.push(hash.clone());
             }
             if let Some(raw) = stats.error.as_ref().filter(|e| !is_transient_engine_error(e)) {
@@ -1236,6 +1273,10 @@ impl LibrqbitBackend {
                         let mut state = shared.lock();
                         match moved {
                             Ok(()) => {
+                                crate::log::log_msg(
+                                    format!("已把下載完成的 torrent「{}」搬到儲存路徑「{target}」", handle.name().unwrap_or_default()),
+                                    crate::log::MsgType::Normal,
+                                );
                                 if let (Some(program), Some(info)) = (program, info) {
                                     if let Err(e) = crate::autorun::run(&program, &info) {
                                         state.push_error(external_program_error(e));
@@ -1309,7 +1350,7 @@ impl LibrqbitBackend {
                 }
                 let delete_files = action == ShareLimitAction::RemoveWithContent;
                 let what = if delete_files { "正在移除 torrent 並刪除其內容。" } else { "正在移除 torrent。" };
-                eprintln!("{why}{what}torrent：「{name}」");
+                crate::log::log_msg(format!("{why}{what}torrent：「{name}」"), crate::log::MsgType::Normal);
                 let Ok(id) = hash_of(&TorrentId(hash.to_string())) else { return };
                 let session = Arc::clone(&engine.session);
                 let shared = Arc::clone(&self.shared);
@@ -1331,13 +1372,13 @@ impl LibrqbitBackend {
                 meta.user_stopped = Some(true);
                 meta.forced = false;
                 state.save_meta(hash);
-                eprintln!("{why}已停止 torrent。torrent：「{name}」");
+                crate::log::log_msg(format!("{why}已停止 torrent。torrent：「{name}」"), crate::log::MsgType::Normal);
             }
             ShareLimitAction::EnableSuperSeeding if !stopped && !meta.super_seeding => {
                 meta.super_seeding = true;
                 state.save_meta(hash);
                 handle.set_super_seeding(true);
-                eprintln!("{why}已啟用超級做種。torrent：「{name}」");
+                crate::log::log_msg(format!("{why}已啟用超級做種。torrent：「{name}」"), crate::log::MsgType::Normal);
             }
             _ => {}
         }
@@ -1352,6 +1393,15 @@ impl LibrqbitBackend {
     }
 
     /// 修改選取的 torrent 的 App 層資料並存檔，再重新排程。
+    /// 對每個 torrent 寫一則紀錄：「{what}「名稱」」。
+    fn log_torrents(&self, ids: &[TorrentId], what: &str) {
+        let state = self.shared.lock();
+        for id in ids {
+            let name = state.snapshots.get(id.as_str()).map(|(t, _)| t.name.clone()).unwrap_or_else(|| id.as_str().to_string());
+            crate::log::log_msg(format!("{what}「{name}」"), crate::log::MsgType::Normal);
+        }
+    }
+
     fn edit_meta(&self, ids: &[TorrentId], edit: impl Fn(&mut TorrentMeta)) -> Result<(), BackendError> {
         {
             let mut state = self.shared.lock();
@@ -2576,14 +2626,20 @@ impl TorrentBackend for LibrqbitBackend {
         match command {
             // 開始、停止、強制開始只改使用者的意圖，實際的開始／暫停由排程決定（同 qBittorrent：
             // 「開始」之後如果沒有名額，會變成「佇列中」）。
-            Command::Start(ids) => self.edit_meta(&ids, |m| {
-                m.user_stopped = Some(false);
-                m.forced = false;
-            }),
-            Command::Stop(ids) => self.edit_meta(&ids, |m| {
-                m.user_stopped = Some(true);
-                m.forced = false;
-            }),
+            Command::Start(ids) => {
+                self.log_torrents(&ids, "已開始 torrent");
+                self.edit_meta(&ids, |m| {
+                    m.user_stopped = Some(false);
+                    m.forced = false;
+                })
+            }
+            Command::Stop(ids) => {
+                self.log_torrents(&ids, "已停止 torrent");
+                self.edit_meta(&ids, |m| {
+                    m.user_stopped = Some(true);
+                    m.forced = false;
+                })
+            }
             Command::ForceStart(ids) => self.edit_meta(&ids, |m| {
                 m.user_stopped = Some(false);
                 m.forced = true;
@@ -2689,6 +2745,9 @@ impl TorrentBackend for LibrqbitBackend {
                 let mut next = self.shared.lock().ip_filter.clone();
                 for ip in ips {
                     let ip = ip.trim().to_string();
+                    // 同 qBittorrent `banSelectedPeers`。
+                    crate::log::log_msg(format!("已手動封鎖使用者「{ip}」"), crate::log::MsgType::Normal);
+                    crate::log::add_peer(ip.clone(), false, "");
                     if !next.banned.contains(&ip) {
                         next.banned.push(ip);
                     }
@@ -2817,6 +2876,11 @@ impl TorrentBackend for LibrqbitBackend {
                         })?;
                         let mut state = shared.lock();
                         let key = id.as_str().to_string();
+                        let name = state.snapshots.get(&key).map(|(t, _)| t.name.clone()).unwrap_or_else(|| key.clone());
+                        crate::log::log_msg(
+                            if delete_files { format!("已移除 torrent 並刪除檔案「{name}」") } else { format!("已移除 torrent「{name}」") },
+                            crate::log::MsgType::Normal,
+                        );
                         state.meta.remove(&key);
                         state.persist(|store| store.remove(&key));
                         Ok(())
@@ -2965,8 +3029,12 @@ impl TorrentBackend for LibrqbitBackend {
                     let (engine, handle) = self.handle(id)?;
                     let session = Arc::clone(&engine.session);
                     let target = target.clone();
+                    let name = handle.name().unwrap_or_default();
                     self.shared.spawn(async move {
-                        session.move_storage(&handle, target).await.map_err(|e| {
+                        let shown = target.display().to_string();
+                        session.move_storage(&handle, target).await.map(|()| {
+                            crate::log::log_msg(format!("已搬移 torrent「{name}」到「{shown}」"), crate::log::MsgType::Normal);
+                        }).map_err(|e| {
                             let detail = format!("{e:#}");
                             if detail.contains("destination file already exists") {
                                 BackendError::new("目的地已經有同名的檔案，沒有搬移任何檔案", "請換一個資料夾，或先把那些檔案移走")
@@ -3300,6 +3368,11 @@ mod tests {
         assert_eq!(log, format!("合集|{}|{}", final_dir.display(), final_dir.join("合集").display()), "搬移之後的路徑");
         let log = wait_for("加入時的外部程式", 10, || std::fs::read_to_string(&added_log).ok().filter(|t| !t.is_empty()));
         assert_eq!(log, format!("合集|2|{}", content.len() + 64 * 1024));
+        // 執行紀錄（qBittorrent 也記下這些）。
+        let logged: Vec<String> = crate::log::messages(None).into_iter().map(|m| m.text).collect();
+        for expected in ["已新增 torrent「合集」", "torrent 下載完成「合集」", "已把下載完成的 torrent「合集」搬到儲存路徑", "執行外部程式。torrent：「合集」"] {
+            assert!(logged.iter().any(|t| t.contains(expected)), "執行紀錄裡要有「{expected}」");
+        }
         let txt = final_dir.join("合集").join("說明.txt");
         assert_eq!(std::fs::metadata(&txt).map(|m| m.len()).unwrap_or(0), 0, "被排除的檔案沒有資料");
 
@@ -3310,6 +3383,7 @@ mod tests {
         backend.execute(Command::BanPeers(vec!["192.0.2.7".into(), "2001:db8::7".into()])).unwrap();
         backend.execute(Command::BanPeers(vec!["192.0.2.7".into()])).unwrap();
         assert_eq!(backend.ip_filter().unwrap().banned, vec!["192.0.2.7".to_string(), "2001:db8::7".to_string()], "不重複");
+        assert!(crate::log::peers(None).iter().any(|p| p.ip == "2001:db8::7" && !p.blocked), "封鎖的 IP 寫進執行紀錄");
         backend.execute(Command::Stop(vec![id.clone()])).unwrap();
         wait_for("停止", 10, || {
             backend.poll(0);

@@ -10,6 +10,7 @@ mod backend;
 mod format;
 mod geoip;
 mod autorun;
+mod log;
 mod ip_filter;
 mod model;
 mod net;
@@ -52,7 +53,7 @@ const USAGE: &str = "\
                           詳細面板一開始顯示的分頁
   --menu <file|edit|view|tools|help|torrent|rss-feed|rss-article|category|peers>
                           啟動時開啟這個選單（除錯用）
-  --page <transfers|search|rss>
+  --page <transfers|search|rss|log>
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
   --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator|share-limits|category>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
@@ -179,7 +180,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "transfers" => crate::app::Page::Transfers,
                     "search" => crate::app::Page::Search,
                     "rss" => crate::app::Page::Rss,
-                    other => return Err(format!("不認得分頁「{other}」，請改用 transfers、search 或 rss")),
+                    "log" => crate::app::Page::Log,
+                    other => return Err(format!("不認得分頁「{other}」，請改用 transfers、search、rss 或 log")),
                 };
             }
             "--dialog" => {

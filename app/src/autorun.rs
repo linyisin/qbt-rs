@@ -170,6 +170,11 @@ pub fn run(template: &str, info: &RunInfo) -> Result<(), String> {
         return Ok(());
     };
     eprintln!("執行外部程式（torrent「{}」）：{program} {args:?}", info.name);
+    // 同 qBittorrent：記下實際的命令（變數已代換）。
+    crate::log::log_msg(
+        format!("執行外部程式。torrent：「{}」，命令：{}", info.name, std::iter::once(program.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")),
+        crate::log::MsgType::Normal,
+    );
     let mut child = Command::new(&program)
         .args(&args)
         .stdin(Stdio::null())

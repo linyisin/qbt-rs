@@ -21,11 +21,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layout = layout.push(toolbar::view(app)).push(hline());
     }
     // RSS 閱讀器開啟時才有分頁列（qBittorrent 的 HidableTabWidget：只有一個分頁時隱藏分頁列）。
-    if app.rss.settings.show_widget || app.search_widget {
+    if app.rss.settings.show_widget || app.search_widget || app.log_page.enabled {
         layout = layout.push(rss::page_tabs(app));
     }
     if app.page == Page::Rss && app.rss.settings.show_widget {
         layout = layout.push(container(rss::view(app)).height(Length::Fill));
+        return finish(app, layout);
+    }
+    if app.page == Page::Log && app.log_page.enabled {
+        layout = layout.push(container(super::log::view(app)).height(Length::Fill).style(theme::surface(Surface::List)));
         return finish(app, layout);
     }
     if app.page == Page::Search && app.search_widget {

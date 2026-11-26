@@ -21,6 +21,7 @@ use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::{operation, pane_grid, scrollable, Id};
 
 pub mod creator;
+mod log_page;
 mod rss_page;
 mod rss_rules;
 mod search_page;
@@ -31,6 +32,7 @@ pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
 pub use search_page::{JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange};
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
 pub use rss_page::unix_ms;
+pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
 pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
@@ -916,6 +918,7 @@ pub enum Message {
     SettingsConnection(ConnectionChange),
     SettingsSpeed(SpeedChange),
     SettingsDownloads(DownloadsChange),
+    Log(LogMessage),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
     /// 連線數上限：`true` 是每個 torrent，`false` 是全部。
@@ -1085,6 +1088,8 @@ pub struct App {
     light_theme: Theme,
     dark_theme: Theme,
 
+    /// 執行紀錄分頁。
+    pub log_page: LogPageState,
     pub dialog: Option<Dialog>,
     /// 從命令列開啟、還在等新增對話框的 torrent（一次顯示一個，同 qBittorrent 每個檔案一個對話框）。
     pub queued_adds: VecDeque<String>,
@@ -1205,6 +1210,7 @@ impl App {
             system_mode: iced::theme::Mode::None,
             light_theme: theme::LIGHT.to_iced_theme(),
             dark_theme: theme::DARK.to_iced_theme(),
+            log_page: LogPageState::default(),
             dialog: None,
             queued_adds: VecDeque::new(),
             menu: None,
@@ -1256,10 +1262,16 @@ impl App {
         let geoip_task = app.geoip_configure(false, geoip_download);
         app.search_data_dir = search_data_dir;
         app.load_search_state();
+        // 截圖檢查用：--page log 時打開執行紀錄。
+        if options.page == Page::Log {
+            app.log_page.enabled = true;
+            app.log_page.sync();
+        }
         let page_available = match options.page {
             Page::Transfers => true,
             Page::Search => app.search_widget,
             Page::Rss => app.rss.settings.show_widget,
+            Page::Log => app.log_page.enabled,
         };
         if page_available {
             app.page = options.page;
@@ -1832,6 +1844,7 @@ impl App {
                     form.page = page;
                 }
             }
+            Message::Log(message) => return self.update_log(message),
             Message::SettingsDownloads(change) => {
                 if let Some(Dialog::Settings(SettingsForm { downloads: Some(form), .. })) = &mut self.dialog {
                     match change {
@@ -2015,6 +2028,7 @@ impl App {
                     Page::Transfers => true,
                     Page::Search => self.search_widget,
                     Page::Rss => self.rss.settings.show_widget,
+                    Page::Log => self.log_page.enabled,
                 };
                 if available {
                     self.page = page;
@@ -2120,6 +2134,32 @@ impl App {
             }
         }
         self.refresh_details();
+        if self.log_page.enabled {
+            self.log_page.sync();
+        }
+    }
+
+    /// 執行紀錄分頁的按鍵：↑↓／Home／End／PageUp／PageDown 選取（Shift 延伸）、←→ 換分頁、Ctrl+C 複製、
+    /// Menu 鍵或 Shift+F10 開右鍵選單。
+    fn log_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> Option<Task<Message>> {
+        match key.as_ref() {
+            Key::Named(named @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown)) => {
+                self.log_page.navigate(named, shift);
+                Some(Task::none())
+            }
+            Key::Named(Named::ArrowLeft) => Some(self.update(Message::Log(LogMessage::SelectTab(LogTab::General)))),
+            Key::Named(Named::ArrowRight) => Some(self.update(Message::Log(LogMessage::SelectTab(LogTab::Blocked)))),
+            Key::Named(Named::ContextMenu) => {
+                self.open_menu_with_keyboard(MenuId::Log);
+                Some(Task::none())
+            }
+            Key::Named(Named::F10) if shift => {
+                self.open_menu_with_keyboard(MenuId::Log);
+                Some(Task::none())
+            }
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("c") => Some(self.update(Message::Log(LogMessage::Copy))),
+            _ => None,
+        }
     }
 
     fn push_speed_sample(&mut self) {
@@ -2510,6 +2550,7 @@ impl App {
                     "1" => return self.update(Message::SetPage(Page::Transfers)),
                     "2" => return self.update(Message::SetPage(Page::Search)),
                     "3" => return self.update(Message::SetPage(Page::Rss)),
+                    "4" => return self.update(Message::SetPage(Page::Log)),
                     _ => {}
                 }
             }
@@ -2521,6 +2562,11 @@ impl App {
         }
         if self.page == Page::Search && !alt {
             if let Some(task) = self.search_key(&key, ctrl) {
+                return task;
+            }
+        }
+        if self.page == Page::Log && !alt {
+            if let Some(task) = self.log_key(&key, ctrl, shift) {
                 return task;
             }
         }
@@ -5106,6 +5152,55 @@ mod tests {
         assert_eq!(saved.url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.rss_url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.general_url(), None);
+    }
+
+    #[test]
+    fn execution_log_page() {
+        let mut app = app(5);
+        // 預設關閉（同 qBittorrent）：Alt+4 沒有作用，「檢視 → 執行紀錄」的類型選項停用。
+        let _ = app.update(key_with(Key::Character("4".into()), Modifiers::ALT));
+        assert_eq!(app.page, Page::Transfers);
+        let view = menu_bar::entries(&app, MenuId::View);
+        let Some(Entry::Submenu { entries: log_menu, .. }) = view.iter().find(|e| matches!(e, Entry::Submenu { title: "執行紀錄", .. })) else {
+            panic!("檢視選單要有「執行紀錄」")
+        };
+        assert!(log_menu.iter().skip(2).all(|e| matches!(e, Entry::Action { message: None, .. })));
+
+        let _ = app.update(Message::Log(LogMessage::Toggle));
+        let _ = app.update(key_with(Key::Character("4".into()), Modifiers::ALT));
+        assert_eq!(app.page, Page::Log);
+        crate::log::log_msg("執行紀錄測試：警告", crate::log::MsgType::Warning);
+        crate::log::add_peer("192.0.2.200", true, "IP 過濾（連入）");
+        app.refresh();
+        let mine = |app: &App| app.log_page.rows().into_iter().filter(|r| r.text.starts_with("執行紀錄測試")).count();
+        assert_eq!(mine(&app), 1, "輪詢時取得新的紀錄");
+        assert_eq!(app.log_page.rows()[0].text, "執行紀錄測試：警告", "最新的在最上面");
+
+        // 篩選掉警告。
+        let _ = app.update(Message::Log(LogMessage::ToggleType(crate::log::MsgType::Warning)));
+        assert_eq!(mine(&app), 0);
+        let _ = app.update(Message::Log(LogMessage::ToggleType(crate::log::MsgType::Warning)));
+
+        // 鍵盤選取，Menu 鍵開選單，有選取時才有「複製」。
+        let _ = app.update(key(Named::Home));
+        assert_eq!(app.log_page.selection.len(), 1);
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Log));
+        assert!(menu_bar::entries(&app, MenuId::Log).iter().any(|e| matches!(e, Entry::Action { title: "複製", .. })));
+        let _ = app.update(key(Named::Escape));
+
+        // 封鎖的 IP 分頁（→ 鍵），再清除：只清畫面上的，紀錄本身還在。
+        let _ = app.update(key(Named::ArrowRight));
+        assert_eq!(app.log_page.tab, LogTab::Blocked);
+        assert!(app.log_page.selection.is_empty(), "換分頁清掉選取");
+        assert!(app.log_page.rows().iter().any(|r| r.text == "192.0.2.200 被擋下了，原因：IP 過濾（連入）。"));
+        let _ = app.update(Message::Log(LogMessage::Clear));
+        assert!(app.log_page.rows().is_empty());
+        assert!(crate::log::peers(None).iter().any(|p| p.ip == "192.0.2.200"));
+
+        // 關閉分頁：回到傳輸。
+        let _ = app.update(Message::Log(LogMessage::Toggle));
+        assert_eq!(app.page, Page::Transfers);
     }
 
     #[test]

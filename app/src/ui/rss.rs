@@ -42,6 +42,10 @@ pub fn page_tabs(app: &App) -> Element<'_, Message> {
     if app.rss.settings.show_widget {
         entries.push((Page::Rss, Icon::Rss, format!("RSS（{}）", app.rss.unread_count()), "Alt+3"));
     }
+    // qBittorrent 的「執行紀錄」分頁（檢視 → 執行紀錄 → 顯示）。
+    if app.log_page.enabled {
+        entries.push((Page::Log, Icon::FileText, "執行紀錄".to_string(), "Alt+4"));
+    }
     let mut tabs: Row<'_, Message> = row![];
     for (page, glyph, caption, shortcut) in entries {
         let selected = app.page == page;

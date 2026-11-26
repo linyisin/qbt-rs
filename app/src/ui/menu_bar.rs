@@ -46,6 +46,8 @@ pub enum MenuId {
     Category,
     /// 詳細面板「使用者」分頁的右鍵選單（`PeerListWidget::showPeerListMenu`）。
     Peers,
+    /// 執行紀錄的右鍵選單（`ExecutionLogWidget::displayContextMenu`）。
+    Log,
 }
 
 impl MenuId {
@@ -63,6 +65,7 @@ impl MenuId {
             MenuId::RssArticle => "rss-article",
             MenuId::Category => "category",
             MenuId::Peers => "peers",
+            MenuId::Log => "log",
         }
     }
 
@@ -75,7 +78,7 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers => "",
+            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers | MenuId::Log => "",
         }
     }
 
@@ -204,6 +207,8 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             },
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
             Entry::Separator,
+            // qBittorrent「檢視 → 執行紀錄」：顯示分頁，以及要顯示哪幾類訊息（分頁關閉時停用）。
+            Entry::Submenu { title: "執行紀錄", entries: log_view_entries(app) },
             // qBittorrent「檢視 → 搜尋引擎」：顯示或隱藏搜尋分頁。
             Entry::check("搜尋引擎", app.search_widget, Message::Search(SearchMessage::ToggleWidget)),
             // qBittorrent「檢視 → RSS 閱讀器」：顯示或隱藏 RSS 分頁。
@@ -234,6 +239,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         MenuId::RssFeed => rss_feed_entries(app),
         MenuId::Category => category_entries(app),
         MenuId::Peers => peer_entries(app),
+        MenuId::Log => log_entries(app),
         MenuId::RssArticle => rss_article_entries(app),
     }
 }
@@ -263,6 +269,34 @@ fn category_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Pause, "停止 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::StopTorrents))),
         Entry::with_icon(Icon::Trash, "移除 torrent…", "", any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents))),
     ]);
+    list
+}
+
+/// 「檢視 → 執行紀錄」的子選單。
+fn log_view_entries(app: &App) -> Vec<Entry> {
+    use crate::app::LogMessage;
+    let log = &app.log_page;
+    let mut list = vec![Entry::check("顯示", log.enabled, Message::Log(LogMessage::Toggle)), Entry::Separator];
+    for kind in crate::log::MsgType::ALL {
+        list.push(Entry::Action {
+            title: kind.label(),
+            shortcut: "",
+            message: log.enabled.then_some(Message::Log(LogMessage::ToggleType(kind))),
+            checked: Some(log.types.contains(kind)),
+            icon: None,
+        });
+    }
+    list
+}
+
+/// 執行紀錄的右鍵選單：「複製」只在有選取時出現（同 qBittorrent），「清除」只清掉畫面上的。
+fn log_entries(app: &App) -> Vec<Entry> {
+    use crate::app::LogMessage;
+    let mut list = Vec::new();
+    if !app.log_page.selection.is_empty() {
+        list.push(Entry::with_icon(Icon::Copy, "複製", "Ctrl+C", Some(Message::Log(LogMessage::Copy))));
+    }
+    list.push(Entry::with_icon(Icon::Trash, "清除", "", Some(Message::Log(LogMessage::Clear))));
     list
 }
 
@@ -581,6 +615,17 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
         let first_row = view.y + view.height + size::SCROLLBAR + 2.0 + size::TAB_BAR_HEIGHT + size::HEADER_HEIGHT;
         let top = (first_row + index as f32 * size::ROW_HEIGHT).min(app.window_size.height - size::ROW_HEIGHT);
         let row = Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT };
+        place_below_row(row, panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Log {
+        // 鍵盤開啟：放在目前那一列下面。執行紀錄分頁：分頁列、紀錄的分頁列、表頭，再來是紀錄。
+        let mut top = size::MENU_BAR_HEIGHT + 1.0 + size::TAB_BAR_HEIGHT * 2.0 + 1.0 + size::HEADER_HEIGHT + 1.0;
+        if app.settings.show_toolbar {
+            top += size::TOOLBAR_HEIGHT + 1.0;
+        }
+        let log = &app.log_page;
+        let index = log.cursor.and_then(|c| log.rows().iter().position(|r| r.id == c)).unwrap_or(0);
+        let y = (top + index as f32 * size::ROW_HEIGHT - log.scroll_y).clamp(top, (app.window_size.height - size::ROW_HEIGHT).max(top));
+        let row = Rectangle { x: 0.0, y, width: app.window_size.width, height: size::ROW_HEIGHT };
         place_below_row(row, panel_size(&list), app.window_size)
     } else if state.root == MenuId::RssArticle {
         let index = app

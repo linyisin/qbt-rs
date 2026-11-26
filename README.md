@@ -128,6 +128,20 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **執行紀錄**（2026-11-26；對照 qBittorrent `base/logger`、`gui/executionlogwidget`、`gui/log/`）：
+  - **紀錄**（`log.rs`，翻譯 `Logger`）：一般、資訊、警告、嚴重四類，以及被擋下或封鎖的 IP，各自保留最近 20000 筆（`MAX_LOG_MESSAGES`）。
+  - **記下的事**（對照 qBittorrent 的 `LogMsg`）：
+    - 啟動時的設定（DHT、LSD、PeX、匿名模式、加密、UPnP、監聽埠）；
+    - 新增、開始、停止、移除、下載完成、搬移（含完成後搬到儲存路徑）；
+    - 執行外部程式（實際的命令）、分享限制達到後的動作；
+    - IP 過濾檔的讀取結果、手動封鎖、自動新增 tracker 清單的更新；
+    - RSS 的下載與解析結果、符合自動下載規則的文章；
+    - 所有顯示給使用者的引擎錯誤（警告）。
+  - **封鎖的 IP**：fork 新增 `Session::take_blocked_peers`（對應 libtorrent 的 `peer_blocked_alert`），回報被 IP 過濾擋下的連入、連出，以及換了過濾規則後被中斷的連線。
+  - **分頁**：「檢視 → 執行紀錄 → 顯示」開啟（預設關閉，同 qBittorrent），Alt+4 切換過去；同一個子選單勾選要顯示的訊息類型。分頁裡有「一般」與「封鎖的 IP」，最新的在最上面，只畫看得見的列。類型用圖示＋文字＋顏色（警告琥珀、嚴重紅）。
+  - **操作**：點選、Ctrl／Shift 多選，↑↓／Home／End／PageUp／PageDown 移動，←→ 換分頁；右鍵或 Menu 鍵開選單：「複製」（Ctrl+C，有選取時才有）與「清除」（只清掉畫面上的，同 qBittorrent）。
+  - **和 qBittorrent 不同**：時間、類型、訊息分三欄（qBittorrent 是「時間 - 訊息」一行）；還沒有寫到檔案的紀錄（qBittorrent「行為 → 記錄檔」）。「顯示」與勾選的類型目前不會保存，重新啟動後回到預設（qbt-rs 的主題、工具列等介面設定也一樣，還沒有保存）。mock 會放幾則示範紀錄。
+  - **測試**：紀錄的編號與上限、類型篩選、選取與複製；fork 的 IP 過濾端對端測試加上三種回報；引擎整合測試檢查新增、完成、搬移、外部程式、封鎖都有寫進紀錄；App 的開關、Alt+4、篩選、鍵盤、選單、清除。截圖確認過深淺色主題。
 - [x] **使用者分頁的右鍵選單**（2026-11-26；對照 qBittorrent `PeerListWidget::showPeerListMenu`、`PeersAdditionDialog`）：
   - **選取**：使用者分頁的列可以選取（點一下、Ctrl 加選、Shift 範圍，同 qBittorrent 的多選）；分頁有焦點時 ↑↓／Home／End 移動選取、Shift 延伸（←→ 照樣切換分頁）。換 torrent 或換分頁時清掉選取。
   - **選單**（右鍵，或 Menu 鍵／Shift+F10）：「新增使用者…」「複製 IP:連接埠」（Ctrl+C）、「永久封鎖使用者…」（Delete）。快捷鍵同 qBittorrent。
