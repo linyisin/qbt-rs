@@ -183,13 +183,15 @@ pub struct Options {
     pub backend: BackendChoice,
     pub mock_count: usize,
     pub seed: u64,
-    pub theme: ThemePref,
+    /// 主題；沒有指定時用上次保存的（或跟隨系統）。
+    pub theme: Option<ThemePref>,
     /// 除錯用：畫面穩定後存成 PNG 再結束。
     pub screenshot: Option<PathBuf>,
     /// 除錯用：啟動時選取第幾列。
     pub select: Option<usize>,
-    pub tab: DetailTab,
-    pub window_size: Size,
+    /// 詳細面板一開始的分頁與視窗大小；沒有指定時用上次保存的。
+    pub tab: Option<DetailTab>,
+    pub window_size: Option<Size>,
     /// 啟動後要加入的 .torrent 檔或磁力連結（命令列參數）。
     pub add: Vec<String>,
     /// 除錯用：啟動時開啟這個選單（截圖檢查用）。
@@ -233,11 +235,11 @@ impl Default for Options {
             backend: BackendChoice::Mock,
             mock_count: crate::backend::mock::DEFAULT_COUNT,
             seed: 20_261_117,
-            theme: ThemePref::System,
+            theme: None,
             screenshot: None,
             select: None,
-            tab: DetailTab::General,
-            window_size: Size::new(1280.0, 800.0),
+            tab: None,
+            window_size: None,
             add: Vec::new(),
             menu: None,
             dialog: None,
@@ -759,6 +761,10 @@ fn is_torrent_path(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
 }
 
+/// 第一次啟動時列表佔上下分隔的比例，以及視窗大小。
+const DEFAULT_DETAILS_RATIO: f32 = 0.62;
+const DEFAULT_WINDOW_SIZE: Size = Size::new(1280.0, 800.0);
+
 /// 上限的文字：不限制寫成 -1（同 qBittorrent）。
 fn limit_text(limit: Option<u32>) -> String {
     limit.map(|v| v.to_string()).unwrap_or_else(|| "-1".to_string())
@@ -1080,10 +1086,16 @@ pub struct App {
     resizing: Option<Resize>,
 
     pub panes: pane_grid::State<PaneKind>,
+    /// 列表與詳細面板之間的分隔線，以及列表佔的比例（保存用）。
+    details_split: Option<pane_grid::Split>,
+    details_ratio: f32,
     pub active_tab: DetailTab,
     pub detail: DetailData,
 
     pub settings: Settings,
+    /// 保存介面設定的資料夾（mock 模式是 `None`）與上次寫入的內容（有變才寫）。
+    ui_state_dir: Option<PathBuf>,
+    saved_ui: Option<crate::ui_state::UiState>,
     system_mode: iced::theme::Mode,
     light_theme: Theme,
     dark_theme: Theme,
@@ -1169,9 +1181,15 @@ impl App {
         };
 
         let (mut panes, table_pane) = pane_grid::State::new(PaneKind::Table);
-        if let Some((_, split)) = panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details) {
-            panes.resize(split, 0.62);
+        let details_split = panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details).map(|(_, split)| split);
+        if let Some(split) = details_split {
+            panes.resize(split, DEFAULT_DETAILS_RATIO);
         }
+        // 上次保存的介面設定（mock 模式不讀也不存）。
+        let ui_state_dir = match &options.backend {
+            BackendChoice::Librqbit(config) => Some(config.data_dir.clone()),
+            BackendChoice::Mock => None,
+        };
 
         let mut app = App {
             capabilities: backend.capabilities(),
@@ -1201,12 +1219,16 @@ impl App {
             scroll: scrollable::AbsoluteOffset::default(),
             table_viewport_height: None,
             table_viewport: None,
-            window_size: options.window_size,
+            window_size: options.window_size.unwrap_or(DEFAULT_WINDOW_SIZE),
             resizing: None,
             panes,
-            active_tab: options.tab,
+            details_split,
+            details_ratio: DEFAULT_DETAILS_RATIO,
+            active_tab: options.tab.unwrap_or(DetailTab::General),
             detail: DetailData::default(),
-            settings: Settings { theme: options.theme, ..Settings::default() },
+            settings: Settings { theme: options.theme.unwrap_or(ThemePref::System), ..Settings::default() },
+            ui_state_dir,
+            saved_ui: None,
             system_mode: iced::theme::Mode::None,
             light_theme: theme::LIGHT.to_iced_theme(),
             dark_theme: theme::DARK.to_iced_theme(),
@@ -1262,6 +1284,7 @@ impl App {
         let geoip_task = app.geoip_configure(false, geoip_download);
         app.search_data_dir = search_data_dir;
         app.load_search_state();
+        app.restore_ui_state(options.theme, options.tab, options.window_size);
         // 截圖檢查用：--page log 時打開執行紀錄。
         if options.page == Page::Log {
             app.log_page.enabled = true;
@@ -1404,6 +1427,70 @@ impl App {
         format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))
     }
 
+    /// 結束程式前先保存介面設定。
+    fn exit(&mut self) -> Task<Message> {
+        self.save_ui_state();
+        iced::exit()
+    }
+
+    /// 目前要保存的介面狀態。
+    fn ui_state(&self) -> crate::ui_state::UiState {
+        crate::ui_state::UiState {
+            settings: self.settings,
+            log_enabled: self.log_page.enabled,
+            log_types: self.log_page.types,
+            columns: self.columns.clone(),
+            sort: self.sort,
+            details_ratio: self.details_ratio,
+            detail_tab: self.active_tab,
+            window_size: self.window_size,
+        }
+    }
+
+    /// 套用上次保存的介面設定；命令列指定的主題、分頁、視窗大小優先。
+    fn restore_ui_state(&mut self, theme: Option<ThemePref>, tab: Option<DetailTab>, window_size: Option<Size>) {
+        let Some(dir) = self.ui_state_dir.clone() else { return };
+        let current = self.ui_state();
+        if let Some(value) = crate::ui_state::load(&dir) {
+            let s = crate::ui_state::UiState::from_json(&value, &current);
+            self.settings = Settings { theme: theme.unwrap_or(s.settings.theme), ..s.settings };
+            self.log_page.enabled = s.log_enabled;
+            self.log_page.types = s.log_types;
+            self.columns = s.columns;
+            self.sort = s.sort;
+            self.details_ratio = s.details_ratio;
+            if let Some(split) = self.details_split {
+                self.panes.resize(split, s.details_ratio);
+            }
+            if tab.is_none() {
+                self.active_tab = s.detail_tab;
+            }
+            if window_size.is_none() {
+                self.window_size = s.window_size;
+            }
+        }
+        self.saved_ui = Some(self.ui_state());
+    }
+
+    /// 介面設定有變就寫入（每秒檢查一次，以及結束前）。
+    fn save_ui_state(&mut self) {
+        let Some(dir) = self.ui_state_dir.clone() else { return };
+        let state = self.ui_state();
+        if self.saved_ui.as_ref() == Some(&state) {
+            return;
+        }
+        match crate::ui_state::save(&dir, &state) {
+            Ok(()) => self.saved_ui = Some(state),
+            Err(e) => {
+                // 下一秒還會再試；只記一次，免得每秒都寫一則。
+                if self.saved_ui.is_some() {
+                    crate::log::log_msg(format!("無法保存介面設定（{e}）"), crate::log::MsgType::Warning);
+                }
+                self.saved_ui = None;
+            }
+        }
+    }
+
     /// 目前生效的主題：設定為「跟隨系統」時用偵測到的系統明暗；
     /// 偵測不到（`Mode::None`）時預設深色。
     pub fn theme(&self, _window: window::Id) -> Option<Theme> {
@@ -1535,6 +1622,7 @@ impl App {
             Message::Tick => {
                 self.refresh();
                 self.push_speed_sample();
+                self.save_ui_state();
                 return Task::batch([self.sync_tray(), self.rss_tick()]);
             }
             Message::Frame(now) => {
@@ -1649,7 +1737,12 @@ impl App {
                 self.focus = FocusArea::Details;
                 self.refresh_details();
             }
-            Message::PaneResized(event) => self.panes.resize(event.split, event.ratio),
+            Message::PaneResized(event) => {
+                self.panes.resize(event.split, event.ratio);
+                if Some(event.split) == self.details_split {
+                    self.details_ratio = event.ratio;
+                }
+            }
             Message::FilePriority(index, priority) => {
                 if let Some(id) = self.detail.id.clone() {
                     self.run(Command::SetFilePriority { id, files: vec![index], priority });
@@ -2036,21 +2129,21 @@ impl App {
             }
 
             Message::DismissNotice => self.notice = None,
-            Message::Exit => return iced::exit(),
+            Message::Exit => return self.exit(),
             Message::WindowCloseRequested(id) => {
                 if self.tray.is_some() && self.settings.close_to_tray {
                     return self.hide_window();
                 }
                 // 沒有通知區域可縮：同 qBittorrent，關閉視窗就結束。
                 let _ = id;
-                return iced::exit();
+                return self.exit();
             }
             Message::WindowClosed(id) => {
                 if self.window == Some(id) {
                     self.window = None;
                 }
                 if self.window.is_none() && self.tray.is_none() {
-                    return iced::exit();
+                    return self.exit();
                 }
                 return self.sync_tray();
             }
@@ -2065,7 +2158,7 @@ impl App {
                 eprintln!("qbt-rs：通知區域圖示無法使用（{reason}），關閉視窗會直接結束程式");
                 self.tray = None;
                 if self.window.is_none() {
-                    return iced::exit();
+                    return self.exit();
                 }
             }
             Message::Tray(TrayMessage::Event(event)) => return self.on_tray(event),
@@ -2078,7 +2171,7 @@ impl App {
                         Ok(()) => println!("已儲存截圖：{}", path.display()),
                         Err(error) => eprintln!("無法儲存截圖 {}：{error}", path.display()),
                     }
-                    return iced::exit();
+                    return self.exit();
                 }
             }
             Message::Noop => {}
@@ -2625,7 +2718,7 @@ impl App {
                     ("r", true, false, false) => return self.perform(Action::Recheck),
                     ("o", true, false, false) => return self.open_dialog(self.new_add_dialog(false)),
                     ("o", true, true, false) => return self.open_dialog(self.new_add_dialog(true)),
-                    ("q", true, false, false) => return iced::exit(),
+                    ("q", true, false, false) => return self.exit(),
                     ("f" | "e", true, false, false) => return operation::focus(Id::new(SEARCH_ID)),
                     ("+" | "=", true, false, _) => return self.perform(Action::QueueUp),
                     ("-", true, false, _) => return self.perform(Action::QueueDown),
@@ -2909,7 +3002,7 @@ impl App {
                 }
                 Task::none()
             }
-            TrayEvent::Exit => return iced::exit(),
+            TrayEvent::Exit => return self.exit(),
         };
         Task::batch([task, self.sync_tray()])
     }
@@ -5152,6 +5245,54 @@ mod tests {
         assert_eq!(saved.url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.rss_url().as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(saved.general_url(), None);
+    }
+
+    #[test]
+    fn ui_settings_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("qbt-ui-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app(5);
+        app.ui_state_dir = Some(dir.clone());
+        app.restore_ui_state(None, None, None);
+        let _ = app.update(Message::Tick);
+        assert!(!dir.join("ui.json").exists(), "沒有改變：不寫檔");
+
+        let _ = app.update(Message::SetTheme(ThemePref::Dark));
+        let _ = app.update(Message::ToggleToolbar);
+        let _ = app.update(Message::SetUnits(UnitSystem::Decimal));
+        let _ = app.update(Message::Log(LogMessage::Toggle));
+        let _ = app.update(Message::TabSelected(DetailTab::Trackers));
+        app.columns.iter_mut().find(|c| c.column == Column::Size).unwrap().width = 150.0;
+        app.sort = SortSpec { column: Column::Ratio, descending: true, ..app.sort };
+        app.details_ratio = 0.45;
+        let _ = app.update(Message::Tick);
+        assert!(dir.join("ui.json").exists(), "每秒檢查，有變就寫");
+
+        // 「重新啟動」：新的 App 讀回來。
+        let mut again = app_with_dir(&dir, None);
+        assert_eq!(again.settings.theme, ThemePref::Dark);
+        assert!(!again.settings.show_toolbar);
+        assert_eq!(again.settings.units, UnitSystem::Decimal);
+        assert!(again.log_page.enabled);
+        assert_eq!(again.active_tab, DetailTab::Trackers);
+        assert_eq!(again.columns.iter().find(|c| c.column == Column::Size).unwrap().width, 150.0);
+        assert_eq!((again.sort.column, again.sort.descending), (Column::Ratio, true));
+        assert_eq!(again.details_ratio, 0.45);
+
+        // 結束前也會保存。
+        let _ = again.update(Message::ToggleToolbar);
+        let _ = again.update(Message::Exit);
+        assert!(app_with_dir(&dir, None).settings.show_toolbar);
+        // 命令列指定的主題優先。
+        assert_eq!(app_with_dir(&dir, Some(ThemePref::Light)).settings.theme, ThemePref::Light);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn app_with_dir(dir: &std::path::Path, theme: Option<ThemePref>) -> App {
+        let mut app = app(5);
+        app.ui_state_dir = Some(dir.to_path_buf());
+        app.restore_ui_state(theme, None, None);
+        app
     }
 
     #[test]

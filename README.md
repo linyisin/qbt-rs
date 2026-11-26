@@ -128,6 +128,13 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **保存介面設定**（2026-11-26；對照 qBittorrent 存在 qBittorrent.ini 的介面設定）：原本主題、單位、工具列等每次啟動都回到預設，現在存在資料資料夾的 `ui.json`（`ui_state.rs`），下次啟動還原。
+  - **保存的項目**：主題、大小單位、減少動態效果、工具列／狀態列／篩選側欄／詳細面板的顯示、關閉視窗縮到通知區域、執行紀錄的「顯示」與訊息類型、列表的欄寬與顯示的欄、排序（主要與次要）、列表與詳細面板的比例、詳細面板的分頁、視窗大小。
+  - **時機**：每秒檢查一次，有變才寫；結束程式前也會寫。先寫暫存檔再改名，不會留下寫到一半的檔案。
+  - **讀取**：每一項各自檢查，缺少、看不懂或超出範圍的用預設值（例如太窄的欄改成最小寬度、名稱欄一定顯示、太小的視窗不採用），壞掉的檔案當作沒有。
+  - **命令列優先**：`--theme`、`--size`、`--tab` 有指定時蓋過保存的值。mock 模式（`--seed`、`--mock-count`）不讀也不存，截圖不受影響。
+  - **和 qBittorrent 不同**：只存視窗大小、不存位置（Wayland 不能指定視窗位置）；欄位的順序不能調整，所以也不存順序；側欄寬度是固定的。
+  - **測試**：存取、壞掉或超出範圍的值、檔案讀寫；App 改設定 → 每秒保存 → 「重新啟動」讀回來、結束前保存、命令列主題優先。
 - [x] **執行紀錄**（2026-11-26；對照 qBittorrent `base/logger`、`gui/executionlogwidget`、`gui/log/`）：
   - **紀錄**（`log.rs`，翻譯 `Logger`）：一般、資訊、警告、嚴重四類，以及被擋下或封鎖的 IP，各自保留最近 20000 筆（`MAX_LOG_MESSAGES`）。
   - **記下的事**（對照 qBittorrent 的 `LogMsg`）：
@@ -140,7 +147,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **封鎖的 IP**：fork 新增 `Session::take_blocked_peers`（對應 libtorrent 的 `peer_blocked_alert`），回報被 IP 過濾擋下的連入、連出，以及換了過濾規則後被中斷的連線。
   - **分頁**：「檢視 → 執行紀錄 → 顯示」開啟（預設關閉，同 qBittorrent），Alt+4 切換過去；同一個子選單勾選要顯示的訊息類型。分頁裡有「一般」與「封鎖的 IP」，最新的在最上面，只畫看得見的列。類型用圖示＋文字＋顏色（警告琥珀、嚴重紅）。
   - **操作**：點選、Ctrl／Shift 多選，↑↓／Home／End／PageUp／PageDown 移動，←→ 換分頁；右鍵或 Menu 鍵開選單：「複製」（Ctrl+C，有選取時才有）與「清除」（只清掉畫面上的，同 qBittorrent）。
-  - **和 qBittorrent 不同**：時間、類型、訊息分三欄（qBittorrent 是「時間 - 訊息」一行）；還沒有寫到檔案的紀錄（qBittorrent「行為 → 記錄檔」）。「顯示」與勾選的類型目前不會保存，重新啟動後回到預設（qbt-rs 的主題、工具列等介面設定也一樣，還沒有保存）。mock 會放幾則示範紀錄。
+  - **和 qBittorrent 不同**：時間、類型、訊息分三欄（qBittorrent 是「時間 - 訊息」一行）；還沒有寫到檔案的紀錄（qBittorrent「行為 → 記錄檔」）。「顯示」與勾選的類型會保存（2026-11-26 起，見下面的「保存介面設定」）。mock 會放幾則示範紀錄。
   - **測試**：紀錄的編號與上限、類型篩選、選取與複製；fork 的 IP 過濾端對端測試加上三種回報；引擎整合測試檢查新增、完成、搬移、外部程式、封鎖都有寫進紀錄；App 的開關、Alt+4、篩選、鍵盤、選單、清除。截圖確認過深淺色主題。
 - [x] **使用者分頁的右鍵選單**（2026-11-26；對照 qBittorrent `PeerListWidget::showPeerListMenu`、`PeersAdditionDialog`）：
   - **選取**：使用者分頁的列可以選取（點一下、Ctrl 加選、Shift 範圍，同 qBittorrent 的多選）；分頁有焦點時 ↑↓／Home／End 移動選取、Shift 延伸（←→ 照樣切換分頁）。換 torrent 或換分頁時清掉選取。
