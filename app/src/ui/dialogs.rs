@@ -143,6 +143,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         }
         Dialog::Settings(form) => settings(app, form),
         Dialog::ShareLimits { ids, form } => share_limits_dialog(app, ids, form),
+        Dialog::TorrentOptions(form) => torrent_options_dialog(form),
         Dialog::Category { name, editing, form } => category_dialog(app, name, *editing, form),
         Dialog::About => about(app),
     }
@@ -198,6 +199,19 @@ pub(super) fn check_box<'a>(
     checked: bool,
     on_toggle: Option<Box<dyn Fn(bool) -> Message + 'a>>,
 ) -> Element<'a, Message> {
+    checkbox(checked)
+        .label(caption)
+        .on_toggle_maybe(on_toggle)
+        .size(size::ICON)
+        .text_size(size::TEXT_BODY)
+        .font(theme::FONT_UI)
+        .spacing(size::SPACE_2)
+        .style(theme::check)
+        .into()
+}
+
+/// 同 `check_box`，文字是自己擁有的（例如加上「（不一致）」）。
+fn check_box_owned(caption: String, checked: bool, on_toggle: Option<Box<dyn Fn(bool) -> Message>>) -> Element<'static, Message> {
     checkbox(checked)
         .label(caption)
         .on_toggle_maybe(on_toggle)
@@ -609,6 +623,92 @@ fn share_limits_dialog<'a>(app: &'a App, ids: &'a [TorrentId], form: &'a ShareLi
     frame_sized(
         "分享限制",
         content.into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
+        size::SHARE_DIALOG_WIDTH,
+    )
+}
+
+/// 「Torrent 選項」（qBittorrent `TorrentOptionsDialog`）：儲存位置、分類、速率限制、分享限制、
+/// DHT／PeX／LSD、下載順序。選取的 torrent 不一致的欄位留空，核取方塊標「不一致」。
+fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, Message> {
+    use crate::app::TorrentOptionsChange as T;
+    fn msg(change: T) -> Message {
+        Message::TorrentOptions(change)
+    }
+    let v = &form.current;
+    let field = |placeholder: &'static str, value: &str, enabled: bool, id: bool, on: fn(String) -> T, mono: bool| {
+        let mut input = text_input(placeholder, value)
+            .on_submit(Message::DialogSubmit)
+            .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::text_field);
+        if id {
+            input = input.id(DIALOG_INPUT_ID);
+        }
+        if enabled {
+            input = input.on_input(move |s| msg(on(s)));
+        }
+        Element::from(input)
+    };
+    // 核取方塊：不一致時沒勾、文字後面標「（不一致）」；按下去就是明確的值。
+    let tri = |caption: &'static str, value: Option<bool>, enabled: bool, on: fn(bool) -> T| -> Element<'static, Message> {
+        let text = if value.is_none() { format!("{caption}（不一致）") } else { caption.to_string() };
+        check_box_owned(text, value.unwrap_or(false), enabled.then(|| Box::new(move |b| msg(on(b))) as Box<dyn Fn(bool) -> Message>))
+    };
+    let mixed = "不一致";
+    let mut other = column![
+            section_title("其他"),
+            row![
+                column![
+                    tri("這個 torrent 停用 DHT", v.dht_disabled, !form.has_private, T::DhtDisabled),
+                    tri("這個 torrent 停用 PeX", v.pex_disabled, !form.has_private, T::PexDisabled),
+                    tri("這個 torrent 停用 LSD", v.lsd_disabled, !form.has_private, T::LsdDisabled),
+                ]
+                .spacing(size::SPACE_2)
+                .width(Length::Fill),
+                column![
+                    tri("依順序下載", v.sequential, true, T::Sequential),
+                    tri("先下載第一和最後一塊", v.first_last_piece, true, T::FirstLastPiece),
+                ]
+                .spacing(size::SPACE_2)
+                .width(Length::Fill),
+            ]
+            .spacing(size::SPACE_3),
+        ]
+        .spacing(size::SPACE_2);
+    if form.has_private {
+        other = other.push(note("選取的有私人 torrent：私人 torrent 本來就不用 DHT、PeX、LSD，不能更改。"));
+    }
+    let content = column![
+        column![
+            section_title("儲存位置"),
+            labeled("儲存到", field(if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" }, &v.save_path, true, true, T::SavePath, false)),
+            tri("未完成的 torrent 放在另一個路徑", v.use_download_path, true, T::UseDownloadPath),
+            row![
+                space().width(Length::Fixed(size::SPACE_6)),
+                field("", &v.download_path, v.use_download_path == Some(true), false, T::DownloadPath, false)
+            ],
+            labeled("分類", field(if form.category_mixed { "多個分類（留空表示不改）" } else { "不分類" }, &v.category, true, false, T::Category, false)),
+        ]
+        .spacing(size::SPACE_2),
+        column![
+            section_title("速率限制"),
+            row![
+                labeled("上傳（KiB/s）", field(mixed, &v.upload_limit, true, false, T::UploadLimit, true)),
+                labeled("下載（KiB/s）", field(mixed, &v.download_limit, true, false, T::DownloadLimit, true)),
+            ]
+            .spacing(size::SPACE_3),
+            note("0 表示不限制；不會超過全域的速率限制。"),
+        ]
+        .spacing(size::SPACE_2),
+        column![section_title("分享限制"), share_limits_rows(&v.share)].spacing(size::SPACE_2),
+        other,
+    ]
+    .spacing(size::SPACE_4);
+    frame_sized(
+        "Torrent 選項",
+        scrollable(content).height(Length::Shrink).style(theme::scrollbar).into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         size::SHARE_DIALOG_WIDTH,
     )

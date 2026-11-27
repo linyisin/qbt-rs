@@ -573,6 +573,11 @@ pub enum Command {
     SetSpeedSettings(SpeedSettings),
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     SetDownloadSettings(DownloadSettings),
+    /// 設定儲存位置（qBittorrent「Torrent 選項」的「儲存到」與「未完成的 torrent 放在另一個路徑」）：
+    /// 還沒下載完而且有 `download_path` 的放在那裡、完成後搬到 `save_path`；其他的搬到 `save_path`。
+    SetLocation { ids: Vec<TorrentId>, save_path: String, download_path: Option<String> },
+    /// 這些 torrent 停用（`Some(true)`）或恢復（`Some(false)`）DHT／PeX／LSD；`None` 不變。
+    SetPeerDiscovery { ids: Vec<TorrentId>, dht_disabled: Option<bool>, pex_disabled: Option<bool>, lsd_disabled: Option<bool> },
     /// 新增 tracker（qBittorrent「新增 tracker…」）；網址要先經過 [`parse_tracker_url`]。
     AddTrackers { id: TorrentId, urls: Vec<String> },
     /// 編輯 tracker 網址（qBittorrent「編輯 tracker 網址…」）。

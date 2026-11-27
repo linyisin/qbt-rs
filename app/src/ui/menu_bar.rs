@@ -429,6 +429,8 @@ fn torrent_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Tag, "新增標籤…", "", on(Action::AddTag, true)),
         Entry::with_icon(Icon::Close, "移除所有標籤", "", on(Action::RemoveAllTags, has_tags)),
         Entry::Separator,
+        // 同 qBittorrent：在分類、標籤之後。
+        Entry::with_icon(Icon::Settings, "Torrent 選項…", "", on(Action::TorrentOptions, true)),
         Entry::with_icon(Icon::ArrowDown, "限制下載速率…", "", on(Action::LimitDownload, caps.per_torrent_limits)),
         Entry::with_icon(Icon::ArrowUp, "限制上傳速率…", "", on(Action::LimitUpload, caps.per_torrent_limits)),
         Entry::with_icon(Icon::Gauge, "分享限制…", "", on(Action::ShareLimits, caps.share_limits)),
