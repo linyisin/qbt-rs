@@ -26,12 +26,14 @@ mod rss_page;
 mod rss_rules;
 mod search_page;
 mod share_limits_form;
+mod torrent_options;
 pub use share_limits_form::{LimitChoice, ShareLimitKind, ShareLimitsForm};
 pub use share_limits_form::{describe_minutes as share_limits_describe_minutes, describe_ratio as share_limits_describe_ratio};
 pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
 pub use search_page::{JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange};
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
 pub use rss_page::unix_ms;
+pub use torrent_options::{TorrentOptionsChange, TorrentOptionsForm};
 pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
 pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
 use iced::window;
@@ -227,6 +229,7 @@ pub enum StartDialog {
     Creator,
     ShareLimits,
     Category,
+    TorrentOptions,
 }
 
 impl Default for Options {
@@ -889,6 +892,8 @@ pub enum Dialog {
     Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
     /// 刪除 RSS 的 feed 或資料夾前確認。
     ConfirmRssRemove { path: String },
+    /// 「Torrent 選項」（qBittorrent `TorrentOptionsDialog`）。
+    TorrentOptions(Box<TorrentOptionsForm>),
     /// 新增 tracker（qBittorrent `TrackersAdditionDialog`）：一行一個網址，也可以從網址下載清單。
     AddTrackers { id: TorrentId, text: creator::EditorText, list_url: String, downloading: bool },
     /// 編輯 tracker 網址（qBittorrent `editSelectedTracker`）。
@@ -931,6 +936,8 @@ pub enum CategoryCommand {
 /// 對選取的 torrent 做的操作。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// 「Torrent 選項…」。
+    TorrentOptions,
     Start,
     Stop,
     ForceStart,
@@ -1042,6 +1049,7 @@ pub enum Message {
     SettingsConnection(ConnectionChange),
     SettingsSpeed(SpeedChange),
     SettingsDownloads(DownloadsChange),
+    TorrentOptions(TorrentOptionsChange),
     Log(LogMessage),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
@@ -1517,6 +1525,11 @@ impl App {
                     // 截圖檢查用：編輯第一個子分類（「預設」說明用父分類的設定）。
                     app.filter.category = app.categories.iter().find(|c| c.contains('/')).cloned();
                     let _ = app.category_command(CategoryCommand::Edit);
+                    app.dialog.take()
+                }
+                StartDialog::TorrentOptions => {
+                    let ids = app.selected_ids();
+                    let _ = app.open_torrent_options(ids);
                     app.dialog.take()
                 }
                 StartDialog::ShareLimits => {
@@ -2135,6 +2148,7 @@ impl App {
                 }
             }
             Message::Log(message) => return self.update_log(message),
+            Message::TorrentOptions(change) => self.change_torrent_options(change),
             Message::SettingsDownloads(change) => {
                 if let Some(Dialog::Settings(SettingsForm { downloads: Some(form), .. })) = &mut self.dialog {
                     match change {
@@ -3330,6 +3344,7 @@ impl App {
             Action::SetSequential(enabled) => self.run(Command::SetSequential { ids, enabled }),
             Action::SetFirstLastPiece(enabled) => self.run(Command::SetFirstLastPiece { ids, enabled }),
             Action::SetSuperSeeding(enabled) => self.run(Command::SetSuperSeeding { ids, enabled }),
+            Action::TorrentOptions => return self.open_torrent_options(ids),
             Action::ShareLimits => {
                 // 選取的設定都一樣就顯示那一組，不一樣就從「全部預設」開始（同 qBittorrent 的
                 // Torrent 選項：不一致的欄位不預先填）。
@@ -3443,6 +3458,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Settings(SettingsForm { share_limits: Some(form), .. })) => Some(&mut **form),
             Some(Dialog::ShareLimits { form, .. }) => Some(form),
+            Some(Dialog::TorrentOptions(f)) => Some(&mut f.current.share),
             Some(Dialog::Category { form, .. }) => Some(form),
             _ => None,
         }
@@ -3554,6 +3570,7 @@ impl App {
                 | Dialog::AddPeers { .. }
                 | Dialog::AddTrackers { .. }
                 | Dialog::EditTracker { .. }
+                | Dialog::TorrentOptions(_)
         );
         self.dialog = Some(dialog);
         if has_input {
@@ -3862,6 +3879,7 @@ impl App {
                     }
                 }
             }
+            Dialog::TorrentOptions(form) => self.submit_torrent_options(form),
             Dialog::ShareLimits { ids, form } => match form.parse() {
                 Ok(limits) => self.backend.execute(Command::SetShareLimits { ids: ids.clone(), limits }),
                 Err(hint) => Err(BackendError::new("分享限制的數值不正確", hint)),
@@ -5612,6 +5630,58 @@ mod tests {
         // 關閉分頁：回到傳輸。
         let _ = app.update(Message::Log(LogMessage::Toggle));
         assert_eq!(app.page, Page::Transfers);
+    }
+
+    #[test]
+    fn torrent_options_dialog_applies_only_changes() {
+        let mut app = app(10);
+        let ids: Vec<TorrentId> = app.order.iter().filter(|id| !app.torrents[*id].is_private).take(2).cloned().collect();
+        // 兩個不同的上傳限制、一個有依順序下載：這兩欄不一致。
+        app.backend.execute(Command::SetUploadLimit { ids: vec![ids[0].clone()], limit: 100 * 1024 }).unwrap();
+        app.backend.execute(Command::SetSequential { ids: vec![ids[0].clone()], enabled: true }).unwrap();
+        app.refresh();
+        let before: Vec<TorrentSnapshot> = ids.iter().map(|id| app.torrents[id].clone()).collect();
+        let _ = app.open_torrent_options(ids.clone());
+        let Some(Dialog::TorrentOptions(form)) = &app.dialog else { panic!() };
+        assert_eq!(form.current.upload_limit, "", "不一致的留空");
+        assert_eq!(form.current.sequential, None);
+        assert_eq!(form.current.download_limit, "0");
+
+        // 改下載限制與「停用 DHT」，其他不動。
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadLimit("64".into())));
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DhtDisabled(true)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        for (id, b) in ids.iter().zip(&before) {
+            let t = &app.torrents[id];
+            assert_eq!(t.download_limit, 64 * 1024);
+            assert!(t.dht_disabled);
+            assert_eq!(t.upload_limit, b.upload_limit, "沒改的欄位保留各自的值");
+            assert_eq!(t.sequential, b.sequential);
+            assert_eq!(t.save_path, b.save_path);
+        }
+
+        // 位置：「另一個路徑」勾了卻沒填、相對路徑：留在對話框。
+        let _ = app.open_torrent_options(vec![ids[0].clone()]);
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::UseDownloadPath(true)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::TorrentOptions(_))));
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadPath("相對/路徑".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(matches!(app.dialog, Some(Dialog::TorrentOptions(_))));
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadPath("/暫存".into())));
+        let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::SavePath("/新的位置".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        app.refresh();
+        assert_eq!(app.torrents[&ids[0]].save_path, "/新的位置");
+
+        // 選單有「Torrent 選項…」。
+        let _ = app.update(Message::RowPressed(ids[0].clone()));
+        assert!(menu_bar::entries(&app, MenuId::Torrent)
+            .iter()
+            .any(|e| matches!(e, Entry::Action { title: "Torrent 選項…", message: Some(_), .. })));
     }
 
     #[test]

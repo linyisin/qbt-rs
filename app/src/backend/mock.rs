@@ -1520,6 +1520,24 @@ impl TorrentBackend for MockBackend {
                 (inner.session.download_limit, inner.session.upload_limit) =
                     if enabled { (s.alt_download, s.alt_upload) } else { (s.download, s.upload) };
             }
+            Command::SetLocation { ids, save_path, download_path } => {
+                let absolute = |p: &str| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_absolute();
+                if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
+                    return Err(BackendError::new("儲存位置要是完整的資料夾路徑", "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑"));
+                }
+                inner.modify(&ids, |t| {
+                    t.snap.save_path = save_path.trim().to_string();
+                    t.snap.download_path = match &download_path {
+                        Some(dp) if t.snap.progress < 1.0 => dp.trim().to_string(),
+                        _ => String::new(),
+                    };
+                });
+            }
+            Command::SetPeerDiscovery { ids, dht_disabled, pex_disabled, lsd_disabled } => inner.modify(&ids, |t| {
+                t.snap.dht_disabled = dht_disabled.unwrap_or(t.snap.dht_disabled);
+                t.snap.pex_disabled = pex_disabled.unwrap_or(t.snap.pex_disabled);
+                t.snap.lsd_disabled = lsd_disabled.unwrap_or(t.snap.lsd_disabled);
+            }),
             Command::AddTrackers { id, urls } => {
                 let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
                 inner.modify(&[id], |t| {

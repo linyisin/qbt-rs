@@ -19,7 +19,7 @@ use super::BackendError;
 use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -79,6 +79,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE torrents ADD COLUMN move_on_finish TEXT;",
     // 第 9 版：使用者改過的 tracker 清單（一行一個；NULL 表示用 torrent 檔裡的）。
     "ALTER TABLE torrents ADD COLUMN trackers TEXT;",
+    // 第 10 版：這個 torrent 關閉的使用者來源（qBittorrent「Torrent 選項」的停用 DHT／PeX／LSD）。
+    "ALTER TABLE torrents ADD COLUMN dht_disabled INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN pex_disabled INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE torrents ADD COLUMN lsd_disabled INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -130,6 +134,10 @@ pub struct TorrentMeta {
     pub move_on_finish: Option<String>,
     /// 使用者改過的 tracker 清單（librqbit 重新啟動時用 torrent 檔裡的）；`None` 表示沒改過。
     pub trackers: Option<Vec<String>>,
+    /// 這個 torrent 不用 DHT／PeX／LSD（librqbit 不保存，啟動後再設定）。
+    pub dht_disabled: bool,
+    pub pex_disabled: bool,
+    pub lsd_disabled: bool,
 }
 
 /// 分享率上限存成 qBittorrent 的數字：-2 預設、-1 不限制。
@@ -274,7 +282,7 @@ impl MetadataStore {
                         download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                         sequential, first_last_piece, super_seeding,
                         ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action,
-                        last_activity, move_on_finish, trackers
+                        last_activity, move_on_finish, trackers, dht_disabled, pex_disabled, lsd_disabled
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -316,6 +324,9 @@ impl MetadataStore {
                         trackers: r
                             .get::<_, Option<String>>(26)?
                             .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()),
+                        dht_disabled: r.get(27)?,
+                        pex_disabled: r.get(28)?,
+                        lsd_disabled: r.get(29)?,
                     },
                 ))
             })
@@ -344,9 +355,10 @@ impl MetadataStore {
                                    download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                                    sequential, first_last_piece, super_seeding,
                                    ratio_limit, seeding_time_limit, inactive_seeding_time_limit,
-                                   share_limits_mode, share_limit_action, last_activity, move_on_finish, trackers)
+                                   share_limits_mode, share_limit_action, last_activity, move_on_finish, trackers,
+                                   dht_disabled, pex_disabled, lsd_disabled)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, ?26, ?27)
+                     ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
@@ -361,7 +373,8 @@ impl MetadataStore {
                 inactive_seeding_time_limit = excluded.inactive_seeding_time_limit,
                 share_limits_mode = excluded.share_limits_mode, share_limit_action = excluded.share_limit_action,
                 last_activity = excluded.last_activity, move_on_finish = excluded.move_on_finish,
-                trackers = excluded.trackers",
+                trackers = excluded.trackers, dht_disabled = excluded.dht_disabled,
+                pex_disabled = excluded.pex_disabled, lsd_disabled = excluded.lsd_disabled",
             params![
                 info_hash,
                 meta.name_override,
@@ -389,7 +402,10 @@ impl MetadataStore {
                 meta.share_limits.action.to_code(),
                 meta.last_activity,
                 meta.move_on_finish,
-                meta.trackers.as_ref().map(|list| list.join("\n"))
+                meta.trackers.as_ref().map(|list| list.join("\n")),
+                meta.dht_disabled,
+                meta.pex_disabled,
+                meta.lsd_disabled
             ],
         )
         .map_err(db_error)?;
@@ -626,6 +642,9 @@ mod tests {
             last_activity: Some(1_763_000_100),
             move_on_finish: Some("/資料/完成".into()),
             trackers: Some(vec!["udp://tracker.example.org:6969/announce".into(), "https://t.example.net/announce".into()]),
+            dht_disabled: true,
+            pex_disabled: false,
+            lsd_disabled: true,
         }
     }
 

@@ -281,6 +281,10 @@ pub struct TorrentSnapshot {
 
     pub save_path: String,
     pub download_path: String,
+    /// 這個 torrent 關閉了 DHT／PeX／LSD（qBittorrent `isDHTDisabled` 等）。
+    pub dht_disabled: bool,
+    pub pex_disabled: bool,
+    pub lsd_disabled: bool,
 
     pub info_hash_v1: Option<String>,
     pub info_hash_v2: Option<String>,
@@ -338,6 +342,9 @@ impl TorrentSnapshot {
             next_announce_secs: 0,
             save_path: String::new(),
             download_path: String::new(),
+            dht_disabled: false,
+            pex_disabled: false,
+            lsd_disabled: false,
             info_hash_v1: None,
             info_hash_v2: None,
         }

@@ -128,6 +128,13 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **Torrent 選項**（2026-11-27；對照 qBittorrent `TorrentOptionsDialog`）：torrent 列表右鍵選單的「Torrent 選項…」（在分類、標籤之後，同 qBittorrent），一次改一個或多個 torrent。
+  - **欄位**：儲存到、「未完成的 torrent 放在另一個路徑」、分類、上傳／下載速率限制（KiB/s，0 不限制）、分享限制（同「分享限制…」對話框）、這個 torrent 停用 DHT／PeX／LSD、依順序下載、先下載第一和最後一塊。
+  - **多選**：選取的 torrent 值都一樣的欄位才預先填，不一樣的留空、核取方塊標「（不一致）」；按「確定」時只套用改過的欄位（同 qBittorrent `m_initialValues`）。私人 torrent 不能改 DHT／PeX／LSD。
+  - **位置**：新指令一次設定儲存路徑與未完成的路徑：還沒下載完而且有另一個路徑的放在那裡、完成後搬到儲存路徑（qBittorrent `adjustStorageLocation`），其他的搬到儲存路徑。
+  - **DHT／PeX／LSD**：fork 的 `Session::set_peer_discovery`（開關放在 `PeerSources`），執行中也生效：停用時 DHT／LSD 的查詢在下一個使用者出現時結束、PeX 的訊息不再處理；恢復時另外開始查詢。設定存在 SQLite（資料庫第 10 版），重新啟動後再套用。
+  - **和 qBittorrent 不同**：沒有「自動 torrent 管理」（qbt-rs 的分類沒有儲存路徑）；速率限制是輸入框，沒有滑桿。
+  - **測試**：fork 的 PeX 端對端測試加上「只對這個 torrent 停用」；`PeerSources` 的開關；引擎整合（停用 DHT／PeX 存進快照、已下載完的直接搬到儲存路徑、相對路徑錯誤）；App 的不一致欄位、只套用改過的、位置的檢查、選單項目。DHT 與 LSD 在這台沒有測試環境，沒有端對端測試。截圖確認過深淺色主題。
 - [x] **內容配置與停止條件**（2026-11-27；對照 qBittorrent `TorrentContentLayout`、`Torrent::StopCondition`）：新增對話框多了「內容配置」與「停止條件」，預設值在「設定 → 下載」。
   - **內容配置**：原始（多檔案的 torrent 放在以它命名的資料夾）、建立子資料夾（單一檔案的也放進資料夾，名稱是檔名去掉副檔名，同 qBittorrent `addRootFolder`）、不建立子資料夾（多檔案的直接放在儲存路徑）。fork 新增 `AddTorrentOptions::content_layout`；`ManagedTorrent::content_root` 從實際的位置判斷 torrent 自己的資料夾，所以儲存路徑的顯示與「搬移儲存位置」在三種配置下都正確，重新啟動後也是。
   - **停止條件**：無、收到 metadata 時、檔案檢查完成時。「收到 metadata 時」：librqbit 新增磁力連結時會先拿到 metadata 才加入，所以等於加入後不要開始；.torrent 檔沒有這個選項（同 qBittorrent：已經有 metadata 時拿掉，預設是它的話改成不開始）。「檔案檢查完成時」：第一次檢查完就停止，並寫進執行紀錄。「加入後立即開始」沒勾時停止條件停用。

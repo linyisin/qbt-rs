@@ -1073,6 +1073,10 @@ impl LibrqbitBackend {
                     engine.session.set_trackers(&handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
                 }
                 state.trackers_applied.insert(hash.clone());
+                // 這個 torrent 停用的 DHT／PeX／LSD（librqbit 不保存）。
+                if let Some(m) = state.meta.get(&hash).filter(|m| m.dht_disabled || m.pex_disabled || m.lsd_disabled) {
+                    engine.session.set_peer_discovery(&handle, !m.dht_disabled, !m.pex_disabled, !m.lsd_disabled);
+                }
             }
             if !state.priorities_applied.contains(&hash) {
                 let stored = state.meta.get(&hash).and_then(|m| m.file_priorities.clone());
@@ -2370,6 +2374,9 @@ fn build_snapshot(
         }
         None => t.save_path = handle.save_path().display().to_string(),
     }
+    t.dht_disabled = meta.dht_disabled;
+    t.pex_disabled = meta.pex_disabled;
+    t.lsd_disabled = meta.lsd_disabled;
     t.info_hash_v1 = (!info.is_some_and(|i| i.v2_only)).then_some(hash);
     t.info_hash_v2 = info.and_then(|i| i.info_hash_v2.clone());
     t
@@ -3129,6 +3136,53 @@ impl TorrentBackend for LibrqbitBackend {
                 }
                 Ok(())
             }
+            Command::SetLocation { ids, save_path, download_path } => {
+                let absolute = |p: &str| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_absolute();
+                if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
+                    return Err(BackendError::new("儲存位置要是完整的資料夾路徑", folder_hint()));
+                }
+                let save_path = save_path.trim().to_string();
+                for id in ids {
+                    let (_, handle) = self.handle(&id)?;
+                    let hash = id.as_str().to_string();
+                    let finished = handle.stats().finished;
+                    // 還沒下載完、有另一個路徑：放在那裡，完成後搬到儲存路徑（qBittorrent
+                    // `TorrentImpl::adjustStorageLocation`）。
+                    let (target, move_on_finish) = match download_path.as_deref().map(str::trim) {
+                        Some(dp) if !finished => (dp.to_string(), Some(save_path.clone())),
+                        _ => (save_path.clone(), None),
+                    };
+                    {
+                        let mut state = self.shared.lock();
+                        if let Some(meta) = state.meta.get_mut(&hash) {
+                            meta.move_on_finish = move_on_finish;
+                        }
+                        state.save_meta(&hash);
+                    }
+                    if std::path::Path::new(&target) != handle.save_path() {
+                        self.execute(Command::Move { ids: vec![id], save_path: target })?;
+                    }
+                }
+                Ok(())
+            }
+            Command::SetPeerDiscovery { ids, dht_disabled, pex_disabled, lsd_disabled } => {
+                for id in ids {
+                    let (engine, handle) = self.handle(&id)?;
+                    let hash = id.as_str().to_string();
+                    let flags = {
+                        let mut state = self.shared.lock();
+                        let Some(meta) = state.meta.get_mut(&hash) else { continue };
+                        meta.dht_disabled = dht_disabled.unwrap_or(meta.dht_disabled);
+                        meta.pex_disabled = pex_disabled.unwrap_or(meta.pex_disabled);
+                        meta.lsd_disabled = lsd_disabled.unwrap_or(meta.lsd_disabled);
+                        let flags = (meta.dht_disabled, meta.pex_disabled, meta.lsd_disabled);
+                        state.save_meta(&hash);
+                        flags
+                    };
+                    engine.session.set_peer_discovery(&handle, !flags.0, !flags.1, !flags.2);
+                }
+                Ok(())
+            }
             Command::Move { ids, save_path } => {
                 let target = PathBuf::from(save_path.trim());
                 if save_path.trim().is_empty() || !target.is_absolute() {
@@ -3585,6 +3639,33 @@ mod tests {
             current()
         });
         assert!(t.stopped);
+        // Torrent 選項：停用 DHT、PeX（交給引擎、記進資料庫、顯示在快照）。
+        backend
+            .execute(Command::SetPeerDiscovery { ids: vec![t.id.clone()], dht_disabled: Some(true), pex_disabled: Some(true), lsd_disabled: None })
+            .unwrap();
+        let t = wait_for("快照顯示停用", 10, || {
+            backend.poll(0);
+            current().filter(|t| t.dht_disabled && t.pex_disabled && !t.lsd_disabled)
+        });
+        // 位置：已經下載完的，「另一個路徑」不用，直接搬到儲存路徑。
+        wait_for("檢查完成", 30, || {
+            backend.poll(0);
+            current().filter(|t| !t.state.is_checking() && t.progress >= 1.0)
+        });
+        let other = root.0.join("其他");
+        backend
+            .execute(Command::SetLocation {
+                ids: vec![t.id.clone()],
+                save_path: other.display().to_string(),
+                download_path: Some(root.0.join("暫存").display().to_string()),
+            })
+            .unwrap();
+        wait_for("搬到新的儲存路徑", 30, || {
+            backend.poll(0);
+            current().filter(|t| t.save_path == other.display().to_string() && t.download_path.is_empty())
+        });
+        assert!(other.join("一.bin").exists());
+        assert!(backend.execute(Command::SetLocation { ids: vec![t.id.clone()], save_path: "相對".into(), download_path: None }).is_err());
     }
 
     /// 不連網路：用本機檔案做一個 torrent，加進引擎，確認它會檢查現有的檔案並開始做種，
