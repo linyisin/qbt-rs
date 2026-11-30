@@ -136,6 +136,8 @@ pub enum AddSource {
     Url(String),
     /// 本機的 .torrent 檔路徑。
     File(String),
+    /// 已經讀進來的 .torrent 檔內容（監視的資料夾：讀完就刪檔，不能等引擎啟動後再讀）。
+    Bytes { name: String, data: Vec<u8> },
 }
 
 /// 連線與 BitTorrent 的設定（qBittorrent「選項 → 連線」「BitTorrent」），下次啟動才生效（同
@@ -260,6 +262,19 @@ impl TorrentFileDelete {
     }
 }
 
+/// 統計（qBittorrent「檢視 → 統計」的 StatsDialog）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Statistics {
+    /// 歷來的上傳、下載量（跨重新啟動累加；qBittorrent 的 AlltimeUL／AlltimeDL）。
+    pub all_time_upload: u64,
+    pub all_time_download: u64,
+    /// 這次執行浪費的量：重複收到的區塊與沒通過雜湊檢查的分塊（qBittorrent 的 totalWasted）。
+    pub session_waste: u64,
+    pub connected_peers: u32,
+    /// 正在宣告的 tracker 數（qBittorrent 的 queuedTrackerAnnounces）。
+    pub queued_tracker_announces: u32,
+}
+
 /// 檢查 tracker 網址：要是 http://、https:// 或 udp://（引擎支援的三種，同 libtorrent 一般用的），
 /// UDP 要有連接埠。回傳正規化後的網址。
 pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
@@ -318,6 +333,10 @@ pub struct DownloadSettings {
     pub run_on_added: String,
     pub run_on_finished_enabled: bool,
     pub run_on_finished: String,
+    /// 自動從這些資料夾加入 torrent（qBittorrent `TorrentFilesWatcher`）。
+    pub watched_folders: Vec<crate::watch::WatchedFolder>,
+    /// 下載完成時寄電子郵件通知（qBittorrent `MailNotification`）。
+    pub mail: crate::mail::MailSettings,
 }
 
 impl DownloadSettings {
@@ -339,6 +358,8 @@ impl DownloadSettings {
             run_on_added: String::new(),
             run_on_finished_enabled: false,
             run_on_finished: String::new(),
+            watched_folders: Vec::new(),
+            mail: crate::mail::MailSettings::default(),
         }
     }
 }
@@ -757,6 +778,14 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 連線與 BitTorrent 的設定（儲存的值，下次啟動生效）；後端不支援時回傳 `None`。
     fn connection_settings(&self) -> Option<ConnectionSettings> {
+        None
+    }
+
+    /// 程式結束前寫入還沒存的資料（例如統計的歷來量、累計時間）。
+    fn save_before_exit(&self) {}
+
+    /// 統計；後端不支援時回傳 `None`。
+    fn statistics(&self) -> Option<Statistics> {
         None
     }
 

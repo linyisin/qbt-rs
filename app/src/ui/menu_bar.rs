@@ -216,6 +216,9 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::check("搜尋引擎", app.search_widget, Message::Search(SearchMessage::ToggleWidget)),
             // qBittorrent「檢視 → RSS 閱讀器」：顯示或隱藏 RSS 分頁。
             Entry::check("RSS 閱讀器", app.rss.settings.show_widget, Message::Rss(RssMessage::ToggleWidget)),
+            Entry::Separator,
+            // qBittorrent「檢視 → 統計」。
+            Entry::action("統計…", "Ctrl+I", Some(Message::OpenDialog(Box::new(Dialog::Statistics)))),
         ],
         MenuId::Tools => vec![
             // qBittorrent「工具 → Torrent 製作工具」。
@@ -226,6 +229,21 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::action("RSS 下載器…", "", Some(Message::Rss(RssMessage::OpenDownloader))),
             // 同上：qBittorrent 只放在搜尋分頁的按鈕。
             Entry::action("搜尋外掛…", "", Some(Message::Search(SearchMessage::OpenPlugins))),
+            Entry::Separator,
+            // qBittorrent「工具 → 下載完成後」。
+            Entry::Submenu {
+                title: "下載完成後",
+                entries: crate::power::AutoAction::ALL
+                    .into_iter()
+                    .map(|a| Entry::Action {
+                        title: a.label(),
+                        shortcut: "",
+                        message: a.available().then_some(Message::SetAutoAction(a)),
+                        checked: Some(app.auto_action == a),
+                        icon: None,
+                    })
+                    .collect(),
+            },
             Entry::Separator,
             Entry::action("全域下載速率限制…", "", Some(Message::OpenGlobalLimit { upload: false })),
             Entry::action("全域上傳速率限制…", "", Some(Message::OpenGlobalLimit { upload: true })),

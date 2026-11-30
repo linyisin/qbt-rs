@@ -128,6 +128,34 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **下載完成時寄電子郵件通知**（2026-11-30；對照 qBittorrent「選項 → 下載 → 電子郵件通知」、`Application::sendNotificationEmail`、`Net::SMTPClient`）：
+  - **設定**：寄件人、收件人（「;」分開的各寄一封，「,」分開的同一封，同 qBittorrent）、SMTP 伺服器（「主機:連接埠」，沒寫連接埠用 25／STARTTLS 587／SMTPS 465）、加密（不加密／STARTTLS／SMTPS，預設 SMTPS 同 qBittorrent）、需要驗證（使用者名稱、密碼，可勾「顯示密碼」）。存在資料庫的設定；密碼同 qBittorrent 以未加密的方式儲存，設定頁有提醒。開啟時按「完成」會先檢查地址與伺服器格式。
+  - **寄信**（`mail.rs`，翻譯自 `smtpclient.cpp`）：EHLO（不行再 HELO）、STARTTLS（伺服器沒有提供就不寄）、AUTH PLAIN／LOGIN、MAIL FROM／RCPT TO／DATA；標頭的中文用 `=?utf-8?b?…?=`、內文用 base64。TLS 用 rustls 加系統憑證（同 reqwest），沒有新增要下載的 crate（`tokio-rustls`、`rustls-platform-verifier`、`base64`、`gethostname` 都已經在 lockfile 裡）。在背景寄，結果寫進執行紀錄。
+  - **內容**：同 qBittorrent：名稱、大小（要下載的部分）、儲存路徑（完成後要搬移的是搬移後的路徑）、下載花了多久。
+  - **傳送測試郵件**：用設定頁上目前填的值寄（qBittorrent 用已套用的設定），寄送中按鈕停用，結果顯示在狀態列。
+  - **和 qBittorrent 不同**：沒有 CRAM-MD5（伺服器只提供它時說明無法登入）；伺服器不支援我們的驗證方式時直接停止（qBittorrent 會略過驗證繼續）；內文 base64 每 76 字元換行（RFC 2045）；每封最多等 60 秒。
+  - **測試**：本機假 SMTP 伺服器：分組寄送、標頭與內文、PLAIN／LOGIN、只有 CRAM-MD5、收件人被拒、要求 STARTTLS 但沒有提供、連不上、SMTPS 連到不加密的伺服器；引擎整合（真的下載完成後寄出，內容是搬移後的路徑）；App 的設定表單與測試郵件流程；設定保存。截圖確認過深淺色主題。
+  - **沒有實測**：真的郵件服務（需要帳號密碼）與 TLS 成功的路徑（沒有本機憑證可以測；STARTTLS／SMTPS 的錯誤路徑有測）。
+- [x] **自動從資料夾加入 torrent**（2026-11-29；對照 qBittorrent「選項 → 下載」的監視資料夾、`TorrentFilesWatcher`）：
+  - **設定**：「設定 → 下載」可以加多個資料夾，每個有儲存到（留空用預設儲存路徑）、分類、包含子資料夾；存在資料庫的設定（JSON，qBittorrent 是 `watched_folders.json`）。路徑空白、不是完整路徑、重複、資料夾不存在時，該列底下即時說明，按「完成」也會擋下（同 qBittorrent `doSetWatchedFolder` 的檢查）。
+  - **檢查**（`watch.rs`，翻譯自 `torrentfileswatcher.cpp`）：每 10 秒在背景執行緒看一次（`WATCH_INTERVAL`）。`.torrent` 讀得懂就直接加入（不顯示新增對話框）並刪除檔案；讀不懂的（可能還在寫入）之後再試，5 次以後改名成 `.qbt_rejected`。`.magnet` 一行一個磁力連結（最大 100 MiB），讀完刪除，看不懂的行寫進執行紀錄。包含子資料夾時，子資料夾裡的存到「儲存路徑／相對路徑」；本身也是監視資料夾的子資料夾跳過。
+  - **新增來源**：新增 `AddSource::Bytes`（已經讀進來的 .torrent 內容）。檔案讀完就刪，引擎還在啟動、新增要排隊時也不必再讀一次檔案。
+  - **和 qBittorrent 不同**：一律定時檢查（qBittorrent 本機資料夾用 `QFileSystemWatcher` 立刻知道）；每個資料夾只有儲存到、分類、包含子資料夾三個選項（qBittorrent 可以設定完整的新增參數）。
+  - **測試**：掃描（加入並刪除、壞掉的 torrent 重試後改名、子資料夾與巢狀的監視資料夾）、檢查規則、JSON；App 的設定表單、每 10 秒一次、找到的直接加入並套用分類；引擎的設定保存與 bytes 來源。截圖確認過深淺色主題。
+  - **已知限制**：同設定頁其他選項，iced 0.14 只有輸入框能用 Tab 移過去，「移除」「新增資料夾」按鈕與核取方塊要用滑鼠。
+- [x] **下載完成後的動作**（2026-11-29；對照 qBittorrent「工具 → 下載完成後」、`Application::allTorrentsFinished`、`ShutdownConfirmDialog`、`Utils::OS::shutdownComputer`）：
+  - **選項**：不做任何事、結束 qbt-rs、讓電腦睡眠、休眠、重新開機、關機（macOS 沒有休眠，同 qBittorrent）。選擇存在 `ui.json`。
+  - **時機**：有 torrent 剛下載完，而且沒有其他還沒完成的（停止的、錯誤的不算），同 qBittorrent `hasUnfinishedTorrents`。
+  - **確認**：倒數 15 秒的確認對話框，時間到就執行；預設按鈕是「取消」（Enter 是取消，不會因為按錯鍵就關機）；原本開著的對話框先收起來、取消後放回去；縮到通知區域時會把視窗打開。只有「結束」可以勾「不要再顯示」。電腦的動作做完一次就改回「不做任何事」，「結束」會保留（同 qBittorrent）。
+  - **執行**（`power.rs`）：先保存介面設定、統計、累計時間，再交給系統：Linux 用 `systemctl suspend／hibernate／reboot／poweroff`（同樣經過 logind；qBittorrent 直接用 D-Bus），macOS 用 `osascript` 叫 System Events，Windows 用 `shutdown.exe` 與 `rundll32 powrprof.dll`（關機、重新開機前等 10 秒，同 qBittorrent），然後結束程式。系統不允許時，在狀態列與執行紀錄說明。
+  - **安全**：測試時不會真的執行（`cfg(test)` 只記下來）；截圖用的 `--dialog auto-confirm` 是預覽，不倒數、按鈕也不會執行。
+  - **沒有實測**：真的讓電腦睡眠、休眠、重新開機、關機（會影響這台開發機）；Windows、macOS 的命令只照文件寫，沒有執行過。
+  - **測試**：各平台的命令、「還沒完成」的判斷；App 的選單、不做任何事時不確認、Enter 取消並放回原本的對話框、倒數結束後執行並改回不做任何事、「結束」的不再確認、預覽不會執行；設定的保存。截圖確認過深淺色主題。
+- [x] **統計**（2026-11-27；對照 qBittorrent `StatsDialog`）：「檢視 → 統計…」（Ctrl+I，同 qBittorrent），每次輪詢更新。
+  - **使用者統計**：歷來上傳量、歷來下載量（跨重新啟動累加，存在資料庫的設定，每 30 秒與結束程式前寫入，同 qBittorrent 的 AlltimeUL／AlltimeDL）、歷來分享率（兩者都有資料才算）、這次浪費的量、連線中的使用者。**Tracker 統計**：正在宣告的 tracker。
+  - **浪費的量**：fork 新增 session 的 `wasted_bytes` 計數：取消後才收到的區塊、別的使用者已經完成的分塊的區塊，以及沒通過雜湊檢查的整個分塊（同 libtorrent 的 recv_redundant_bytes + recv_failed_bytes）。
+  - **和 qBittorrent 不同**：沒有「快取統計」與「效能統計」（來自 libtorrent 的磁碟快取，librqbit 沒有）；歷來的量只計算 torrent 的資料，不含通訊協定的額外流量；「正在宣告的 tracker」是正在更新中的 tracker 數，不是 libtorrent 的宣告佇列。
+  - **測試**：fork 的 `tests/e2e_wasted.rs`（做種端的檔案在檢查後被改壞，下載端的分塊沒通過雜湊檢查，算進浪費的量）；引擎整合（歷來的量從資料庫讀回來）；App 的選單、Ctrl+I、Enter 關閉。截圖確認過深淺色主題。
 - [x] **Torrent 選項**（2026-11-27；對照 qBittorrent `TorrentOptionsDialog`）：torrent 列表右鍵選單的「Torrent 選項…」（在分類、標籤之後，同 qBittorrent），一次改一個或多個 torrent。
   - **欄位**：儲存到、「未完成的 torrent 放在另一個路徑」、分類、上傳／下載速率限制（KiB/s，0 不限制）、分享限制（同「分享限制…」對話框）、這個 torrent 停用 DHT／PeX／LSD、依順序下載、先下載第一和最後一塊。
   - **多選**：選取的 torrent 值都一樣的欄位才預先填，不一樣的留空、核取方塊標「（不一致）」；按「確定」時只套用改過的欄位（同 qBittorrent `m_initialValues`）。私人 torrent 不能改 DHT／PeX／LSD。

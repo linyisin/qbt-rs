@@ -23,7 +23,7 @@ use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
 use super::widgets::{
-    body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, small_number, tip, vline,
+    body, ellipsize, heading, icon_button, label, note, number, primary_button, secondary_button, small, small_number, tip, vline,
 };
 
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
@@ -146,6 +146,8 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         Dialog::TorrentOptions(form) => torrent_options_dialog(form),
         Dialog::Category { name, editing, form } => category_dialog(app, name, *editing, form),
         Dialog::About => about(app),
+        Dialog::Statistics => statistics(app),
+        Dialog::AutoActionConfirm { action, remaining, dont_show_again, .. } => auto_action_confirm(*action, *remaining, *dont_show_again),
     }
 }
 
@@ -968,6 +970,8 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
             note("下載完成後自動搬到儲存路徑。新增對話框裡沒有另外選資料夾時，使用預設儲存路徑。"),
         ]
         .spacing(size::SPACE_2),
+        watched_folders(&f.watched_folders),
+        mail_section(f),
         column![
             section_title("排除的檔名"),
             toggle("不下載符合下列名稱的檔案", f.excluded_enabled, true, D::ExcludedEnabled),
@@ -986,6 +990,127 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         ]
         .spacing(size::SPACE_2),
     ]
+}
+
+/// 下載完成時寄電子郵件通知（qBittorrent「選項 → 下載 → 電子郵件通知」）。沒勾的時候其他欄位停用。
+fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
+    use crate::app::DownloadsChange as D;
+    use crate::mail::SmtpEncryption;
+    fn msg(change: D) -> Message {
+        Message::SettingsDownloads(change)
+    }
+    let m = &f.mail;
+    let on = m.enabled;
+    let auth_on = on && m.auth;
+    let field = |placeholder: &'static str, value: &str, mono: bool, secure: bool, on_input: Option<fn(String) -> D>| {
+        let mut input = text_input(placeholder, value)
+            .on_submit(Message::DialogSubmit)
+            .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .secure(secure)
+            .style(theme::text_field);
+        if let Some(f) = on_input {
+            input = input.on_input(move |v| msg(f(v)));
+        }
+        Element::from(input)
+    };
+    let enabled = |active: bool, f: fn(String) -> D| active.then_some(f);
+    let toggle = |caption: &'static str, value: bool, active: bool, on_toggle: fn(bool) -> D| {
+        check_box(caption, value, active.then(|| Box::new(move |v| msg(on_toggle(v))) as Box<dyn Fn(bool) -> Message>))
+    };
+    let test_caption = if f.mail_testing { "寄送中…" } else { "傳送測試郵件" };
+    column![
+        section_title("電子郵件通知"),
+        toggle("下載完成時寄電子郵件通知", on, true, D::MailEnabled),
+        row![
+            container(labeled("寄件人", field("name@example.com", &m.sender, false, false, enabled(on, D::MailSender)))).width(Length::Fill),
+            container(labeled("收件人", field("a@example.com; b@example.com", &m.recipients, false, false, enabled(on, D::MailRecipients))))
+                .width(Length::Fill),
+        ]
+        .spacing(size::SPACE_3),
+        note("多個收件人：用「;」分開的會各收到一封信，用「,」分開的收到同一封信（彼此看得到地址）。"),
+        row![
+            container(labeled("SMTP 伺服器", field("smtp.example.com:465", &m.server, true, false, enabled(on, D::MailServer)))).width(Length::Fill),
+            container(labeled("加密", choice(SmtpEncryption::ALL.to_vec(), m.encryption, |v| msg(D::MailEncryption(v)), on)))
+                .width(Length::Fixed(size::SETTINGS_CHOICE_WIDTH)),
+        ]
+        .spacing(size::SPACE_3),
+        toggle("需要驗證", m.auth, on, D::MailAuth),
+        row![
+            container(labeled("使用者名稱", field("", &m.username, false, false, enabled(auth_on, D::MailUsername)))).width(Length::Fill),
+            container(labeled("密碼", field("", &m.password, false, !f.mail_show_password, enabled(auth_on, D::MailPassword)))).width(Length::Fill),
+        ]
+        .spacing(size::SPACE_3),
+        toggle("顯示密碼", f.mail_show_password, auth_on, D::MailShowPassword),
+        note("注意：密碼以未加密的方式儲存（同 qBittorrent）。有些郵件服務要用「應用程式密碼」，不能用登入密碼。"),
+        row![secondary_button(test_caption, (on && !f.mail_testing).then_some(msg(D::MailTest)))],
+        note("用上面目前填的設定寄一封測試信；結果顯示在狀態列，錯誤也會寫進執行紀錄。"),
+    ]
+    .spacing(size::SPACE_2)
+    .into()
+}
+
+/// 「自動從這些資料夾加入 torrent」（qBittorrent「選項 → 下載」的監視資料夾）：每個資料夾一組欄位，
+/// 欄位有標籤（不只靠 placeholder），有問題時就在那一列底下說明。
+fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Message> {
+    use crate::app::DownloadsChange as D;
+    let input = |placeholder: &'static str, value: &str, on_input: Box<dyn Fn(String) -> Message>| -> Element<'static, Message> {
+        text_input(placeholder, value)
+            .on_input(on_input)
+            .on_submit(Message::DialogSubmit)
+            .font(theme::FONT_UI)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::text_field)
+            .into()
+    };
+    let mut list = column![section_title("自動從這些資料夾加入 torrent")].spacing(size::SPACE_2);
+    for (i, f) in folders.iter().enumerate() {
+        let msg = move |change: D| Message::SettingsDownloads(change);
+        let mut entry = column![
+            row![
+                container(labeled(
+                    "監視的資料夾",
+                    input("/home/使用者/torrents", &f.path, Box::new(move |v| msg(D::WatchPath(i, v)))),
+                ))
+                .width(Length::Fill),
+                column![space().height(Length::Fixed(size::TEXT_SMALL + size::SPACE_1)), icon_button(Icon::Trash, "移除這個資料夾", Some(msg(D::WatchRemove(i))))],
+            ]
+            .spacing(size::SPACE_2),
+            row![
+                container(labeled("儲存到", input("預設儲存路徑", &f.save_path, Box::new(move |v| msg(D::WatchSavePath(i, v))))))
+                    .width(Length::FillPortion(2)),
+                container(labeled("分類", input("不分類", &f.category, Box::new(move |v| msg(D::WatchCategory(i, v))))))
+                    .width(Length::FillPortion(1)),
+            ]
+            .spacing(size::SPACE_3),
+            check_box_owned("包含子資料夾".to_string(), f.recursive, Some(Box::new(move |v| msg(D::WatchRecursive(i, v))))),
+        ]
+        .spacing(size::SPACE_2);
+        // 剛新增、還沒填的那一列先不提醒。
+        if !f.path.trim().is_empty() {
+            if let Err(e) = crate::watch::check(folders, i) {
+                entry = entry.push(
+                    row![
+                        icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                        small(e.message()).style(theme::status_text(StatusGroup::Error)),
+                    ]
+                    .spacing(size::SPACE_1)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        if i > 0 {
+            list = list.push(super::widgets::hline());
+        }
+        list = list.push(entry);
+    }
+    list.push(row![secondary_button("新增資料夾", Some(Message::SettingsDownloads(D::WatchAdd)))])
+        .push(note(
+            "每 10 秒檢查一次資料夾裡的 .torrent 與 .magnet 檔（.magnet 檔一行一個磁力連結），直接加入、不顯示新增對話框，加入後刪除檔案。讀不懂的 .torrent 檔會再試幾次，最後改名成 .qbt_rejected。包含子資料夾時，子資料夾裡的 torrent 存到儲存路徑底下同名的資料夾。",
+        ))
+        .into()
 }
 
 /// 速度（qBittorrent「選項 → 速度」）：全域與替代速率限制、替代速率的排程、速率限制的套用範圍。
@@ -1436,6 +1561,75 @@ fn confirm_rss_remove<'a>(app: &'a App, path: &'a str) -> Element<'a, Message> {
         column![body(question), note("已經下載的 torrent 不受影響。")].spacing(size::SPACE_2).into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("刪除", Some(Message::DialogSubmit))],
     )
+}
+
+// ───────────────────────────── 下載完成後 ─────────────────────────────
+
+/// 全部下載完成後的動作，倒數確認（qBittorrent `ShutdownConfirmDialog`）：預設按鈕是「取消」
+/// （Enter 是取消），倒數結束就執行；只有「結束」可以勾「不要再顯示」。
+fn auto_action_confirm(action: crate::power::AutoAction, remaining: u32, dont_show_again: bool) -> Element<'static, Message> {
+    let (title, message, now) = action.confirm_texts();
+    let mut content = column![
+        row![
+            icon(Icon::Warning, size::ICON, IconTone::Status(StatusGroup::Stalled)),
+            body(message),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center),
+        body(format!("{remaining} 秒內可以取消。")),
+    ]
+    .spacing(size::SPACE_3);
+    if action == crate::power::AutoAction::Exit {
+        content = content.push(check_box_owned("不要再顯示（下次直接結束）".to_string(), dont_show_again, Some(Box::new(Message::AutoActionDontShow))));
+    }
+    frame(
+        title,
+        content.into(),
+        vec![secondary_button(now, Some(Message::AutoActionNow)), primary_button("取消", Some(Message::CloseDialog))],
+    )
+}
+
+// ───────────────────────────── 統計 ─────────────────────────────
+
+/// 統計（qBittorrent `StatsDialog`）：使用者統計與 Tracker 統計，每次輪詢更新。qBittorrent 的
+/// 快取統計與效能統計來自 libtorrent 的磁碟快取，librqbit 沒有，所以不列。
+fn statistics(app: &App) -> Element<'_, Message> {
+    let u = app.settings.units;
+    let s = app.backend.statistics();
+    let value = |f: &dyn Fn(&crate::backend::Statistics) -> String| s.as_ref().map(f).unwrap_or_else(|| format::NO_DATA.to_string());
+    let row_of = |name: &'static str, v: String| -> Element<'static, Message> {
+        row![
+            label(name).width(Length::Fill),
+            number(v),
+        ]
+        .spacing(size::SPACE_3)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let ratio = |s: &crate::backend::Statistics| {
+        // 同 qBittorrent：上傳和下載都有資料才算。
+        if s.all_time_download > 0 && s.all_time_upload > 0 {
+            format!("{:.2}", s.all_time_upload as f64 / s.all_time_download as f64)
+        } else {
+            format::NO_DATA.to_string()
+        }
+    };
+    let content = column![
+        column![
+            section_title("使用者統計"),
+            row_of("歷來上傳量", value(&|s| format::format_size(Some(s.all_time_upload), u))),
+            row_of("歷來下載量", value(&|s| format::format_size(Some(s.all_time_download), u))),
+            row_of("歷來分享率", value(&ratio)),
+            row_of("這次浪費的量", value(&|s| format::format_size(Some(s.session_waste), u))),
+            row_of("連線中的使用者", value(&|s| s.connected_peers.to_string())),
+        ]
+        .spacing(size::SPACE_2),
+        column![section_title("Tracker 統計"), row_of("正在宣告的 tracker", value(&|s| s.queued_tracker_announces.to_string()))]
+            .spacing(size::SPACE_2),
+        note("「浪費的量」是重複收到的區塊與沒通過雜湊檢查的分塊。歷來的量跨重新啟動累加，只計算 torrent 的資料。引擎沒有磁碟快取，所以沒有快取與效能統計。"),
+    ]
+    .spacing(size::SPACE_4);
+    frame("統計", content.into(), vec![primary_button("關閉", Some(Message::CloseDialog))])
 }
 
 // ───────────────────────────── 關於 ─────────────────────────────

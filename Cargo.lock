@@ -4098,9 +4098,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 name = "qbt-rs"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dispatch2",
  "flate2",
+ "gethostname",
  "iced",
  "iced_aw",
  "ksni",
@@ -4114,8 +4116,10 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "rustls-platform-verifier",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -4634,6 +4638,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",

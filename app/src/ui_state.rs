@@ -9,6 +9,7 @@
 //   - 列表的欄寬、顯示的欄、排序（TransferList/HeaderState）。
 //   - 列表與詳細面板的比例、目前的分頁（TorrentProperties/SplitterSizes、CurrentTab）。
 //   - 視窗大小（MainWindow/geometry；Wayland 不能指定視窗位置，所以只存大小）。
+//   - 下載完成後的動作與「結束」不再確認（ShutdownqBTWhenDownloadsComplete 等、DontConfirmAutoExit）。
 //
 // 存成資料資料夾裡的 ui.json；讀取時缺少、看不懂或超出範圍的值都用預設值，壞掉的檔案不會讓
 // 程式無法啟動。寫入時先寫暫存檔再改名，不會留下寫到一半的檔案。
@@ -40,6 +41,8 @@ pub struct UiState {
     pub details_ratio: f32,
     pub detail_tab: DetailTab,
     pub window_size: Size,
+    pub auto_action: crate::power::AutoAction,
+    pub dont_confirm_auto_exit: bool,
 }
 
 pub fn path(data_dir: &Path) -> PathBuf {
@@ -79,6 +82,8 @@ impl UiState {
             "details_ratio": self.details_ratio,
             "detail_tab": key(self.detail_tab),
             "window": { "width": self.window_size.width, "height": self.window_size.height },
+            "on_downloads_done": self.auto_action.key(),
+            "dont_confirm_auto_exit": self.dont_confirm_auto_exit,
         })
     }
 
@@ -136,6 +141,12 @@ impl UiState {
                 (Some(w), Some(h)) => Size::new(w, h),
                 _ => base.window_size,
             },
+            auto_action: value["on_downloads_done"]
+                .as_str()
+                .and_then(crate::power::AutoAction::from_key)
+                .filter(|a| a.available())
+                .unwrap_or(base.auto_action),
+            dont_confirm_auto_exit: value["dont_confirm_auto_exit"].as_bool().unwrap_or(base.dont_confirm_auto_exit),
         }
     }
 }
@@ -177,6 +188,8 @@ mod tests {
             details_ratio: 0.62,
             detail_tab: DetailTab::General,
             window_size: Size::new(1280.0, 800.0),
+            auto_action: crate::power::AutoAction::Disabled,
+            dont_confirm_auto_exit: false,
         }
     }
 
@@ -194,6 +207,8 @@ mod tests {
         s.details_ratio = 0.5;
         s.detail_tab = DetailTab::Peers;
         s.window_size = Size::new(1440.0, 900.0);
+        s.auto_action = crate::power::AutoAction::Exit;
+        s.dont_confirm_auto_exit = true;
         assert_eq!(UiState::from_json(&s.to_json(), &base()), s);
     }
 

@@ -127,6 +127,8 @@ pub mod size {
     pub const SHARE_DIALOG_WIDTH: f32 = 560.0;
     /// 分享限制的數值欄。
     pub const SHARE_VALUE_WIDTH: f32 = 96.0;
+    /// 設定頁裡和輸入框並排的下拉選單（例如郵件的加密方式）。
+    pub const SETTINGS_CHOICE_WIDTH: f32 = 180.0;
     /// 設定頁做種限制的核取方塊欄（最長的「不活動做種時間達到」放得下，三個數值欄對齊）。
     pub const SEEDING_LIMIT_LABEL_WIDTH: f32 = 200.0;
 

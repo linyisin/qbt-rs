@@ -1026,6 +1026,7 @@ fn source_name(source: &AddSource) -> Result<(String, bool), BackendError> {
             let stem = path.rsplit(['\\', '/']).next().unwrap_or(path);
             Ok((stem.trim_end_matches(".torrent").to_string(), false))
         }
+        AddSource::Bytes { name, .. } => Ok((name.clone(), false)),
     }
 }
 
@@ -1242,6 +1243,19 @@ impl TorrentBackend for MockBackend {
 
     fn default_save_path(&self) -> String {
         self.lock().downloads.save_path.clone()
+    }
+
+    fn statistics(&self) -> Option<crate::backend::Statistics> {
+        let inner = self.lock();
+        let snaps = || inner.torrents.iter().map(|t| &t.snap);
+        // 示範值：歷來的量是這次的加上一段「以前」的量。
+        Some(crate::backend::Statistics {
+            all_time_upload: 1_234 * GIB + snaps().map(|t| t.total_uploaded).sum::<u64>(),
+            all_time_download: 987 * GIB + snaps().map(|t| t.total_downloaded).sum::<u64>(),
+            session_waste: 37 * MIB + 412 * KIB,
+            connected_peers: snaps().map(|t| t.seeds_connected + t.leechers_connected).sum(),
+            queued_tracker_announces: snaps().flat_map(|t| &t.trackers).filter(|e| e.updating).count() as u32,
+        })
     }
 
     fn download_settings(&self) -> Option<DownloadSettings> {
