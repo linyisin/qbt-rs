@@ -35,6 +35,8 @@ uuid = { version = "1", features = ["v4"] }
 serde_json = "1"
 # 下載完成時寄電子郵件通知（mail.rs）：SMTP 的 TLS 與 base64、EHLO 用的主機名稱。這幾個 crate 與版本
 # 都已經在 lockfile 裡（reqwest、winit 的依賴），不用另外下載；TLS 同 reqwest 用 aws-lc-rs 與系統憑證。
+# 介面鎖定密碼的 PBKDF2（同 qBittorrent）；aws-lc-rs 已經是 tokio-rustls 的依賴，不用另外下載。
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 base64 = "0.22"

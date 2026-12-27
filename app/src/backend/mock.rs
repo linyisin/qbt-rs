@@ -1177,6 +1177,7 @@ impl TorrentBackend for MockBackend {
             session: inner.session.clone(),
             labels_changed: inner.labels_changed_at > since,
             errors: Vec::new(),
+            duplicates: Vec::new(),
         }
     }
 
@@ -1395,6 +1396,11 @@ impl TorrentBackend for MockBackend {
                     t.snap.tags.remove(tag);
                 }
             }),
+            Command::ExportTorrents { folder, .. } => {
+                if folder.trim().is_empty() {
+                    return Err(BackendError::new("沒有指定匯出的資料夾", "請輸入要存放 .torrent 檔的資料夾路徑"));
+                }
+            }
             Command::Move { ids, save_path } => {
                 let save_path = save_path.trim().to_string();
                 if save_path.is_empty() {
@@ -1838,6 +1844,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let added = all(&backend).into_iter().find(|t| t.name == "測試 檔案").expect("應該新增了一筆");
@@ -1855,7 +1862,7 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None };
+        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None, merge_trackers: crate::backend::MergeTrackers::Auto };
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());

@@ -192,6 +192,8 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::check("狀態列", settings.show_status_bar, Message::ToggleStatusBar),
             Entry::check("篩選側欄", settings.show_sidebar, Message::ToggleSidebar),
             Entry::check("詳細面板", settings.show_details, Message::ToggleDetails),
+            // qBittorrent「檢視 → 在標題列顯示速度」。
+            Entry::check("在標題列顯示速度", settings.speed_in_title, Message::ToggleSpeedInTitle),
             Entry::Separator,
             Entry::Submenu {
                 title: "主題",
@@ -219,6 +221,16 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::Separator,
             // qBittorrent「檢視 → 統計」。
             Entry::action("統計…", "Ctrl+I", Some(Message::OpenDialog(Box::new(Dialog::Statistics)))),
+            Entry::Separator,
+            // qBittorrent「檢視 → 鎖定 qBittorrent」（Ctrl+L），密碼的設定與清除在它的子選單。
+            Entry::action("鎖定 qbt-rs", "Ctrl+L", Some(Message::Lock)),
+            Entry::Submenu {
+                title: "鎖定密碼",
+                entries: vec![
+                    Entry::action("設定密碼…", "", Some(Message::OpenLockPassword)),
+                    Entry::action("清除密碼…", "", app.lock_password.is_some().then_some(Message::OpenClearLockPassword)),
+                ],
+            },
         ],
         MenuId::Tools => vec![
             // qBittorrent「工具 → Torrent 製作工具」。
@@ -482,6 +494,8 @@ fn torrent_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v1", "", on(Action::CopyHash, has_v1)),
         Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v2", "", on(Action::CopyHashV2, has_v2)),
         Entry::with_icon(Icon::Copy, "複製儲存路徑", "", on(Action::CopySavePath, true)),
+        // 同 qBittorrent：最後一項，要有 metadata（磁力連結還在找 metadata 時不能匯出）。
+        Entry::with_icon(Icon::Copy, "匯出 .torrent…", "", on(Action::ExportTorrent, app.selection_any(|t| t.has_metadata))),
     ]);
     list
 }

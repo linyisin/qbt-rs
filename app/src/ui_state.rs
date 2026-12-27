@@ -43,6 +43,13 @@ pub struct UiState {
     pub window_size: Size,
     pub auto_action: crate::power::AutoAction,
     pub dont_confirm_auto_exit: bool,
+    /// 記錄檔（qBittorrent「選項 → 行為 → 記錄檔」）。
+    pub file_log: crate::file_logger::FileLogSettings,
+    /// 介面鎖定密碼（「salt:key」，同 qBittorrent `Locking/password_PBKDF2`）與是否鎖著（`Locking/locked`）。
+    pub lock_password: Option<String>,
+    pub locked: bool,
+    /// 「進階」頁裡 App 自己存的設定。
+    pub advanced: crate::app::AdvancedPrefs,
 }
 
 pub fn path(data_dir: &Path) -> PathBuf {
@@ -71,6 +78,7 @@ impl UiState {
             "show_details": s.show_details,
             "show_status_bar": s.show_status_bar,
             "close_to_tray": s.close_to_tray,
+            "speed_in_title": s.speed_in_title,
             "log": { "enabled": self.log_enabled, "types": self.log_types.bits() },
             "columns": self.columns.iter().map(|c| json!({ "column": key(c.column), "width": c.width, "visible": c.visible })).collect::<Vec<_>>(),
             "sort": {
@@ -84,6 +92,13 @@ impl UiState {
             "window": { "width": self.window_size.width, "height": self.window_size.height },
             "on_downloads_done": self.auto_action.key(),
             "dont_confirm_auto_exit": self.dont_confirm_auto_exit,
+            "file_log": self.file_log.to_json(),
+            "lock": { "password_pbkdf2": self.lock_password, "locked": self.locked },
+            "advanced": {
+                "instance_name": self.advanced.instance_name,
+                "confirm_recheck": self.advanced.confirm_recheck,
+                "confirm_remove_all_tags": self.advanced.confirm_remove_all_tags,
+            },
         })
     }
 
@@ -100,6 +115,7 @@ impl UiState {
             show_details: flag("show_details", b.show_details),
             show_status_bar: flag("show_status_bar", b.show_status_bar),
             close_to_tray: flag("close_to_tray", b.close_to_tray),
+            speed_in_title: flag("speed_in_title", b.speed_in_title),
         };
         // 欄位：照預設的順序與清單，只套用存過的寬度與顯示；名稱欄一定顯示。
         let mut columns = base.columns.clone();
@@ -147,6 +163,28 @@ impl UiState {
                 .filter(|a| a.available())
                 .unwrap_or(base.auto_action),
             dont_confirm_auto_exit: value["dont_confirm_auto_exit"].as_bool().unwrap_or(base.dont_confirm_auto_exit),
+            file_log: match &value["file_log"] {
+                v if v.is_object() => crate::file_logger::FileLogSettings::from_json(v),
+                _ => base.file_log.clone(),
+            },
+            lock_password: match &value["lock"]["password_pbkdf2"] {
+                Value::String(p) if p.contains(':') => Some(p.clone()),
+                Value::Null if value["lock"].is_object() => None,
+                _ => base.lock_password.clone(),
+            },
+            locked: value["lock"]["locked"].as_bool().unwrap_or(base.locked),
+            advanced: {
+                let a = &value["advanced"];
+                let b = &base.advanced;
+                crate::app::AdvancedPrefs {
+                    instance_name: a["instance_name"]
+                        .as_str()
+                        .map(|n| n.trim().chars().take(crate::app::MAX_INSTANCE_NAME).collect())
+                        .unwrap_or_else(|| b.instance_name.clone()),
+                    confirm_recheck: a["confirm_recheck"].as_bool().unwrap_or(b.confirm_recheck),
+                    confirm_remove_all_tags: a["confirm_remove_all_tags"].as_bool().unwrap_or(b.confirm_remove_all_tags),
+                }
+            },
         }
     }
 }
@@ -190,6 +228,10 @@ mod tests {
             window_size: Size::new(1280.0, 800.0),
             auto_action: crate::power::AutoAction::Disabled,
             dont_confirm_auto_exit: false,
+            file_log: crate::file_logger::FileLogSettings::default(),
+            lock_password: None,
+            locked: false,
+            advanced: crate::app::AdvancedPrefs::default(),
         }
     }
 
@@ -209,6 +251,17 @@ mod tests {
         s.window_size = Size::new(1440.0, 900.0);
         s.auto_action = crate::power::AutoAction::Exit;
         s.dont_confirm_auto_exit = true;
+        s.file_log.enabled = false;
+        s.file_log.path = "/var/log/qbt-rs".into();
+        s.file_log.age_type = crate::file_logger::AgeType::Years;
+        s.settings.speed_in_title = true;
+        s.lock_password = Some("c2FsdA==:a2V5".into());
+        s.locked = true;
+        s.advanced = crate::app::AdvancedPrefs {
+            instance_name: "公司電腦".into(),
+            confirm_recheck: false,
+            confirm_remove_all_tags: false,
+        };
         assert_eq!(UiState::from_json(&s.to_json(), &base()), s);
     }
 

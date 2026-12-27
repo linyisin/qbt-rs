@@ -148,7 +148,171 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         Dialog::About => about(app),
         Dialog::Statistics => statistics(app),
         Dialog::AutoActionConfirm { action, remaining, dont_show_again, .. } => auto_action_confirm(*action, *remaining, *dont_show_again),
+        Dialog::LockPassword { password, then_lock, show } => lock_password_dialog(password, *then_lock, *show),
+        Dialog::ClearLockPassword => frame(
+            "清除鎖定密碼",
+            body("確定要清除介面鎖定密碼嗎？清除後「鎖定 qbt-rs」會先要求設定新的密碼。").into(),
+            // 同 qBittorrent：預設按鈕是「取消」（Enter 也是取消）。
+            vec![secondary_button("清除密碼", Some(Message::ClearLockPassword)), primary_button("取消", Some(Message::CloseDialog))],
+        ),
+        Dialog::MergeTrackers(duplicate) => merge_trackers_dialog(duplicate),
+        // qBittorrent `recheckSelectedTorrents`：「確定要重新檢查選取的 torrent 嗎？」，預設按鈕是「是」。
+        Dialog::ConfirmRecheck { ids } => frame(
+            "確認重新檢查",
+            column![
+                body(if ids.len() == 1 {
+                    let name = app.torrent(&ids[0]).map(|t| t.name.as_str()).unwrap_or("這個 torrent");
+                    format!("確定要重新檢查「{name}」嗎？")
+                } else {
+                    format!("確定要重新檢查選取的 {} 個 torrent 嗎？", ids.len())
+                }),
+                note("會重新計算每個檔案的雜湊值，檔案大時要花一些時間；檢查期間暫停上傳與下載。要跳過這個確認，請到「設定 → 進階」關閉。"),
+            ]
+            .spacing(size::SPACE_2)
+            .into(),
+            vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("重新檢查", Some(Message::DialogSubmit))],
+        ),
+        // qBittorrent `confirmRemoveAllTagsForSelection`：「要移除選取的 torrent 的所有標籤嗎？」。
+        Dialog::ConfirmRemoveAllTags { ids, tags } => frame(
+            "移除所有標籤",
+            column![
+                body(if ids.len() == 1 {
+                    "要移除這個 torrent 的所有標籤嗎？".to_string()
+                } else {
+                    format!("要移除選取的 {} 個 torrent 的所有標籤嗎？", ids.len())
+                }),
+                note(format!("會移除：{}。標籤本身仍然保留在側欄。", tags.join("、"))),
+            ]
+            .spacing(size::SPACE_2)
+            .into(),
+            vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("移除", Some(Message::DialogSubmit))],
+        ),
     }
+}
+
+/// 「進階」頁（對照 qBittorrent `AdvancedSettings`：只放 qbt-rs 做得到的項目）。
+fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
+    use crate::app::{AdvancedChange as A, DownloadsChange as D, SearchMessage, SearchSettingChange};
+    let a = &form.advanced;
+    let mut torrents = column![section_title("Torrent")].spacing(size::SPACE_2);
+    match &form.downloads {
+        Some(d) => {
+            torrents = torrents
+                .push(check("完成時重新檢查 torrent", d.recheck_on_completion, |v| {
+                    Message::SettingsDownloads(D::RecheckOnCompletion(v))
+                }))
+                .push(note("下載完成後再檢查一次所有檔案，確認資料正確才開始做種；只會檢查一次。"))
+                .push(labeled(
+                    ".torrent 檔大小上限（MiB）",
+                    number_field(&d.size_limit, |v| Message::SettingsDownloads(D::SizeLimit(v))),
+                ))
+                .push(note("本機檔案、監視的資料夾與網址下載的 .torrent 檔超過這個大小就不加入（預設 100 MiB）。"));
+        }
+        None => torrents = torrents.push(note("目前的引擎不支援這些設定。")),
+    }
+    let confirms = column![
+        section_title("確認"),
+        check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::SettingsAdvanced(A::ConfirmRecheck(v))),
+        check("移除所有標籤前先確認", a.confirm_remove_all_tags, |v| Message::SettingsAdvanced(A::ConfirmRemoveAllTags(v))),
+    ]
+    .spacing(size::SPACE_2);
+    let instance = column![
+        section_title("介面"),
+        labeled(
+            "自訂應用程式執行個體名稱",
+            input("（不顯示）", &a.instance_name, |v| Message::SettingsAdvanced(A::InstanceName(v)), false),
+        ),
+        note("會接在視窗標題後面，方便分辨同時開著的多個 qbt-rs。"),
+    ]
+    .spacing(size::SPACE_2);
+    let detected = match &app.search_engine.python {
+        Some(p) => format!("目前使用：{}（Python {}.{}.{}）。", p.exe.display(), p.version.0, p.version.1, p.version.2),
+        None => "目前找不到可以用的 Python。".to_string(),
+    };
+    let python = column![
+        section_title("搜尋"),
+        labeled(
+            "Python 執行檔路徑",
+            input("自動尋找（python3 或 python）", &form.search.python_path, |v| {
+                Message::Search(SearchMessage::Setting(SearchSettingChange::PythonPath(v)))
+            }, false),
+        ),
+        note(format!("搜尋引擎用這個 Python 執行外掛；空白表示從 PATH 自動尋找。{detected}")),
+    ]
+    .spacing(size::SPACE_2);
+    let network = column![
+        section_title("網路"),
+        // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
+        check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
+        note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
+    ]
+    .spacing(size::SPACE_2);
+    column![torrents, confirms, instance, python, network].spacing(size::SPACE_4)
+}
+
+/// 「Torrent 已經存在」（qBittorrent `GUIAddTorrentManager`）：問要不要合併新來源的 tracker；
+/// 私人 torrent 只告知不能合併。預設按鈕（主要按鈕、Enter）跟著「合併 tracker」設定。
+fn merge_trackers_dialog(duplicate: &crate::backend::DuplicateTorrent) -> Element<'_, Message> {
+    if duplicate.private {
+        return frame(
+            "Torrent 已經存在",
+            body(format!("「{}」已經在清單裡了。它是私人 torrent，不能合併新來源的 tracker。", duplicate.name)).into(),
+            vec![primary_button("確定", Some(Message::CloseDialog))],
+        );
+    }
+    let text = format!("「{}」已經在清單裡了。要把新來源的 tracker 合併到清單裡的這一個嗎？", duplicate.name);
+    let (yes, no) = (Some(Message::MergeTrackersAnswer(true)), Some(Message::MergeTrackersAnswer(false)));
+    let buttons = if duplicate.merge_default {
+        vec![secondary_button("否", no), primary_button("是", yes)]
+    } else {
+        vec![secondary_button("是", yes), primary_button("否", no)]
+    };
+    frame("Torrent 已經存在", body(text).into(), buttons)
+}
+
+/// 設定介面鎖定密碼（qBittorrent `defineUILockPassword`）。
+fn lock_password_dialog(password: &str, then_lock: bool, show: bool) -> Element<'_, Message> {
+    let field = text_input("", password)
+        .id(DIALOG_INPUT_ID)
+        .on_input(Message::LockPasswordInput)
+        .on_submit(Message::DialogSubmit)
+        .secure(!show)
+        .font(theme::FONT_UI)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    let explain = if then_lock {
+        "還沒有鎖定密碼：設定好之後會馬上鎖定。"
+    } else {
+        "之後用「檢視 → 鎖定 qbt-rs」（Ctrl+L）鎖定介面時，要輸入這個密碼才能解鎖。"
+    };
+    let mut content = column![body(explain), labeled("密碼", field.into())].spacing(size::SPACE_2);
+    // 打了字但太短：在輸入框底下說明（同按「設定」時的檢查）。
+    let min = crate::password::MIN_LOCK_PASSWORD_CHARS;
+    if !password.is_empty() && password.chars().count() < min {
+        content = content.push(
+            row![
+                icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                small(format!("密碼至少要 {min} 個字元")).style(theme::status_text(StatusGroup::Error)),
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center),
+        );
+    }
+    frame(
+        "介面鎖定密碼",
+        column![
+            content,
+            check("顯示密碼", show, Message::ShowLockPassword),
+            note(format!("至少 {} 個字元。密碼只存雜湊值（PBKDF2，同 qBittorrent），忘記時要清除設定檔裡的密碼。", crate::password::MIN_LOCK_PASSWORD_CHARS)),
+        ]
+        .spacing(size::SPACE_2)
+        .into(),
+        vec![
+            secondary_button("取消", Some(Message::CloseDialog)),
+            primary_button(if then_lock { "設定並鎖定" } else { "設定" }, Some(Message::DialogSubmit)),
+        ],
+    )
 }
 
 /// 對話框外框：標題列（標題＋關閉按鈕）、內容、右下角按鈕列。
@@ -759,19 +923,14 @@ fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a Sha
 
 fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     let content: Col<'a, Message> = match form.page {
-        SettingsPage::Behavior => behavior_page(app),
+        SettingsPage::Behavior => behavior_page(app, form),
         SettingsPage::Downloads => downloads_page(form),
         SettingsPage::Connection => connection_page(app, form),
         SettingsPage::Speed => speed_page(form),
         SettingsPage::BitTorrent => bittorrent_page(form),
         SettingsPage::Rss => column![rss_settings(form)],
         SettingsPage::Search => column![search_settings(form)],
-        SettingsPage::Advanced => column![
-            // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
-            check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
-            note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
-        ]
-        .spacing(size::SPACE_1),
+        SettingsPage::Advanced => advanced_page(app, form),
     };
     // 左邊是頁面清單（同 qBittorrent 的選項對話框）；選取中的頁面用圖示＋accent 淡底，不只靠顏色。
     let mut pages: Col<'a, Message> = column![].spacing(1.0);
@@ -828,7 +987,7 @@ fn section_title(title: &str) -> Element<'_, Message> {
 }
 
 /// 行為：外觀與關閉視窗（qBittorrent「選項 → 行為」）。
-fn behavior_page(app: &App) -> Col<'_, Message> {
+fn behavior_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     let s = app.settings;
     // macOS 同 qBittorrent 沒有通知區域圖示，關閉視窗後從 Dock 叫回來。
     let close_label = if cfg!(target_os = "macos") {
@@ -858,8 +1017,95 @@ fn behavior_page(app: &App) -> Col<'_, Message> {
         ),
         check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
         tray,
+        file_log_section(app, &form.file_log),
         note("Web UI 等其他設定之後提供。"),
     ]
+}
+
+/// 「記錄檔」（qBittorrent「選項 → 行為 → 記錄檔」）：開關、資料夾、超過大小就備份、刪除舊的備份。
+/// 數字欄位前後都有文字當標籤；用得到的欄位填錯時在底下說明（同按「完成」時的檢查）。
+fn file_log_section<'a>(app: &'a App, f: &'a crate::app::FileLogForm) -> Element<'a, Message> {
+    use crate::app::FileLogChange as C;
+    use crate::file_logger::{AgeType, FileLogSettings};
+    fn msg(change: C) -> Message {
+        Message::SettingsFileLog(change)
+    }
+    let on = f.enabled;
+    let number = |value: &'a str, active: bool, on_input: fn(String) -> C| -> Element<'a, Message> {
+        let mut field = text_input("", value)
+            .on_submit(Message::DialogSubmit)
+            .font(theme::FONT_MONO)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
+            .style(theme::text_field);
+        if active {
+            field = field.on_input(move |v| msg(on_input(v)));
+        }
+        field.into()
+    };
+    let toggle = |caption: &'static str, value: bool, active: bool, on_toggle: fn(bool) -> C| {
+        check_box(caption, value, active.then(|| Box::new(move |v| msg(on_toggle(v))) as Box<dyn Fn(bool) -> Message>))
+    };
+    let unit = |text: &'static str| small(text).style(theme::text_secondary);
+    let mut path = text_input(crate::file_logger::DEFAULT_FOLDER, &f.path)
+        .on_submit(Message::DialogSubmit)
+        .font(theme::FONT_UI)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    if on {
+        path = path.on_input(|v| msg(C::Path(v)));
+    }
+    let mut section = column![
+        section_title("記錄檔"),
+        toggle("把執行紀錄寫進檔案", on, true, C::Enabled),
+        labeled("資料夾", path.into()),
+        row![
+            toggle("記錄檔超過", f.backup, on, C::Backup),
+            number(&f.max_size, on && f.backup, C::MaxSize),
+            unit("KiB 時改存成備份"),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center),
+        row![
+            toggle("刪除超過", f.delete_old, on, C::DeleteOld),
+            number(&f.age, on && f.delete_old, C::Age),
+            container(choice(AgeType::ALL.to_vec(), f.age_type, |v| msg(C::AgeType(v)), on && f.delete_old))
+                .width(Length::Fixed(size::SETTINGS_UNIT_WIDTH)),
+            unit("的備份"),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(size::SPACE_2);
+    // 用得到的欄位填錯：在底下說明（同按「完成」時的檢查）。
+    if on {
+        if let Err(e) = f.parse(&FileLogSettings::default()) {
+            section = section.push(
+                row![
+                    icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                    small(e.message()).style(theme::status_text(StatusGroup::Error)),
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+    let location = match app.data_dir() {
+        Some(dir) => format!(
+            "相對路徑放在資料目錄底下。目前會寫到：{}",
+            FileLogSettings { path: f.path.trim().to_string(), ..FileLogSettings::default() }
+                .folder(dir)
+                .join(crate::file_logger::LOG_FILE_NAME)
+                .display()
+        ),
+        None => "相對路徑放在資料目錄底下（示範模式沒有資料目錄，不會寫入檔案）。".to_string(),
+    };
+    section
+        .push(note(location))
+        .push(note("備份依序命名為 qbt-rs.log.bak、.bak1…；開啟「刪除」時，啟動與按「完成」時會刪掉太舊的備份。"))
+        .into()
 }
 
 /// 數字輸入框（設定頁共用的樣式）。
@@ -934,6 +1180,14 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         ]
         .spacing(size::SPACE_3),
         note(content_layout_hint(f.content_layout)),
+        // qBittorrent `checkMergeTrackers`、`checkConfirmMergeTrackers`（後者只在顯示新增對話框時可以勾）。
+        toggle("合併 tracker 到已存在的 torrent", f.merge_trackers, true, D::MergeTrackers),
+        indent(toggle(
+            "手動加入的 torrent 已經存在時，詢問是否合併 tracker",
+            f.confirm_merge_trackers && f.show_add_dialog,
+            f.show_add_dialog,
+            D::ConfirmMergeTrackers,
+        )),
         toggle("加入後刪除 .torrent 檔", deleting, true, D::DeleteTorrentFile),
         indent(toggle("取消加入的也刪除", f.delete_torrent_file == TorrentFileDelete::Always, deleting, D::DeleteCancelled)),
     ]
@@ -962,6 +1216,15 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
 
     column![
         adding,
+        // qBittorrent「選項 → 下載」：checkPreallocateAll、checkAppendqB、checkUnwantedFolder。
+        column![
+            section_title("磁碟上的檔案"),
+            toggle("為所有檔案預先配置磁碟空間", f.preallocate, true, D::Preallocate),
+            toggle("未完成的檔案加上 .!qB 副檔名", f.append_extension, true, D::AppendExtension),
+            toggle("不下載的檔案放在「.unwanted」資料夾", f.unwanted_folder, true, D::UnwantedFolder),
+            note("預先配置會在開始下載時就占好整個檔案的空間，可以減少磁碟碎片，也能及早發現空間不足；下次開始 torrent 或勾選檔案時生效。副檔名和 .unwanted 資料夾按「完成」後馬上套用到所有 torrent。"),
+        ]
+        .spacing(size::SPACE_2),
         column![
             section_title("儲存位置"),
             labeled("預設儲存路徑", field("/home/使用者/下載", &f.save_path, true, false, D::SavePath)),

@@ -92,7 +92,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
     - `cargo test online_search_plugin -- --ignored`：從 qBittorrent 的外掛庫安裝 torrentscsv、用系統的 Python 搜尋、檢查更新。
     - `QBT_GEOIP_GZ=… cargo test --release real_dbip -- --ignored`、`cargo test real_download -- --ignored`：真的 DB-IP 資料庫與下載流程。用另外寫的 Python 讀取器交叉比對 2000 個隨機位址，結果完全相同。
     - 也找到並修正：tracker 的 HTTP 請求沒有逾時，連不上的 tracker 會一直停在「更新中」直到作業系統放棄連線；fork 改成 30 秒（libtorrent 的 `tracker_completion_timeout`）。Debian 的 tracker（bttracker.debian.org）測試當時從這裡連不上，peer 都是從 DHT 找到的。
-- [ ] **里程碑 5**（進行中）：在 rqbit fork 補功能，順序見 CLAUDE.md。
+- [x] **里程碑 5**（已驗收，2026-12-26）：在 rqbit fork 補功能，順序見 CLAUDE.md。
   - [x] 強制重新檢查：fork 新增 `Session::recheck()`（`torrent_state/mod.rs` 的 `reset_for_recheck`，清掉續傳的分塊紀錄後重新雜湊全部檔案；執行中的檢查完繼續，停止的檢查完維持停止，同 qBittorrent）。fork 的測試 `tests/e2e_recheck.rs`；qbt-rs 的整合測試弄壞一個分塊後重新檢查、修好後再檢查。
   - [x] 佇列與強制開始：依你的決定做在 qbt-rs 後端（`backend/queue.rs`，理由寫在 CLAUDE.md），不改 fork。規則照 qBittorrent `sessionimpl.cpp` 與 libtorrent `settings_pack.hpp`：預設關閉、3／3／5、-1 不限制、強制開始不佔名額、下載中的先分配名額。使用者的「停止」和佇列造成的暫停分開記錄（列表分別顯示「暫停」與「佇列中」），佇列位置、停止、強制開始都存在 SQLite（資料庫升到第 2 版，舊資料自動升級）。設定頁新增佇列區塊。簡化：做種的依加入時間排先後（libtorrent 用 seed rank），還沒有「不計算慢速 torrent」。
   - [x] 檔案優先度：librqbit 原本把檔案下載順序寫死成「依檔名」（上游留了 TODO）。fork 把順序改成可設定：`file_info::file_download_order()`（優先度高的先、同優先度維持檔名順序）、`ManagedTorrent::set_file_priorities()`（執行中立即生效，停止再開始後自動套回）、`Session::update_file_priorities()`。「不下載」仍用原本的 `only_files`。數值同 libtorrent／qBittorrent：0 不下載、1 一般、6 高、7 最高。librqbit 不保存優先度，所以 qbt-rs 存在 SQLite（資料庫第 3 版），啟動後再設定一次。fork 測試：排序函式、分塊挑選順序、`tests/e2e_file_priority.rs`；qbt-rs 整合測試涵蓋設定、只下載選取的檔案、重新啟動後恢復。
@@ -128,6 +128,50 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
   - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
+- [x] **進階設定**（2026-12-26；對照 qBittorrent `gui/advancedsettings.cpp`、`Preferences`（`RecheckOnCompletion`、`TorrentFileSizeLimit`、`confirmTorrentRecheck`、`confirmRemoveAllTags`、`pythonExecutablePath`）、`TorrentImpl::handleTorrentFinished`、`TransferListWidget::recheckSelectedTorrents`、`confirmRemoveAllTagsForSelection`）：
+  - **「設定 → 進階」**分成 Torrent、確認、介面、搜尋、網路五區，只放 qbt-rs 做得到的項目（libtorrent 的快取、執行緒、socket 等選項在 librqbit 沒有對應，沒有放）。
+  - **完成時重新檢查 torrent**（預設關閉）：下載完成時先檢查一次，檢查完仍然完整才記完成時間、執行「完成時」的動作。同 qBittorrent 的 `m_unchecked`：只檢查上次檢查之後下載過的 torrent，所以只會檢查一次。
+  - **.torrent 檔大小上限**（預設 100 MiB）：本機檔案、監視的資料夾在 App 檢查；網址下載的由 fork 在下載時檢查（`AddTorrentOptions::torrent_file_size_limit`，看 Content-Length，也邊讀邊算）。超過時說明大小與上限，以及到哪裡調高。
+  - **確認重新檢查、確認移除所有標籤**（預設開啟）：重新檢查（含 Ctrl+R）與「移除所有標籤」先問一次；關掉就直接執行。
+  - **自訂應用程式執行個體名稱**：接在視窗標題後面（「qbt-rs 版本 - 名稱」），最多 64 個字（qbt-rs 自訂的上限）。
+  - **Python 執行檔路徑**：空白表示從 PATH 找 python3、python；指定了就只用那一個，按「完成」後馬上重新偵測，頁面上顯示目前用的是哪一個 Python。
+  - App 的設定存在 `ui.json`；引擎相關的存在資料庫（`recheck_on_completion`、`torrent_file_size_limit_mib`）；Python 路徑存在 `SearchUI/settings.json`（`pythonExecutablePath`，同 qBittorrent 的鍵名）。
+  - **測試**：fork（本機 HTTP 伺服器：有與沒有 Content-Length 都會擋、剛好等於上限可以）；App 的引擎整合（從加密做種端下載完成後重新檢查一次、檢查完才記完成時間）、大小上限（檔案、內容、預設值）、設定保存；介面（確認框、取消不移除、關掉確認直接執行、名稱上限與標題、數值檢查）。截圖確認過深淺色主題（`--dialog settings --settings-page advanced`、`--dialog confirm-recheck`）。
+- [x] **μTP 的 LEDBAT 壅塞控制**（2026-12-26；對照 BEP 29、RFC 6817、libtorrent `utp_stream.cpp` 的 `do_ledbat`、`timestamp_history`）：
+  - **為什麼**：`librqbit-utp 0.7.0`（crates.io）只有 CUBIC（原始碼的 TODO 寫著 LEDBAT）。CUBIC 會和 TCP 搶頻寬，μTP 存在的目的卻是「網路一塞就讓路」，所以 libtorrent、uTorrent 都用 LEDBAT。
+  - **作法**：把 `librqbit-utp 0.7.0` 複製進 fork（`rqbit/crates/librqbit-utp`，Apache-2.0，每個改過的檔案都有修改說明），新增 `congestion/ledbat.rs`，並設成預設（`CongestionControllerKind::Ledbat`；CUBIC 保留，可以選）。
+  - **規則照 libtorrent**：目標延遲 100 ms、gain 3000 bytes／RTT、遺失時視窗減半、逾時時降到 1 個 MSS 並重新 slow start；slow start 中延遲超過目標就結束 slow start；視窗不小於 1 個 MSS。基準延遲是 20 個一分鐘的格子取最小值（一分鐘內樣本超過 120 個才換格，處理時間戳記繞回）；採用的延遲是最近 3 個樣本的最小值，並且不超過 RTT。uTorrent 送來的 INT_MAX 樣本忽略。
+  - **順帶修正**：原本的 `timestamp_difference` 在「送出時」用「現在 − 對方上次的時間戳記」計算，等於把我方的處理與排隊時間也算進去；改成 BEP 29 的定義，在「收到時」記下「我方收到的時間 − 對方送出的時間」，之後每個送出的封包都帶這個值。
+  - **測試**：LEDBAT 的單元測試（繞回比較、基準延遲取最小值、舊的分鐘會被淘汰、低於目標時成長／高於目標時縮小／剛好在目標時不變、遺失減半與 1 MSS 下限、延遲不超過 RTT、遵守對方視窗）；`librqbit-utp` 原本的 83 個測試都通過（兩個以 CUBIC 的數字為準的重傳測試明確指定 CUBIC），其中包括和 C 版 libutp 的互傳；fork 的 `test_e2e_download_utp`（多個本機 session 只用 μTP 傳檔）通過。
+  - **沒有實測**：公開網路上和 TCP 同時跑時是否真的讓路（需要連網與能製造壅塞的環境）。所以連線協定的預設仍然只用 TCP。
+- [x] **重複加入時合併 tracker、匯出 .torrent**（2026-12-26；對照 qBittorrent `AddTorrentManager::handleDuplicateTorrent`、`GUIAddTorrentManager`、`TransferListWidget::exportTorrent`、`TorrentImpl::exportTorrent`）：
+  - **設定**：「設定 → 下載 → 新增 torrent 時」：「合併 tracker 到已存在的 torrent」（預設關閉）、「手動加入的 torrent 已經存在時，詢問是否合併 tracker」（預設開啟，只有勾「顯示新增對話框」時可以勾），同 qBittorrent。
+  - **重複加入**：照設定把新來源的 tracker 與 web seed 加到清單裡的那一個；私人 torrent 不合併。結果寫進執行紀錄（「偵測到重複加入的 torrent……結果：……」）；沒有合併時狀態列說明原因與怎麼開啟。合併後的 tracker 清單記進資料庫。監視資料夾、RSS、命令列（不顯示新增對話框時）照設定，不問。
+  - **詢問**：從新增對話框加入時，「Torrent 已經存在」對話框問要不要合併；預設按鈕（Enter）跟著「合併 tracker」設定；私人 torrent 只告知不能合併。
+  - **匯出 .torrent**：torrent 列表右鍵選單最後一項「匯出 .torrent…」（要有 metadata），輸入資料夾後每個選取的 torrent 存成「名稱.torrent」，已經有同名的加「 (1)」「 (2)」…；名稱裡不能當檔名的字元換成「_」（`toValidFileName`）。內容是目前的 tracker 與 web seed（同 qBittorrent，不一定和原本的檔案相同），info 原封不動，所以雜湊值相同。失敗的寫進執行紀錄。
+  - **fork**：`AddTorrentOptions::merge_trackers_on_duplicate`、`Session::merge_trackers_into`、`ManagedTorrent::export_torrent_bytes`；加入時先找重複的 torrent（原本磁力連結要先向 peer 拿完 metadata 才發現重複）。
+  - **和 qBittorrent 不同**：選資料夾用輸入路徑（App 沒有系統的檔案對話框，同「搬移儲存位置」）；tracker 沒有分層（tier），匯出時每個 tracker 自成一層。
+  - **測試**：fork（不連網路：先認出重複、合併與不合併、自訂 tracker 不合併、私人不合併、匯出後雜湊值相同、tracker 與 web seed）；App 的引擎整合（預設不合併的說明、詢問、回答「是」後合併並記進資料庫、執行紀錄、匯出與同名檔案、資料夾不存在）、詢問框（Enter 的預設按鈕、否、私人）、設定保存與表單。截圖確認過深淺色主題（`--dialog merge-trackers`）。
+- [x] **預先配置、.!qB 副檔名、.unwanted 資料夾**（2026-12-26；對照 qBittorrent「選項 → 下載」的 `checkPreallocateAll`、`checkAppendqB`、`checkUnwantedFolder`，`TorrentImpl::makeActualPath`、`handleFileCompleted`、`manageActualFilePaths`）：
+  - **設定**：「設定 → 下載 → 磁碟上的檔案」三個選項，預設都關閉（同 qBittorrent）。存在資料庫的設定（`preallocation`、`append_extension`、`unwanted_folder`），啟動時交給引擎（`SessionOptions::disk`）。
+  - **.!qB**：還沒下載完的檔案在磁碟上叫「名稱.!qB」，檔案一下載完就改回原本的名稱（同 qBittorrent：大小 0 的檔案不加）。
+  - **.unwanted**：沒勾選下載的檔案放在同一個資料夾底下的「.unwanted」裡；之後勾選就搬回來，資料夾空了就刪掉。
+  - **馬上生效**：按「完成」後，副檔名和 .unwanted 的改變馬上套用到所有 torrent 的檔案（同 qBittorrent）。預先配置在下次開始 torrent 或勾選檔案時生效。
+  - **fork**（`storage::DiskOptions`、`FileNaming`）：`TorrentStorage` 多了 `set_file_naming`（檔案開著也能改名）與 `preallocate`。檔案系統的儲存開啟時找四種可能的名稱，所以重新啟動後接著用；搬移儲存位置與「刪除檔案」也會處理四種名稱和 .unwanted 資料夾。預先配置在 Linux 用 `posix_fallocate`（參考 libtorrent `file.cpp`），其他平台設定檔案長度；Windows 不標記稀疏檔。
+  - **和 qBittorrent 不同**：不下載的檔案 librqbit 仍會建立成 0 bytes 的空檔案（只是放在 .unwanted 裡）。
+  - **測試**：fork 端對端測試（兩個本機 session：名稱、預先配置的區塊數、完成後去掉副檔名、切換開關、搬移儲存位置、勾選原本不下載的檔案、刪除檔案）；App 的引擎整合（從資料庫讀設定、加入停止的 torrent、關掉後改回原名）、設定保存、設定表單。截圖確認過深淺色主題。
+- [x] **在標題列顯示速度、鎖定介面**（2026-12-02；對照 qBittorrent「檢視 → 在標題列顯示速度」「檢視 → 鎖定 qBittorrent」、`MainWindow::refreshWindowTitle`、`defineUILockPassword`／`unlockUI`、`base/utils/password.cpp`）：
+  - **標題列**：勾選後標題是「[下載 12.4 MiB/s，上傳 1.2 MiB/s] qbt-rs 版本」（預設關閉，同 qBittorrent），單位跟著設定。
+  - **鎖定**：「檢視 → 鎖定 qbt-rs」、Ctrl+L、工具列的鎖頭。還沒有密碼時先要求設定（至少 3 個字元，太短時在輸入框底下說明），設好就鎖。鎖住時整個視窗換成鎖定畫面（看不到列表與任何操作），有通知區域時縮進去（同 qBittorrent 藏起視窗）；快捷鍵都不作用，通知區域選單只剩「顯示」；開著的對話框保留，解鎖後還在；下載與做種照常。密碼錯時在輸入框底下說明並清掉輸入。兩個密碼欄都有「顯示密碼」。「檢視 → 鎖定密碼」可以設定新密碼或清除（清除的確認對話框預設按鈕是「取消」）。
+  - **密碼**（`password.rs`，翻譯自 `password.cpp`）：PBKDF2-HMAC-SHA512、100000 次、16 位元組隨機 salt，存成「base64(salt):base64(key)」，格式同 qBittorrent 的 `Locking/password_PBKDF2`；比對用固定時間的比較。用 aws-lc-rs（已經是 TLS 的依賴，不用另外下載）。密碼雜湊與「鎖著」存在 `ui.json`，重新啟動仍然鎖著（同 qBittorrent `Locking/locked`）。
+  - **和 qBittorrent 不同**：qBittorrent 只有在有通知區域時才能鎖（鎖了就藏起視窗）；這裡沒有通知區域也能鎖，視窗顯示鎖定畫面。鎖著時關閉視窗：有通知區域就縮進去，沒有就結束程式（qBittorrent 的「結束」要先輸入密碼）。
+  - **測試**：雜湊與比對（和用 Python `hashlib` 另外算出的值比對）；App：還沒有密碼時先設定、太短不送出、不存明文、鎖住時快捷鍵與通知區域選單不作用、密碼錯／對、對話框保留、換密碼、清除時 Enter 是取消；通知區域選單鎖住時只剩「顯示」；標題列的速度。截圖確認過深淺色主題（`--dialog locked`、`--dialog lock-password`）。
+- [x] **記錄檔**（2026-12-01；對照 qBittorrent「選項 → 行為 → 記錄檔」、`app/filelogger.cpp`、`Application` 的 FileLogger 設定）：
+  - **設定**：「設定 → 行為 → 記錄檔」：把執行紀錄寫進檔案（預設開啟，同 qBittorrent）、資料夾（預設 `logs`，相對路徑放在資料目錄底下，頁面上顯示實際寫入的位置）、記錄檔超過幾 KiB 時改存成備份（預設 65，1～1024000）、刪除超過幾天／個月／年的備份（預設 1 個月，1～365）。存在 `ui.json`。用得到的欄位填錯時在底下說明，按「完成」也會擋下；停用的欄位不檢查。
+  - **寫入**（`file_logger.rs`）：檔名 `qbt-rs.log`，一行一則「(I) 2026-12-01T10:00:00 - 訊息」（N／I／W／C 四種，本機時間，同 qBittorrent 的格式）；開啟時先寫入目前已有的紀錄；每秒（Tick）與結束前寫到磁碟（qBittorrent 是 2 秒）；檔案權限只有自己能讀寫。超過大小就改名成 `qbt-rs.log.bak`、`.bak1`…再開新的。勾著「刪除」時，啟動與每次按「完成」都從最舊的備份刪起，遇到還沒過期的就停。
+  - **錯誤**：資料夾建不起來或檔案開不了時，執行紀錄寫一則嚴重錯誤（說明換一個資料夾），之後不寫檔案；寫入失敗（例如磁碟滿了）也一樣停止並說明（qBittorrent 不檢查寫入結果）。
+  - **和 qBittorrent 不同**：檔名是 `qbt-rs.log`；mock 模式沒有資料目錄，不寫檔案。
+  - **測試**：一行的格式、設定的 JSON 與範圍、寫入與備份、重新開啟接著寫、檔案權限、資料夾建不起來、只刪過期的備份（天／年／月）、全域的開啟／換資料夾／關閉；App 的設定表單（填錯不送出、停用的欄位不擋、存進 ui.json）。截圖確認過深淺色主題。App 測試時不開全域的記錄檔（其他測試同時在寫紀錄）。
 - [x] **下載完成時寄電子郵件通知**（2026-11-30；對照 qBittorrent「選項 → 下載 → 電子郵件通知」、`Application::sendNotificationEmail`、`Net::SMTPClient`）：
   - **設定**：寄件人、收件人（「;」分開的各寄一封，「,」分開的同一封，同 qBittorrent）、SMTP 伺服器（「主機:連接埠」，沒寫連接埠用 25／STARTTLS 587／SMTPS 465）、加密（不加密／STARTTLS／SMTPS，預設 SMTPS 同 qBittorrent）、需要驗證（使用者名稱、密碼，可勾「顯示密碼」）。存在資料庫的設定；密碼同 qBittorrent 以未加密的方式儲存，設定頁有提醒。開啟時按「完成」會先檢查地址與伺服器格式。
   - **寄信**（`mail.rs`，翻譯自 `smtpclient.cpp`）：EHLO（不行再 HELO）、STARTTLS（伺服器沒有提供就不寄）、AUTH PLAIN／LOGIN、MAIL FROM／RCPT TO／DATA；標頭的中文用 `=?utf-8?b?…?=`、內文用 base64。TLS 用 rustls 加系統憑證（同 reqwest），沒有新增要下載的 crate（`tokio-rustls`、`rustls-platform-verifier`、`base64`、`gethostname` 都已經在 lockfile 裡）。在背景寄，結果寫進執行紀錄。
@@ -178,7 +222,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **和 qBittorrent 不同**：引擎不分層級（qBittorrent 用空行分層級），新增的都在同一層；沒有 DHT／PeX／LSD 那三列。重新啟動後，原本 torrent 檔裡、已經被移除的 tracker 在改回清單前可能先宣告一次。
   - **測試**：fork 的 `tests/e2e_edit_trackers.rs`（本機假 tracker：執行中新增並靠它下載完成、再新增一個、只對選取的重新宣告、移除後不再宣告、加回來）；引擎整合（新增、格式錯誤、編輯成重複的、移除，重新啟動後還是改過的清單）；App 的選取、鍵盤、選單內容（停止時沒有重新宣告）、F2 編輯、Delete 移除、新增對話框的驗證與下載清單。截圖確認過深淺色主題。
 - [x] **保存介面設定**（2026-11-26；對照 qBittorrent 存在 qBittorrent.ini 的介面設定）：原本主題、單位、工具列等每次啟動都回到預設，現在存在資料資料夾的 `ui.json`（`ui_state.rs`），下次啟動還原。
-  - **保存的項目**：主題、大小單位、減少動態效果、工具列／狀態列／篩選側欄／詳細面板的顯示、關閉視窗縮到通知區域、執行紀錄的「顯示」與訊息類型、列表的欄寬與顯示的欄、排序（主要與次要）、列表與詳細面板的比例、詳細面板的分頁、視窗大小。
+  - **保存的項目**：主題、大小單位、減少動態效果、工具列／狀態列／篩選側欄／詳細面板的顯示、關閉視窗縮到通知區域、執行紀錄的「顯示」與訊息類型、列表的欄寬與顯示的欄、排序（主要與次要）、列表與詳細面板的比例、詳細面板的分頁、視窗大小、記錄檔的設定（2026-12-01）、在標題列顯示速度與鎖定密碼（2026-12-02）。
   - **時機**：每秒檢查一次，有變才寫；結束程式前也會寫。先寫暫存檔再改名，不會留下寫到一半的檔案。
   - **讀取**：每一項各自檢查，缺少、看不懂或超出範圍的用預設值（例如太窄的欄改成最小寬度、名稱欄一定顯示、太小的視窗不採用），壞掉的檔案當作沒有。
   - **命令列優先**：`--theme`、`--size`、`--tab` 有指定時蓋過保存的值。mock 模式（`--seed`、`--mock-count`）不讀也不存，截圖不受影響。
@@ -196,7 +240,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **封鎖的 IP**：fork 新增 `Session::take_blocked_peers`（對應 libtorrent 的 `peer_blocked_alert`），回報被 IP 過濾擋下的連入、連出，以及換了過濾規則後被中斷的連線。
   - **分頁**：「檢視 → 執行紀錄 → 顯示」開啟（預設關閉，同 qBittorrent），Alt+4 切換過去；同一個子選單勾選要顯示的訊息類型。分頁裡有「一般」與「封鎖的 IP」，最新的在最上面，只畫看得見的列。類型用圖示＋文字＋顏色（警告琥珀、嚴重紅）。
   - **操作**：點選、Ctrl／Shift 多選，↑↓／Home／End／PageUp／PageDown 移動，←→ 換分頁；右鍵或 Menu 鍵開選單：「複製」（Ctrl+C，有選取時才有）與「清除」（只清掉畫面上的，同 qBittorrent）。
-  - **和 qBittorrent 不同**：時間、類型、訊息分三欄（qBittorrent 是「時間 - 訊息」一行）；還沒有寫到檔案的紀錄（qBittorrent「行為 → 記錄檔」）。「顯示」與勾選的類型會保存（2026-11-26 起，見下面的「保存介面設定」）。mock 會放幾則示範紀錄。
+  - **和 qBittorrent 不同**：時間、類型、訊息分三欄（qBittorrent 是「時間 - 訊息」一行）；寫到檔案見上面的「記錄檔」（2026-12-01）。「顯示」與勾選的類型會保存（2026-11-26 起，見下面的「保存介面設定」）。mock 會放幾則示範紀錄。
   - **測試**：紀錄的編號與上限、類型篩選、選取與複製；fork 的 IP 過濾端對端測試加上三種回報；引擎整合測試檢查新增、完成、搬移、外部程式、封鎖都有寫進紀錄；App 的開關、Alt+4、篩選、鍵盤、選單、清除。截圖確認過深淺色主題。
 - [x] **使用者分頁的右鍵選單**（2026-11-26；對照 qBittorrent `PeerListWidget::showPeerListMenu`、`PeersAdditionDialog`）：
   - **選取**：使用者分頁的列可以選取（點一下、Ctrl 加選、Shift 範圍，同 qBittorrent 的多選）；分頁有焦點時 ↑↓／Home／End 移動選取、Shift 延伸（←→ 照樣切換分頁）。換 torrent 或換分頁時清掉選取。
@@ -211,7 +255,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **儲存位置**：預設儲存路徑可以在設定裡改（原本只能用 `--download-dir`；改過之後以設定為準），狀態列的可用空間跟著它。「未完成的 torrent 放在另一個路徑」（預設是儲存路徑底下的 temp，同 qBittorrent）：下載中放在那裡，第一次下載完成時用 fork 的 `move_storage` 搬到儲存路徑（資料庫第 8 版記住要搬去哪裡，重新啟動後照樣搬）；列表的「儲存路徑」顯示完成後的位置、「未完成的路徑」顯示目前的位置。
   - **排除的檔名**（翻譯 qBittorrent `applyFilenameFilter`）：萬用字元一行一個、不分大小寫，比對檔名和上層的資料夾名稱（含多檔案 torrent 自己的資料夾）；「沒有副檔名的檔案也不下載」。同 qBittorrent 只在沒有指定檔案時套用：在新增對話框讀取了檔案清單的，以勾選的為準。fork 新增 `AddTorrentOptions::excluded_file_names`，磁力連結拿到 metadata 後才套用。
   - **執行外部程式**（`autorun.rs`，翻譯 qBittorrent `runExternalProgram`）：新增時、下載完成時（搬到儲存路徑之後才執行）。變數 %N %L %G %F %R %D %C %Z %T %I %J %K %M 同 qBittorrent；命令列先切成參數再代換變數，不經過 shell，torrent 名稱不會造成命令注入。
-  - **和 qBittorrent 不同**：沒有自動監視資料夾、完成時寄送電子郵件、預先配置磁碟空間、未完成的檔案加 .!qB 副檔名、「.unwanted」資料夾、內容配置與停止條件、重複加入時合併 tracker、備份 .torrent 檔；外部程式在 Windows 也用同一套切法，沒有「顯示主控台視窗」。不下載的檔案 librqbit 仍會建立成 0 bytes 的空檔案（原本「不下載」就是這樣），qBittorrent 不會建立。未完成的路徑開啟時，儲存路徑裡已經有的檔案不會被找到（qBittorrent 兩個地方都會找）。
+  - **和 qBittorrent 不同**：沒有自動監視資料夾、完成時寄送電子郵件、預先配置磁碟空間、未完成的檔案加 .!qB 副檔名、「.unwanted」資料夾、內容配置與停止條件、重複加入時合併 tracker、備份 .torrent 檔（這些之後都補上了，見上面；qBittorrent 新版已經拿掉「複製 .torrent 檔到資料夾」，改成右鍵「匯出 .torrent」）；外部程式在 Windows 也用同一套切法，沒有「顯示主控台視窗」。不下載的檔案 librqbit 仍會建立成 0 bytes 的空檔案（原本「不下載」就是這樣），qBittorrent 不會建立。未完成的路徑開啟時，儲存路徑裡已經有的檔案不會被找到（qBittorrent 兩個地方都會找）。
   - **測試**：外部程式的切法與變數代換（含 `%%N` 與名稱裡的 shell 符號）、真的執行；fork 的 `tests/e2e_excluded_files.rs`（大小寫、資料夾、沒有副檔名、明確的檔案清單優先、全部排除）；引擎整合測試用真的 librqbit 走過「放在未完成的資料夾 → 完成 → 搬到儲存路徑 → 執行外部程式」、加入後刪除 .torrent 檔、排除的檔案沒有資料；設定的存取、設定頁表單、命令列開啟的檔案逐一顯示對話框與取消時刪除。截圖確認過深淺色主題。
 - [x] **速度設定**（2026-11-24；對照 qBittorrent「選項 → 速度」）：設定頁新增「速度」頁（在連線之後，`--settings-page speed`）。
   - **全域與替代速率限制**：上傳、下載各一組，單位 KiB/s，0 表示不限制（原本只能從狀態列輸入）。
@@ -219,7 +263,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
   - **速率限制的套用範圍**：「套用到 μTP 連線」「套用到區域網路的 peer」（預設都開啟，同 qBittorrent）。fork 新增 `Session::set_rate_limit_scope`，關閉時這些 peer 的上傳與下載不受全域限制（個別 torrent 的限制照樣有效）；區域網路的範圍照 libtorrent `is_local`（10/8、172.16/12、192.168/16、100.64/10、169.254/16、loopback、IPv6 的 fe80::/10、fec0::/10、fc00::/7）。
   - **和 qBittorrent 不同**：沒有「速率限制包含傳輸的額外負擔」，因為引擎只計算 torrent 的資料。
   - **測試**：排程規則（白天、跨午夜、星期、只在進出時切換）、設定的存取、設定頁表單（格式錯誤不送出）；fork 的 `is_local_network` 單元測試與端對端測試（全域上傳限 32 KiB/s 時，區域網路的 peer 改成不受限制後幾秒內下載完）。截圖確認過深淺色主題。
-- [ ] **里程碑 6**（進行中）：RSS、搜尋。
+- [x] **里程碑 6**（已驗收，2026-12-26）：RSS、搜尋。
   - [x] RSS 閱讀器與自動下載的核心（`app/src/rss/`，對照翻譯 qBittorrent `src/base/rss`，各檔頭保留原作者版權）：
     - **解析**（`parser.rs`）：RSS 2.0 與 Atom，規則照 `rss_parser.cpp`，例如種子網址的取法、文章識別碼的順序、lastBuildDate 沒變就不重讀；RFC 2822 日期解析照原版（移植自 KDElibs）。XHTML 具名實體表由原版轉出。用 quick-xml 依 XML 宣告解碼，Big5、GB2312 的 feed 也讀得懂。
     - **feed 與資料夾**（`session.rs`）：以反斜線分隔的路徑、名稱還是網址時抓到標題自動改名、每個 feed 最多保留 N 篇（預設 50）、沒有日期的文章補時間，都照 `rss_feed.cpp`／`rss_session.cpp`。
@@ -271,6 +315,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
-- **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，`librqbit-utp 0.7.0` 也還沒有 LEDBAT 壅塞控制。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
+- **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
+- **不做 Web UI**（2026-12-27 決定）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽所有 Esc，按一次就能關閉。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。

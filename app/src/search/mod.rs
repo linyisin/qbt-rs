@@ -59,10 +59,13 @@ pub fn parse_python_version(text: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// 找 PATH 上的 python3 或 python（同 qBittorrent 在 Linux／macOS 的找法）。版本太舊時回傳那個版本，
-/// 讓介面可以說明「版本太舊」。
-pub fn find_python() -> Option<PythonInfo> {
-    for exe in ["python3", "python"] {
+/// 找 PATH 上的 python3 或 python（同 qBittorrent 在 Linux／macOS 的找法）；設定裡指定了路徑時只看
+/// 那一個（qBittorrent `Utils::ForeignApps::pythonInfo` 先看 `pythonExecutablePath`）。版本太舊時回傳
+/// 那個版本，讓介面可以說明「版本太舊」。
+pub fn find_python(custom: &str) -> Option<PythonInfo> {
+    let custom = custom.trim();
+    let candidates: Vec<&str> = if custom.is_empty() { vec!["python3", "python"] } else { vec![custom] };
+    for exe in candidates {
         let Ok(output) = std::process::Command::new(exe).arg("--version").stdin(Stdio::null()).output() else {
             continue;
         };
@@ -309,7 +312,7 @@ impl SearchEngine {
             }
         }
         let disabled = dir.as_ref().map(|d| load_disabled(d)).unwrap_or_default();
-        let engine = SearchEngine { python: find_python(), dir, plugins: Vec::new(), disabled };
+        let engine = SearchEngine { python: find_python(""), dir, plugins: Vec::new(), disabled };
         (engine, error)
     }
 
@@ -663,6 +666,8 @@ mod tests {
         assert!(!version_newer("1.5", "1.5"));
         assert!(version_newer("1.0", ""));
         assert!(plugin_version(NOVA_FILES[1].1).is_some(), "內嵌的 nova2.py 有版本號");
+        // 指定了路徑就只看那一個（不會退回 PATH 上的 python3）。
+        assert_eq!(find_python("/不存在/python3"), None);
     }
 
     #[test]
