@@ -256,6 +256,7 @@ impl App {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             };
             if let Err(error) = self.backend.execute(Command::Add(request)) {
                 self.report(&BackendError::new(

@@ -127,6 +127,37 @@ pub struct Delta {
     pub labels_changed: bool,
     /// 上次輪詢之後，非同步執行的指令發生的錯誤（例如新增失敗）。GUI 顯示最後一筆。
     pub errors: Vec<BackendError>,
+    /// 手動加入時發現已經在清單裡、要問使用者是否合併 tracker 的 torrent（qBittorrent
+    /// `GUIAddTorrentManager` 的「Torrent 已經存在」詢問）。
+    pub duplicates: Vec<DuplicateTorrent>,
+}
+
+/// 加入重複的 torrent 時，要不要把新來源的 tracker 與 web seed 合併到清單裡的那一個
+/// （qBittorrent `MergeTrackersEnabled`、`GUI/ConfirmActions/MergeTrackers`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeTrackers {
+    /// 照設定，不問（監視資料夾、RSS 等自動加入）。
+    #[default]
+    Auto,
+    /// 手動加入：設定要詢問時先問使用者，否則照設定。
+    Ask,
+    /// 合併（使用者回答「是」）。
+    Yes,
+    /// 不合併。
+    No,
+}
+
+/// 手動加入了已經在清單裡的 torrent，等使用者決定要不要合併 tracker。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateTorrent {
+    /// 清單裡那一個的名稱。
+    pub name: String,
+    /// 私人 torrent 不能合併，只告知使用者。
+    pub private: bool,
+    /// 詢問框預設的答案（同 qBittorrent：「合併 tracker」設定開著時預設「是」）。
+    pub merge_default: bool,
+    /// 原本的新增參數；回答「是」時用 `MergeTrackers::Yes` 再送一次。
+    pub request: AddRequest,
 }
 
 /// 新增 torrent 的來源。
@@ -136,6 +167,8 @@ pub enum AddSource {
     Url(String),
     /// 本機的 .torrent 檔路徑。
     File(String),
+    /// 已經讀進來的 .torrent 檔內容（監視的資料夾：讀完就刪檔，不能等引擎啟動後再讀）。
+    Bytes { name: String, data: Vec<u8> },
 }
 
 /// 連線與 BitTorrent 的設定（qBittorrent「選項 → 連線」「BitTorrent」），下次啟動才生效（同
@@ -260,6 +293,19 @@ impl TorrentFileDelete {
     }
 }
 
+/// 統計（qBittorrent「檢視 → 統計」的 StatsDialog）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Statistics {
+    /// 歷來的上傳、下載量（跨重新啟動累加；qBittorrent 的 AlltimeUL／AlltimeDL）。
+    pub all_time_upload: u64,
+    pub all_time_download: u64,
+    /// 這次執行浪費的量：重複收到的區塊與沒通過雜湊檢查的分塊（qBittorrent 的 totalWasted）。
+    pub session_waste: u64,
+    pub connected_peers: u32,
+    /// 正在宣告的 tracker 數（qBittorrent 的 queuedTrackerAnnounces）。
+    pub queued_tracker_announces: u32,
+}
+
 /// 檢查 tracker 網址：要是 http://、https:// 或 udp://（引擎支援的三種，同 libtorrent 一般用的），
 /// UDP 要有連接埠。回傳正規化後的網址。
 pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
@@ -318,7 +364,30 @@ pub struct DownloadSettings {
     pub run_on_added: String,
     pub run_on_finished_enabled: bool,
     pub run_on_finished: String,
+    /// 自動從這些資料夾加入 torrent（qBittorrent `TorrentFilesWatcher`）。
+    pub watched_folders: Vec<crate::watch::WatchedFolder>,
+    /// 下載完成時寄電子郵件通知（qBittorrent `MailNotification`）。
+    pub mail: crate::mail::MailSettings,
+    /// 為所有檔案預先配置磁碟空間（qBittorrent `Preallocation`）：開始下載時就占好整個檔案的空間，
+    /// 不是收到資料才變大。下次 torrent 開始或選取檔案時生效。
+    pub preallocate: bool,
+    /// 未完成的檔案加上 .!qB 副檔名（qBittorrent `AddExtensionToIncompleteFiles`），馬上生效。
+    pub append_extension: bool,
+    /// 不下載的檔案放在 .unwanted 資料夾（qBittorrent `UseUnwantedFolder`），馬上生效。
+    pub unwanted_folder: bool,
+    /// 合併 tracker 到已存在的 torrent（qBittorrent `MergeTrackersEnabled`，預設關閉）。
+    pub merge_trackers: bool,
+    /// 手動加入重複的 torrent 時詢問是否合併（qBittorrent `GUI/ConfirmActions/MergeTrackers`，
+    /// 預設開啟；只有「顯示新增對話框」開著時才有作用，同 qBittorrent 設定頁）。
+    pub confirm_merge_trackers: bool,
+    /// 下載完成時重新檢查一次（qBittorrent「進階 → 完成時重新檢查 torrent」，預設關閉）。
+    pub recheck_on_completion: bool,
+    /// .torrent 檔大小上限，MiB（qBittorrent `BitTorrent/TorrentFileSizeLimit`，預設 100 MiB）。
+    pub torrent_file_size_limit_mib: u64,
 }
+
+/// .torrent 檔大小上限的預設值（qBittorrent `Preferences::getTorrentFileSizeLimit`：100 MiB）。
+pub const DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB: u64 = 100;
 
 impl DownloadSettings {
     /// 預設值；`save_path` 是作業系統的下載資料夾，未完成的路徑同 qBittorrent 是它底下的 temp。
@@ -339,6 +408,29 @@ impl DownloadSettings {
             run_on_added: String::new(),
             run_on_finished_enabled: false,
             run_on_finished: String::new(),
+            watched_folders: Vec::new(),
+            mail: crate::mail::MailSettings::default(),
+            preallocate: false,
+            append_extension: false,
+            unwanted_folder: false,
+            merge_trackers: false,
+            confirm_merge_trackers: true,
+            recheck_on_completion: false,
+            torrent_file_size_limit_mib: DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB,
+        }
+    }
+
+    /// .torrent 檔大小上限（位元組）。
+    pub fn torrent_file_size_limit(&self) -> u64 {
+        self.torrent_file_size_limit_mib.max(1).saturating_mul(1024 * 1024)
+    }
+
+    /// 給引擎的磁碟選項。
+    pub fn disk_options(&self) -> librqbit::storage::DiskOptions {
+        librqbit::storage::DiskOptions {
+            append_extension: self.append_extension,
+            unwanted_folder: self.unwanted_folder,
+            preallocate: self.preallocate,
         }
     }
 }
@@ -403,6 +495,8 @@ pub struct AddRequest {
     /// 內容配置與停止條件；`None` 用設定裡的預設值（qBittorrent `AddTorrentParams` 的同名欄位）。
     pub content_layout: Option<ContentLayout>,
     pub stop_condition: Option<StopCondition>,
+    /// 已經在清單裡時要不要合併 tracker。
+    pub merge_trackers: MergeTrackers,
 }
 
 /// torrent 的內容配置（qBittorrent `TorrentContentLayout`）：檔案要不要放在自己的資料夾裡。
@@ -529,6 +623,9 @@ pub enum Command {
     RemoveTags { ids: Vec<TorrentId>, tags: Vec<String> },
     /// 搬移儲存位置。
     Move { ids: Vec<TorrentId>, save_path: String },
+    /// 匯出 .torrent 檔到資料夾（qBittorrent `TransferListWidget::exportTorrent`）：檔名是 torrent 名稱，
+    /// 已經有同名的檔案就加「 (1)」「 (2)」…；內容是目前的 tracker 與 web seed。
+    ExportTorrents { ids: Vec<TorrentId>, folder: String },
     /// 個別下載限速（bytes/s）；0 表示不限。
     SetDownloadLimit { ids: Vec<TorrentId>, limit: u64 },
     /// 個別上傳限速（bytes/s）；0 表示不限。
@@ -757,6 +854,14 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 連線與 BitTorrent 的設定（儲存的值，下次啟動生效）；後端不支援時回傳 `None`。
     fn connection_settings(&self) -> Option<ConnectionSettings> {
+        None
+    }
+
+    /// 程式結束前寫入還沒存的資料（例如統計的歷來量、累計時間）。
+    fn save_before_exit(&self) {}
+
+    /// 統計；後端不支援時回傳 `None`。
+    fn statistics(&self) -> Option<Statistics> {
         None
     }
 

@@ -1026,6 +1026,7 @@ fn source_name(source: &AddSource) -> Result<(String, bool), BackendError> {
             let stem = path.rsplit(['\\', '/']).next().unwrap_or(path);
             Ok((stem.trim_end_matches(".torrent").to_string(), false))
         }
+        AddSource::Bytes { name, .. } => Ok((name.clone(), false)),
     }
 }
 
@@ -1176,6 +1177,7 @@ impl TorrentBackend for MockBackend {
             session: inner.session.clone(),
             labels_changed: inner.labels_changed_at > since,
             errors: Vec::new(),
+            duplicates: Vec::new(),
         }
     }
 
@@ -1242,6 +1244,19 @@ impl TorrentBackend for MockBackend {
 
     fn default_save_path(&self) -> String {
         self.lock().downloads.save_path.clone()
+    }
+
+    fn statistics(&self) -> Option<crate::backend::Statistics> {
+        let inner = self.lock();
+        let snaps = || inner.torrents.iter().map(|t| &t.snap);
+        // 示範值：歷來的量是這次的加上一段「以前」的量。
+        Some(crate::backend::Statistics {
+            all_time_upload: 1_234 * GIB + snaps().map(|t| t.total_uploaded).sum::<u64>(),
+            all_time_download: 987 * GIB + snaps().map(|t| t.total_downloaded).sum::<u64>(),
+            session_waste: 37 * MIB + 412 * KIB,
+            connected_peers: snaps().map(|t| t.seeds_connected + t.leechers_connected).sum(),
+            queued_tracker_announces: snaps().flat_map(|t| &t.trackers).filter(|e| e.updating).count() as u32,
+        })
     }
 
     fn download_settings(&self) -> Option<DownloadSettings> {
@@ -1381,6 +1396,11 @@ impl TorrentBackend for MockBackend {
                     t.snap.tags.remove(tag);
                 }
             }),
+            Command::ExportTorrents { folder, .. } => {
+                if folder.trim().is_empty() {
+                    return Err(BackendError::new("沒有指定匯出的資料夾", "請輸入要存放 .torrent 檔的資料夾路徑"));
+                }
+            }
             Command::Move { ids, save_path } => {
                 let save_path = save_path.trim().to_string();
                 if save_path.is_empty() {
@@ -1824,6 +1844,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let added = all(&backend).into_iter().find(|t| t.name == "測試 檔案").expect("應該新增了一筆");
@@ -1841,7 +1862,7 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None };
+        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None, merge_trackers: crate::backend::MergeTrackers::Auto };
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());

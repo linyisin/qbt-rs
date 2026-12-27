@@ -337,6 +337,7 @@ impl App {
                             share_limits,
                             content_layout: None,
                             stop_condition: None,
+                            merge_trackers: crate::backend::MergeTrackers::Auto,
                         };
                         self.run(Command::Add(request));
                     }

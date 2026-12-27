@@ -66,6 +66,8 @@ pub const RSS_ARTICLE_LIST_ID: &str = "rss-article-list";
 /// 搜尋分頁的關鍵字輸入框。
 pub const SEARCH_QUERY_ID: &str = "search-query";
 pub const DIALOG_INPUT_ID: &str = "dialog-input";
+/// 鎖定畫面的密碼輸入框。
+pub const UNLOCK_INPUT_ID: &str = "unlock-input";
 /// 「HTTP 來源」分頁的網址輸入框。
 pub const WEB_SEED_INPUT_ID: &str = "web-seed-input";
 
@@ -147,6 +149,34 @@ pub enum PaneKind {
     Details,
 }
 
+/// 執行個體名稱最多幾個字（避免標題列被撐爆；qBittorrent 沒有限制，這是 qbt-rs 自訂的）。
+pub const MAX_INSTANCE_NAME: usize = 64;
+
+/// 「設定 → 進階」裡 App 自己存的設定（ui.json）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvancedPrefs {
+    /// 接在視窗標題後面，用來分辨同時開著的多個 qbt-rs（qBittorrent「自訂應用程式執行個體名稱」）。
+    pub instance_name: String,
+    /// 重新檢查前先確認（qBittorrent `confirmTorrentRecheck`，預設開啟）。
+    pub confirm_recheck: bool,
+    /// 移除所有標籤前先確認（qBittorrent `confirmRemoveAllTags`，預設開啟）。
+    pub confirm_remove_all_tags: bool,
+}
+
+impl Default for AdvancedPrefs {
+    fn default() -> Self {
+        AdvancedPrefs { instance_name: String::new(), confirm_recheck: true, confirm_remove_all_tags: true }
+    }
+}
+
+/// 「設定 → 進階」的修改。
+#[derive(Clone, Debug)]
+pub enum AdvancedChange {
+    InstanceName(String),
+    ConfirmRecheck(bool),
+    ConfirmRemoveAllTags(bool),
+}
+
 /// 使用者設定。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -161,6 +191,8 @@ pub struct Settings {
     /// 關閉視窗時縮到通知區域，不結束程式（qBittorrent `CloseToTray`，預設開啟）。
     /// 沒有通知區域可用時，關閉視窗一律結束。
     pub close_to_tray: bool,
+    /// 在標題列顯示速度（qBittorrent「檢視 → 在標題列顯示速度」，預設關閉）。
+    pub speed_in_title: bool,
 }
 
 impl Default for Settings {
@@ -174,6 +206,7 @@ impl Default for Settings {
             show_details: true,
             show_status_bar: true,
             close_to_tray: true,
+            speed_in_title: false,
         }
     }
 }
@@ -230,6 +263,16 @@ pub enum StartDialog {
     ShareLimits,
     Category,
     TorrentOptions,
+    Statistics,
+    AutoConfirm,
+    /// 設定鎖定密碼的對話框。
+    LockPassword,
+    /// 鎖定畫面（截圖用：密碼是隨便產生的，mock 模式也不會保存）。
+    Locked,
+    /// 「Torrent 已經存在」詢問是否合併 tracker。
+    MergeTrackers,
+    /// 「確認重新檢查」（截圖用）。
+    ConfirmRecheck,
 }
 
 impl Default for Options {
@@ -272,6 +315,8 @@ pub enum PromptKind {
     RssRename,
     /// RSS：搬到另一個資料夾（輸入資料夾路徑；空白是最上層）。
     RssMove,
+    /// 匯出 .torrent 檔（輸入資料夾路徑）。
+    ExportTorrent,
 }
 
 impl PromptKind {
@@ -289,6 +334,7 @@ impl PromptKind {
             PromptKind::RssNewFolder => "新增資料夾",
             PromptKind::RssRename => "重新命名",
             PromptKind::RssMove => "移到資料夾",
+            PromptKind::ExportTorrent => "匯出 .torrent 檔",
         }
     }
 
@@ -302,6 +348,7 @@ impl PromptKind {
             PromptKind::RssNewFolder => "資料夾名稱",
             PromptKind::RssRename => "新的名稱",
             PromptKind::RssMove => "目的資料夾；子資料夾用反斜線（\\）分隔，留空表示最上層",
+            PromptKind::ExportTorrent => "存放 .torrent 檔的資料夾（完整路徑）；匯出的內容是目前的 tracker，不一定和原本的檔案相同",
             _ => "單位是 KiB/s，輸入 0 表示不限制",
         }
     }
@@ -488,6 +535,9 @@ impl SpeedForm {
     }
 }
 
+/// .torrent 檔大小上限的最大值（MiB；qBittorrent 是 `INT_MAX / 1024 / 1024`）。
+pub const MAX_TORRENT_FILE_SIZE_LIMIT_MIB: u64 = 2047;
+
 /// 設定頁「下載」的輸入內容。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadsForm {
@@ -507,6 +557,22 @@ pub struct DownloadsForm {
     pub run_on_added: String,
     pub run_on_finished_enabled: bool,
     pub run_on_finished: String,
+    /// 監視的資料夾（qBittorrent「自動從這些資料夾加入 torrent」）。
+    pub watched_folders: Vec<crate::watch::WatchedFolder>,
+    pub mail: crate::mail::MailSettings,
+    /// 測試郵件寄送中。
+    pub mail_testing: bool,
+    /// 密碼欄顯示明文。
+    pub mail_show_password: bool,
+    pub preallocate: bool,
+    pub append_extension: bool,
+    pub unwanted_folder: bool,
+    pub merge_trackers: bool,
+    pub confirm_merge_trackers: bool,
+    /// 「進階 → 完成時重新檢查 torrent」。
+    pub recheck_on_completion: bool,
+    /// 「進階 → .torrent 檔大小上限」（MiB，文字）。
+    pub size_limit: String,
 }
 
 impl DownloadsForm {
@@ -527,7 +593,23 @@ impl DownloadsForm {
             run_on_added: d.run_on_added.clone(),
             run_on_finished_enabled: d.run_on_finished_enabled,
             run_on_finished: d.run_on_finished.clone(),
+            watched_folders: d.watched_folders.clone(),
+            mail: d.mail.clone(),
+            mail_testing: false,
+            mail_show_password: false,
+            preallocate: d.preallocate,
+            append_extension: d.append_extension,
+            unwanted_folder: d.unwanted_folder,
+            merge_trackers: d.merge_trackers,
+            confirm_merge_trackers: d.confirm_merge_trackers,
+            recheck_on_completion: d.recheck_on_completion,
+            size_limit: d.torrent_file_size_limit_mib.to_string(),
         }
+    }
+
+    /// .torrent 檔大小上限（MiB）；不是 1 以上的整數時是 `None`。
+    pub fn size_limit_mib(&self) -> Option<u64> {
+        self.size_limit.trim().parse::<u64>().ok().filter(|&v| (1..=MAX_TORRENT_FILE_SIZE_LIMIT_MIB).contains(&v))
     }
 
     pub fn to_settings(&self) -> DownloadSettings {
@@ -547,6 +629,36 @@ impl DownloadsForm {
             run_on_added: self.run_on_added.trim().to_string(),
             run_on_finished_enabled: self.run_on_finished_enabled,
             run_on_finished: self.run_on_finished.trim().to_string(),
+            watched_folders: self
+                .watched_folders
+                .iter()
+                .map(|f| crate::watch::WatchedFolder {
+                    path: f.path.trim().to_string(),
+                    recursive: f.recursive,
+                    save_path: f.save_path.trim().to_string(),
+                    category: f.category.trim().to_string(),
+                })
+                .collect(),
+            mail: self.mail_settings(),
+            preallocate: self.preallocate,
+            append_extension: self.append_extension,
+            unwanted_folder: self.unwanted_folder,
+            merge_trackers: self.merge_trackers,
+            confirm_merge_trackers: self.confirm_merge_trackers,
+            recheck_on_completion: self.recheck_on_completion,
+            torrent_file_size_limit_mib: self.size_limit_mib().unwrap_or(crate::backend::DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB),
+        }
+    }
+
+    /// 表單上的郵件設定（去掉前後空白；密碼照原樣）。
+    pub fn mail_settings(&self) -> crate::mail::MailSettings {
+        let m = &self.mail;
+        crate::mail::MailSettings {
+            sender: m.sender.trim().to_string(),
+            recipients: m.recipients.trim().to_string(),
+            server: m.server.trim().to_string(),
+            username: m.username.trim().to_string(),
+            ..m.clone()
         }
     }
 }
@@ -572,6 +684,114 @@ pub enum DownloadsChange {
     RunOnAdded(String),
     RunOnFinishedEnabled(bool),
     RunOnFinished(String),
+    WatchAdd,
+    WatchRemove(usize),
+    WatchPath(usize, String),
+    WatchRecursive(usize, bool),
+    WatchSavePath(usize, String),
+    WatchCategory(usize, String),
+    MailEnabled(bool),
+    MailSender(String),
+    MailRecipients(String),
+    MailServer(String),
+    MailEncryption(crate::mail::SmtpEncryption),
+    MailAuth(bool),
+    MailUsername(String),
+    MailPassword(String),
+    MailShowPassword(bool),
+    /// 用表單上的設定寄測試郵件（qBittorrent「傳送測試郵件」）。
+    MailTest,
+    /// 「為所有檔案預先配置磁碟空間」。
+    Preallocate(bool),
+    /// 「未完成的檔案加上 .!qB 副檔名」。
+    AppendExtension(bool),
+    /// 「不下載的檔案放在 .unwanted 資料夾」。
+    UnwantedFolder(bool),
+    /// 「合併 tracker 到已存在的 torrent」。
+    MergeTrackers(bool),
+    /// 「手動加入的 torrent 詢問是否合併 tracker」。
+    ConfirmMergeTrackers(bool),
+    /// 「進階 → 完成時重新檢查 torrent」。
+    RecheckOnCompletion(bool),
+    /// 「進階 → .torrent 檔大小上限」。
+    SizeLimit(String),
+}
+
+/// 設定頁「行為 → 記錄檔」（qBittorrent「選項 → 行為 → 記錄檔」）。數字是文字，按「完成」時才檢查。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileLogForm {
+    pub enabled: bool,
+    pub path: String,
+    pub backup: bool,
+    /// KiB。
+    pub max_size: String,
+    pub delete_old: bool,
+    pub age: String,
+    pub age_type: crate::file_logger::AgeType,
+}
+
+impl FileLogForm {
+    pub fn from_settings(s: &crate::file_logger::FileLogSettings) -> FileLogForm {
+        FileLogForm {
+            enabled: s.enabled,
+            path: s.path.clone(),
+            backup: s.backup,
+            max_size: (s.max_size / 1024).to_string(),
+            delete_old: s.delete_old,
+            age: s.age.to_string(),
+            age_type: s.age_type,
+        }
+    }
+
+    /// 檢查並轉成設定。只檢查用得到的欄位（同 qBittorrent，停用的輸入框不影響）；用不到又填錯的
+    /// 數字保留 `saved` 的值。
+    pub fn parse(&self, saved: &crate::file_logger::FileLogSettings) -> Result<crate::file_logger::FileLogSettings, BackendError> {
+        use crate::file_logger::{MAX_AGE, MAX_MAX_SIZE, MIN_AGE, MIN_MAX_SIZE};
+        let path = self.path.trim().to_string();
+        let size = self.max_size.trim().parse::<u64>().ok().map(|k| k.saturating_mul(1024)).filter(|s| (MIN_MAX_SIZE..=MAX_MAX_SIZE).contains(s));
+        let age = self.age.trim().parse::<u32>().ok().filter(|a| (MIN_AGE..=MAX_AGE).contains(a));
+        if self.enabled {
+            if path.is_empty() {
+                return Err(BackendError::new("沒有填記錄檔的資料夾", "請輸入資料夾，或取消勾選「把執行紀錄寫進檔案」"));
+            }
+            if self.backup && size.is_none() {
+                return Err(BackendError::new(
+                    "記錄檔的備份大小不正確",
+                    format!("請輸入 {} 到 {} 之間的整數（KiB）", MIN_MAX_SIZE / 1024, MAX_MAX_SIZE / 1024),
+                ));
+            }
+            if self.delete_old && age.is_none() {
+                return Err(BackendError::new("備份的保留時間不正確", format!("請輸入 {MIN_AGE} 到 {MAX_AGE} 之間的整數")));
+            }
+        }
+        Ok(crate::file_logger::FileLogSettings {
+            enabled: self.enabled,
+            path: if path.is_empty() { saved.path.clone() } else { path },
+            backup: self.backup,
+            max_size: size.unwrap_or(saved.max_size),
+            delete_old: self.delete_old,
+            age: age.unwrap_or(saved.age),
+            age_type: self.age_type,
+        })
+    }
+}
+
+impl Default for FileLogForm {
+    fn default() -> Self {
+        FileLogForm::from_settings(&crate::file_logger::FileLogSettings::default())
+    }
+}
+
+/// 設定頁「行為 → 記錄檔」的變更。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileLogChange {
+    Enabled(bool),
+    Path(String),
+    Backup(bool),
+    MaxSize(String),
+    DeleteOld(bool),
+    Age(String),
+    AgeType(crate::file_logger::AgeType),
 }
 
 /// 設定頁「速度」的變更。
@@ -754,6 +974,10 @@ pub struct SettingsForm {
     pub speed: Option<Box<SpeedForm>>,
     /// 下載；後端不支援時是 `None`。
     pub downloads: Option<Box<DownloadsForm>>,
+    /// 記錄檔（App 自己的設定，一定有）。
+    pub file_log: Box<FileLogForm>,
+    /// 「進階」頁的 App 設定。
+    pub advanced: AdvancedPrefs,
 }
 
 /// 詳細面板表格（使用者、Tracker）的多選：同 qBittorrent 的 ExtendedSelection。鍵是每一列的識別文字。
@@ -916,6 +1140,22 @@ pub enum Dialog {
     /// 新增或編輯分類（qBittorrent `TorrentCategoryDialog`）；編輯時名稱不能改。
     Category { name: String, editing: bool, form: ShareLimitsForm },
     About,
+    /// 統計（qBittorrent `StatsDialog`）。
+    Statistics,
+    /// 全部下載完成後的動作，倒數確認（qBittorrent `ShutdownConfirmDialog`）。
+    AutoActionConfirm { action: crate::power::AutoAction, remaining: u32, dont_show_again: bool, preview: bool },
+    /// 設定介面鎖定密碼（qBittorrent `defineUILockPassword`）；`then_lock`：設好就鎖定（從「鎖定」
+    /// 打開、還沒有密碼時）。
+    LockPassword { password: String, then_lock: bool, show: bool },
+    /// 確定要清除鎖定密碼嗎（qBittorrent `clearUILockPassword`，預設按鈕是「取消」）。
+    ClearLockPassword,
+    /// 手動加入的 torrent 已經在清單裡：要不要合併新來源的 tracker（qBittorrent
+    /// `GUIAddTorrentManager`「Torrent 已經存在」）。私人 torrent 只告知不能合併。
+    MergeTrackers(crate::backend::DuplicateTorrent),
+    /// 重新檢查前確認（qBittorrent `TransferListWidget::recheckSelectedTorrents`「Recheck confirmation」）。
+    ConfirmRecheck { ids: Vec<TorrentId> },
+    /// 移除所有標籤前確認（qBittorrent `confirmRemoveAllTagsForSelection`）。
+    ConfirmRemoveAllTags { ids: Vec<TorrentId>, tags: Vec<String> },
 }
 
 /// 側欄分類的右鍵選單項目（qBittorrent `CategoryFilterWidget::showMenu`）。
@@ -972,6 +1212,8 @@ pub enum Action {
     SetSuperSeeding(bool),
     /// 開啟「分享限制」對話框。
     ShareLimits,
+    /// 「匯出 .torrent…」。
+    ExportTorrent,
 }
 
 #[derive(Clone, Debug)]
@@ -1043,13 +1285,26 @@ pub enum Message {
     SettingsPeerProtocol(PeerProtocol),
     SettingsEncryption(EncryptionMode),
     SettingsResolveCountries(bool),
+    /// 「設定 → 進階」的 App 設定。
+    SettingsAdvanced(AdvancedChange),
     SettingsPage(SettingsPage),
     SettingsAutoTrackers(AutoTrackersChange),
     SettingsIpFilter(IpFilterChange),
     SettingsConnection(ConnectionChange),
     SettingsSpeed(SpeedChange),
     SettingsDownloads(DownloadsChange),
+    SettingsFileLog(FileLogChange),
     TorrentOptions(TorrentOptionsChange),
+    /// 「工具 → 下載完成後」。
+    SetAutoAction(crate::power::AutoAction),
+    /// 確認對話框的「不要再顯示」（只有「結束」有）。
+    AutoActionDontShow(bool),
+    /// 確認對話框的「立即…」。
+    AutoActionNow,
+    /// 測試郵件寄完了（每一組收件人一個結果）。
+    TestMailSent(Vec<Result<(), String>>),
+    /// 監視的資料夾檢查完了。
+    WatchScanned(Box<crate::watch::ScanResult>),
     Log(LogMessage),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     SettingsUploadSlots(bool, String),
@@ -1075,6 +1330,24 @@ pub enum Message {
     ToggleSidebar,
     ToggleDetails,
     ToggleStatusBar,
+    /// 「檢視 → 在標題列顯示速度」。
+    ToggleSpeedInTitle,
+    /// 「檢視 → 鎖定 qbt-rs」（Ctrl+L）。
+    Lock,
+    /// 「檢視 → 鎖定密碼 → 設定密碼…」。
+    OpenLockPassword,
+    LockPasswordInput(String),
+    /// 「顯示密碼」（設定密碼的對話框與鎖定畫面）。
+    ShowLockPassword(bool),
+    /// 「檢視 → 鎖定密碼 → 清除密碼…」。
+    OpenClearLockPassword,
+    /// 「Torrent 已經存在」詢問框的回答：是否合併 tracker。
+    MergeTrackersAnswer(bool),
+    /// 確認清除。
+    ClearLockPassword,
+    /// 鎖定畫面的密碼輸入與「解鎖」。
+    UnlockInput(String),
+    Unlock,
     ToggleAltSpeed,
 
     MenuOpen(MenuId),
@@ -1226,11 +1499,36 @@ pub struct App {
     light_theme: Theme,
     dark_theme: Theme,
 
+    /// 全部下載完成後的動作（qBittorrent「工具 → 下載完成後」）與「結束」不再確認。
+    pub auto_action: crate::power::AutoAction,
+    pub dont_confirm_auto_exit: bool,
+    /// 「設定 → 進階」裡 App 自己存的設定。
+    pub advanced: AdvancedPrefs,
+    /// 記錄檔的設定（存在 ui.json）。
+    pub file_log: crate::file_logger::FileLogSettings,
+    /// 介面鎖定密碼（「salt:key」，見 `crate::password`）；沒設定是 `None`。存在 ui.json。
+    pub lock_password: Option<String>,
+    /// 介面鎖住了（qBittorrent `m_uiLocked`）：整個視窗換成鎖定畫面，快捷鍵與通知區域選單停用。
+    pub locked: bool,
+    pub unlock_input: String,
+    pub unlock_error: Option<String>,
+    pub unlock_show: bool,
+    /// 設定密碼的對話框送出後要鎖定（從「鎖定」打開、還沒有密碼時）。
+    lock_after_submit: bool,
+    /// 這次輪詢剛好全部下載完成（下一次 Tick 處理）。
+    all_finished: bool,
+    /// 確認對話框出現時原本開著的對話框（取消後放回去）。
+    stashed_dialog: Option<Box<Dialog>>,
+    /// 監視資料夾：讀不懂的 .torrent 試了幾次（檢查中是 `None`）與距離上次檢查幾秒。
+    watch_state: Option<crate::watch::WatchState>,
+    watch_ticks: u32,
     /// 執行紀錄分頁。
     pub log_page: LogPageState,
     pub dialog: Option<Dialog>,
     /// 從命令列開啟、還在等新增對話框的 torrent（一次顯示一個，同 qBittorrent 每個檔案一個對話框）。
     pub queued_adds: VecDeque<String>,
+    /// 等著詢問是否合併 tracker 的重複 torrent（有其他對話框開著時先排隊）。
+    pub queued_duplicates: VecDeque<crate::backend::DuplicateTorrent>,
     pub menu: Option<MenuState>,
     /// 顯示在狀態列上方的訊息（錯誤或提示）。
     pub notice: Option<String>,
@@ -1359,8 +1657,23 @@ impl App {
             light_theme: theme::LIGHT.to_iced_theme(),
             dark_theme: theme::DARK.to_iced_theme(),
             log_page: LogPageState::default(),
+            auto_action: crate::power::AutoAction::Disabled,
+            dont_confirm_auto_exit: false,
+            advanced: AdvancedPrefs::default(),
+            file_log: crate::file_logger::FileLogSettings::default(),
+            lock_password: None,
+            locked: false,
+            unlock_input: String::new(),
+            unlock_error: None,
+            unlock_show: false,
+            lock_after_submit: false,
+            all_finished: false,
+            stashed_dialog: None,
+            watch_state: Some(Default::default()),
+            watch_ticks: 0,
             dialog: None,
             queued_adds: VecDeque::new(),
+            queued_duplicates: VecDeque::new(),
             menu: None,
             notice: None,
             flash: HashMap::new(),
@@ -1455,6 +1768,7 @@ impl App {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             };
             if let Err(error) = app.backend.execute(Command::Add(request)) {
                 app.report(&error);
@@ -1527,10 +1841,44 @@ impl App {
                     let _ = app.category_command(CategoryCommand::Edit);
                     app.dialog.take()
                 }
+                StartDialog::Statistics => Some(Dialog::Statistics),
+                // 截圖檢查用：只是預覽，不會倒數，也不會真的關機。
+                StartDialog::AutoConfirm => Some(Dialog::AutoActionConfirm {
+                    action: crate::power::AutoAction::Shutdown,
+                    remaining: crate::power::CONFIRM_SECONDS,
+                    dont_show_again: false,
+                    preview: true,
+                }),
                 StartDialog::TorrentOptions => {
                     let ids = app.selected_ids();
                     let _ = app.open_torrent_options(ids);
                     app.dialog.take()
+                }
+                StartDialog::LockPassword => Some(Dialog::LockPassword { password: "密".into(), then_lock: true, show: false }),
+                StartDialog::ConfirmRecheck => Some(Dialog::ConfirmRecheck { ids: app.order.iter().take(3).cloned().collect() }),
+                StartDialog::MergeTrackers => Some(Dialog::MergeTrackers(crate::backend::DuplicateTorrent {
+                    name: app.order.first().and_then(|id| app.torrent(id)).map(|t| t.name.clone()).unwrap_or_default(),
+                    private: false,
+                    merge_default: false,
+                    request: AddRequest {
+                        source: AddSource::Url("magnet:?xt=urn:btih:0000000000000000000000000000000000000000".into()),
+                        save_path: String::new(),
+                        category: String::new(),
+                        tags: Vec::new(),
+                        stopped: false,
+                        only_files: None,
+                        share_limits: Default::default(),
+                        content_layout: None,
+                        stop_condition: None,
+                        merge_trackers: crate::backend::MergeTrackers::Ask,
+                    },
+                })),
+                StartDialog::Locked => {
+                    app.lock_password = crate::password::generate("screenshot");
+                    app.locked = app.lock_password.is_some();
+                    app.unlock_input = "錯的".into();
+                    app.unlock_error = Some("密碼不正確，請再輸入一次".to_string());
+                    None
                 }
                 StartDialog::ShareLimits => {
                     let ids = app.selected_ids();
@@ -1565,12 +1913,194 @@ impl App {
     }
 
     pub fn title(&self, _window: window::Id) -> String {
-        format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))
+        // qBittorrent「自訂應用程式執行個體名稱」：接在視窗標題後面。
+        let name = match self.advanced.instance_name.trim() {
+            "" => format!("qbt-rs {}", env!("CARGO_PKG_VERSION")),
+            instance => format!("qbt-rs {} - {instance}", env!("CARGO_PKG_VERSION")),
+        };
+        if self.settings.speed_in_title {
+            // qBittorrent `refreshWindowTitle`：「[D: 下載速率, U: 上傳速率] 標題」。
+            let units = self.settings.units;
+            format!(
+                "[下載 {}，上傳 {}] {name}",
+                format::format_speed(Some(self.session.download_rate), units),
+                format::format_speed(Some(self.session.upload_rate), units)
+            )
+        } else {
+            name
+        }
+    }
+
+    /// 每秒：每 10 秒在背景執行緒看一次監視的資料夾（qBittorrent `TorrentFilesWatcher` 的 `WATCH_INTERVAL`）。
+    fn watch_tick(&mut self) -> Task<Message> {
+        self.watch_ticks += 1;
+        if u64::from(self.watch_ticks) < crate::watch::WATCH_INTERVAL.as_secs() {
+            return Task::none();
+        }
+        let Some(downloads) = self.backend.download_settings().filter(|d| !d.watched_folders.is_empty()) else {
+            return Task::none();
+        };
+        let Some(mut state) = self.watch_state.take() else { return Task::none() };
+        self.watch_ticks = 0;
+        Task::perform(
+            async move {
+                let scan = move || {
+                    let (found, log) = crate::watch::scan(&downloads.watched_folders, &downloads.save_path, &mut state);
+                    crate::watch::ScanResult { state, found, log }
+                };
+                tokio::task::spawn_blocking(scan).await.unwrap_or_default()
+            },
+            |result| Message::WatchScanned(Box::new(result)),
+        )
+    }
+
+    /// 把監視的資料夾裡找到的 torrent 直接加入（不顯示新增對話框，同 qBittorrent）。
+    pub(super) fn watch_scanned(&mut self, result: crate::watch::ScanResult) {
+        use crate::log::{log_msg, MsgType};
+        use crate::watch::Found;
+        self.watch_state = Some(result.state);
+        for line in result.log {
+            log_msg(line, MsgType::Warning);
+        }
+        let stopped = self.backend.download_settings().is_some_and(|d| d.add_stopped);
+        let mut added = false;
+        for found in result.found {
+            let (source, save_path, category, shown) = match found {
+                Found::Torrent { name, data, save_path, category } => (AddSource::Bytes { name: name.clone(), data }, save_path, category, name),
+                Found::Magnet { link, save_path, category } => (AddSource::Url(link.clone()), save_path, category, link),
+            };
+            let request = AddRequest {
+                source,
+                save_path,
+                category,
+                tags: Vec::new(),
+                stopped,
+                only_files: None,
+                share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
+                // 同 qBittorrent：自動加入的不問，照設定。
+                merge_trackers: crate::backend::MergeTrackers::Auto,
+            };
+            match self.backend.execute(Command::Add(request)) {
+                Ok(()) => {
+                    added = true;
+                    log_msg(format!("從監視的資料夾加入「{shown}」"), MsgType::Normal);
+                }
+                Err(e) => log_msg(format!("無法從監視的資料夾加入「{shown}」：{}", e.message()), MsgType::Warning),
+            }
+        }
+        if added {
+            self.refresh();
+        }
+    }
+
+    /// 每秒：全部下載完成時開始確認，確認對話框倒數，時間到就執行（qBittorrent `allTorrentsFinished`、
+    /// `ShutdownConfirmDialog::updateSeconds`）。
+    fn auto_action_tick(&mut self) -> Task<Message> {
+        use crate::power::{AutoAction, CONFIRM_SECONDS};
+        if std::mem::take(&mut self.all_finished) && self.auto_action != AutoAction::Disabled {
+            crate::log::log_msg("全部下載完成", crate::log::MsgType::Normal);
+            if self.auto_action == AutoAction::Exit && self.dont_confirm_auto_exit {
+                return self.perform_auto_action(AutoAction::Exit);
+            }
+            if !matches!(self.dialog, Some(Dialog::AutoActionConfirm { .. })) {
+                self.stashed_dialog = self.dialog.take().map(Box::new);
+                self.menu = None;
+                self.dialog = Some(Dialog::AutoActionConfirm {
+                    action: self.auto_action,
+                    remaining: CONFIRM_SECONDS,
+                    dont_show_again: false,
+                    preview: false,
+                });
+            }
+            // 縮到通知區域時也要看得到確認（qBittorrent 的確認是獨立、置頂的視窗）。
+            if self.window.is_none() {
+                return self.open_window();
+            }
+            return Task::none();
+        }
+        if let Some(Dialog::AutoActionConfirm { action, remaining, preview: false, .. }) = &mut self.dialog {
+            *remaining = remaining.saturating_sub(1);
+            if *remaining == 0 {
+                let action = *action;
+                return self.accept_auto_action(action);
+            }
+        }
+        Task::none()
+    }
+
+    /// 確認（按下按鈕或倒數結束）。
+    fn accept_auto_action(&mut self, action: crate::power::AutoAction) -> Task<Message> {
+        if let Some(Dialog::AutoActionConfirm { dont_show_again, .. }) = &self.dialog {
+            // 同 qBittorrent `ShutdownConfirmDialog::accept`：記下「不要再顯示」。
+            self.dont_confirm_auto_exit = *dont_show_again;
+        }
+        self.dialog = None;
+        self.stashed_dialog = None;
+        self.perform_auto_action(action)
+    }
+
+    fn perform_auto_action(&mut self, action: crate::power::AutoAction) -> Task<Message> {
+        if action.is_system() {
+            // 同 qBittorrent：電腦的動作做完一次就關掉，下次不會自動再做。
+            self.auto_action = crate::power::AutoAction::Disabled;
+            self.save_ui_state();
+            self.backend.save_before_exit();
+            crate::file_logger::flush();
+            if let Err(why) = crate::power::run(action) {
+                let text = format!("無法{}：{why}。請手動操作，或確認系統允許這個帳號{}。", action.label(), action.label());
+                crate::log::log_msg(text.clone(), crate::log::MsgType::Critical);
+                self.notice = Some(text);
+                return Task::none();
+            }
+        }
+        self.exit()
+    }
+
+    /// 鎖住介面（qBittorrent `on_actionLock_triggered`）：關掉選單，有通知區域就縮進去；視窗再打開時
+    /// 是鎖定畫面。開著的對話框留著，解鎖後還在。
+    fn lock(&mut self) -> Task<Message> {
+        if self.lock_password.is_none() {
+            return Task::none();
+        }
+        self.locked = true;
+        self.menu = None;
+        self.unlock_input.clear();
+        self.unlock_error = None;
+        self.unlock_show = false;
+        self.save_ui_state();
+        let hide = if self.tray.is_some() && self.window.is_some() { self.hide_window() } else { Task::none() };
+        Task::batch([hide, operation::focus(Id::new(UNLOCK_INPUT_ID)), self.sync_tray()])
+    }
+
+    /// 鎖定畫面按「解鎖」（qBittorrent `unlockUI`）。
+    fn unlock(&mut self) -> Task<Message> {
+        if !self.locked {
+            return Task::none();
+        }
+        let input = std::mem::take(&mut self.unlock_input);
+        if self.lock_password.as_deref().is_some_and(|secret| crate::password::verify(secret, &input)) {
+            self.locked = false;
+            self.unlock_error = None;
+            self.save_ui_state();
+            return self.sync_tray();
+        }
+        self.unlock_error = Some("密碼不正確，請再輸入一次".to_string());
+        operation::focus(Id::new(UNLOCK_INPUT_ID))
+    }
+
+    /// 送出對話框之後的事：設定頁可能要下載 GeoIP；設好鎖定密碼可能要接著鎖。
+    fn after_submit(&mut self) -> Task<Message> {
+        let lock = if std::mem::take(&mut self.lock_after_submit) { self.lock() } else { Task::none() };
+        Task::batch([self.geoip_after_settings(), lock])
     }
 
     /// 結束程式前先保存介面設定。
     fn exit(&mut self) -> Task<Message> {
         self.save_ui_state();
+        self.backend.save_before_exit();
+        crate::file_logger::flush();
         iced::exit()
     }
 
@@ -1585,6 +2115,12 @@ impl App {
             details_ratio: self.details_ratio,
             detail_tab: self.active_tab,
             window_size: self.window_size,
+            auto_action: self.auto_action,
+            dont_confirm_auto_exit: self.dont_confirm_auto_exit,
+            advanced: self.advanced.clone(),
+            file_log: self.file_log.clone(),
+            lock_password: self.lock_password.clone(),
+            locked: self.locked,
         }
     }
 
@@ -1599,6 +2135,13 @@ impl App {
             self.log_page.types = s.log_types;
             self.columns = s.columns;
             self.sort = s.sort;
+            self.auto_action = s.auto_action;
+            self.dont_confirm_auto_exit = s.dont_confirm_auto_exit;
+            self.advanced = s.advanced;
+            self.file_log = s.file_log;
+            self.lock_password = s.lock_password;
+            // 沒有密碼就沒辦法解鎖：不鎖。
+            self.locked = s.locked && self.lock_password.is_some();
             self.details_ratio = s.details_ratio;
             if let Some(split) = self.details_split {
                 self.panes.resize(split, s.details_ratio);
@@ -1611,6 +2154,23 @@ impl App {
             }
         }
         self.saved_ui = Some(self.ui_state());
+        // 同 qBittorrent：啟動時就開始寫記錄檔（預設開啟）。
+        self.apply_file_log();
+    }
+
+    /// 資料目錄（mock 模式沒有）。
+    pub fn data_dir(&self) -> Option<&std::path::Path> {
+        self.ui_state_dir.as_deref()
+    }
+
+    /// 照 `self.file_log` 開關記錄檔。mock 模式沒有資料目錄，不寫；測試時也不動全域的記錄檔
+    /// （其他測試同時在寫紀錄，記錄檔本身在 `file_logger` 的測試裡測）。
+    fn apply_file_log(&self) {
+        if let Some(dir) = &self.ui_state_dir {
+            if !cfg!(test) {
+                crate::file_logger::apply(&self.file_log, dir);
+            }
+        }
     }
 
     /// 介面設定有變就寫入（每秒檢查一次，以及結束前）。
@@ -1672,7 +2232,7 @@ impl App {
         if self.tray_enabled {
             subscriptions.push(tray::subscription().map(Message::Tray));
         }
-        if self.dialog.is_some() {
+        if self.dialog.is_some() && !self.locked {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
             // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。
             subscriptions.push(event::listen_with(|event, _status, _window| match event {
@@ -1764,7 +2324,37 @@ impl App {
                 self.refresh();
                 self.push_speed_sample();
                 self.save_ui_state();
-                return Task::batch([self.sync_tray(), self.rss_tick()]);
+                crate::file_logger::flush();
+                let auto = self.auto_action_tick();
+                return Task::batch([self.sync_tray(), self.rss_tick(), auto, self.watch_tick()]);
+            }
+            Message::WatchScanned(result) => self.watch_scanned(*result),
+            Message::TestMailSent(results) => {
+                crate::mail::log_results("測試郵件", &results);
+                if let Some(Dialog::Settings(SettingsForm { downloads: Some(form), .. })) = &mut self.dialog {
+                    form.mail_testing = false;
+                }
+                self.notice = Some(match results.iter().find_map(|r| r.as_ref().err()) {
+                    None => "已寄出測試郵件，請到收件匣確認（也看看垃圾郵件）".into(),
+                    Some(e) => format!("測試郵件沒有寄出：{e}"),
+                });
+            }
+            Message::SetAutoAction(action) => self.auto_action = action,
+            Message::AutoActionNow => {
+                match &self.dialog {
+                    // 預覽（--dialog auto-confirm）只關掉對話框。
+                    Some(Dialog::AutoActionConfirm { preview: true, .. }) => self.dialog = None,
+                    Some(Dialog::AutoActionConfirm { action, .. }) => {
+                        let action = *action;
+                        return self.accept_auto_action(action);
+                    }
+                    _ => {}
+                }
+            }
+            Message::AutoActionDontShow(v) => {
+                if let Some(Dialog::AutoActionConfirm { dont_show_again, .. }) = &mut self.dialog {
+                    *dont_show_again = v;
+                }
             }
             Message::Frame(now) => {
                 self.now = now;
@@ -1979,6 +2569,12 @@ impl App {
                     }
                 }
                 let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
+                // 取消「下載完成後」的動作：放回原本開著的對話框。
+                if matches!(self.dialog, Some(Dialog::AutoActionConfirm { .. })) {
+                    crate::log::log_msg("已取消下載完成後的動作", crate::log::MsgType::Info);
+                    self.dialog = self.stashed_dialog.take().map(|d| *d);
+                    return Task::none();
+                }
                 self.dialog = None;
                 if was_add {
                     return self.next_queued_add();
@@ -2105,6 +2701,16 @@ impl App {
                     form.resolve_countries = enabled;
                 }
             }
+            Message::SettingsAdvanced(change) => {
+                if let Some(Dialog::Settings(form)) = &mut self.dialog {
+                    let a = &mut form.advanced;
+                    match change {
+                        AdvancedChange::InstanceName(name) => a.instance_name = name.chars().take(MAX_INSTANCE_NAME).collect(),
+                        AdvancedChange::ConfirmRecheck(v) => a.confirm_recheck = v,
+                        AdvancedChange::ConfirmRemoveAllTags(v) => a.confirm_remove_all_tags = v,
+                    }
+                }
+            }
             Message::SettingsUploadSlots(per_torrent, text) => {
                 if let Some(Dialog::Settings(SettingsForm { upload_slots: Some(slots), .. })) = &mut self.dialog {
                     if per_torrent {
@@ -2147,6 +2753,19 @@ impl App {
                     form.page = page;
                 }
             }
+            Message::SettingsFileLog(change) => {
+                if let Some(Dialog::Settings(SettingsForm { file_log: form, .. })) = &mut self.dialog {
+                    match change {
+                        FileLogChange::Enabled(v) => form.enabled = v,
+                        FileLogChange::Path(v) => form.path = v,
+                        FileLogChange::Backup(v) => form.backup = v,
+                        FileLogChange::MaxSize(v) => form.max_size = v,
+                        FileLogChange::DeleteOld(v) => form.delete_old = v,
+                        FileLogChange::Age(v) => form.age = v,
+                        FileLogChange::AgeType(v) => form.age_type = v,
+                    }
+                }
+            }
             Message::Log(message) => return self.update_log(message),
             Message::TorrentOptions(change) => self.change_torrent_options(change),
             Message::SettingsDownloads(change) => {
@@ -2156,6 +2775,13 @@ impl App {
                         DownloadsChange::UseDownloadPath(v) => form.use_download_path = v,
                         DownloadsChange::DownloadPath(v) => form.download_path = v,
                         DownloadsChange::AddStopped(v) => form.add_stopped = v,
+                        DownloadsChange::Preallocate(v) => form.preallocate = v,
+                        DownloadsChange::AppendExtension(v) => form.append_extension = v,
+                        DownloadsChange::UnwantedFolder(v) => form.unwanted_folder = v,
+                        DownloadsChange::MergeTrackers(v) => form.merge_trackers = v,
+                        DownloadsChange::ConfirmMergeTrackers(v) => form.confirm_merge_trackers = v,
+                        DownloadsChange::RecheckOnCompletion(v) => form.recheck_on_completion = v,
+                        DownloadsChange::SizeLimit(v) => form.size_limit = v,
                         DownloadsChange::ContentLayout(v) => form.content_layout = v,
                         DownloadsChange::StopCondition(v) => form.stop_condition = v,
                         DownloadsChange::ShowAddDialog(v) => form.show_add_dialog = v,
@@ -2174,6 +2800,57 @@ impl App {
                         DownloadsChange::RunOnAdded(v) => form.run_on_added = v,
                         DownloadsChange::RunOnFinishedEnabled(v) => form.run_on_finished_enabled = v,
                         DownloadsChange::RunOnFinished(v) => form.run_on_finished = v,
+                        DownloadsChange::MailEnabled(v) => form.mail.enabled = v,
+                        DownloadsChange::MailSender(v) => form.mail.sender = v,
+                        DownloadsChange::MailRecipients(v) => form.mail.recipients = v,
+                        DownloadsChange::MailServer(v) => form.mail.server = v,
+                        DownloadsChange::MailEncryption(v) => form.mail.encryption = v,
+                        DownloadsChange::MailAuth(v) => form.mail.auth = v,
+                        DownloadsChange::MailUsername(v) => form.mail.username = v,
+                        DownloadsChange::MailPassword(v) => form.mail.password = v,
+                        DownloadsChange::MailShowPassword(v) => form.mail_show_password = v,
+                        DownloadsChange::MailTest => {
+                            let settings = form.mail_settings();
+                            if let Err(e) = settings.check() {
+                                self.notice = Some(e);
+                                return Task::none();
+                            }
+                            form.mail_testing = true;
+                            self.notice = Some("正在寄出測試郵件…".into());
+                            return Task::perform(
+                                async move {
+                                    let (subject, body) = crate::mail::test_mail();
+                                    crate::mail::send(&settings, &subject, &body).await
+                                },
+                                Message::TestMailSent,
+                            );
+                        }
+                        DownloadsChange::WatchAdd => form.watched_folders.push(crate::watch::WatchedFolder::new("")),
+                        DownloadsChange::WatchRemove(i) => {
+                            if i < form.watched_folders.len() {
+                                form.watched_folders.remove(i);
+                            }
+                        }
+                        DownloadsChange::WatchPath(i, v) => {
+                            if let Some(f) = form.watched_folders.get_mut(i) {
+                                f.path = v;
+                            }
+                        }
+                        DownloadsChange::WatchRecursive(i, v) => {
+                            if let Some(f) = form.watched_folders.get_mut(i) {
+                                f.recursive = v;
+                            }
+                        }
+                        DownloadsChange::WatchSavePath(i, v) => {
+                            if let Some(f) = form.watched_folders.get_mut(i) {
+                                f.save_path = v;
+                            }
+                        }
+                        DownloadsChange::WatchCategory(i, v) => {
+                            if let Some(f) = form.watched_folders.get_mut(i) {
+                                f.category = v;
+                            }
+                        }
                     }
                 }
             }
@@ -2257,7 +2934,7 @@ impl App {
                 let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
                 self.submit_dialog();
                 let next = if was_add && self.dialog.is_none() { self.next_queued_add() } else { Task::none() };
-                return Task::batch([self.geoip_after_settings(), next]);
+                return Task::batch([self.after_submit(), next]);
             }
 
             Message::SetTheme(pref) => self.settings.theme = pref,
@@ -2272,6 +2949,52 @@ impl App {
             Message::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
             Message::ToggleDetails => self.settings.show_details = !self.settings.show_details,
             Message::ToggleStatusBar => self.settings.show_status_bar = !self.settings.show_status_bar,
+            Message::ToggleSpeedInTitle => self.settings.speed_in_title = !self.settings.speed_in_title,
+            Message::Lock => {
+                if self.lock_password.is_none() {
+                    // 同 qBittorrent：還沒有密碼就先設定，設好再鎖。
+                    return self.open_dialog(Dialog::LockPassword { password: String::new(), then_lock: true, show: false });
+                }
+                return self.lock();
+            }
+            Message::OpenLockPassword => {
+                return self.open_dialog(Dialog::LockPassword { password: String::new(), then_lock: false, show: false });
+            }
+            Message::LockPasswordInput(text) => {
+                if let Some(Dialog::LockPassword { password, .. }) = &mut self.dialog {
+                    *password = text;
+                }
+            }
+            Message::ShowLockPassword(on) => match &mut self.dialog {
+                Some(Dialog::LockPassword { show, .. }) if !self.locked => *show = on,
+                _ => self.unlock_show = on,
+            },
+            Message::MergeTrackersAnswer(merge) => {
+                if let Some(Dialog::MergeTrackers(duplicate)) = &self.dialog {
+                    let duplicate = duplicate.clone();
+                    self.dialog = None;
+                    self.answer_merge_trackers(duplicate, merge);
+                }
+            }
+            Message::OpenClearLockPassword => {
+                if self.lock_password.is_some() {
+                    self.dialog = Some(Dialog::ClearLockPassword);
+                }
+            }
+            Message::ClearLockPassword => {
+                if matches!(self.dialog, Some(Dialog::ClearLockPassword)) {
+                    self.dialog = None;
+                    self.lock_password = None;
+                    self.save_ui_state();
+                    crate::log::log_msg("已清除介面鎖定密碼", crate::log::MsgType::Info);
+                }
+            }
+            Message::UnlockInput(text) => {
+                if self.locked {
+                    self.unlock_input = text;
+                }
+            }
+            Message::Unlock => return self.unlock(),
             Message::ToggleAltSpeed => {
                 let enabled = !self.session.alt_speed_enabled;
                 self.run(Command::SetAltSpeed(enabled));
@@ -2398,7 +3121,12 @@ impl App {
         let delta = self.backend.poll(self.revision);
         let changed = !delta.changed.is_empty() || !delta.removed.is_empty();
 
+        let mut just_finished = false;
         for torrent in delta.changed {
+            // 有 torrent 剛下載完成（同 qBittorrent handleTorrentFinished 之後檢查全部完成）。
+            if self.torrents.get(&torrent.id).is_some_and(crate::power::is_unfinished) && torrent.state.is_completed() {
+                just_finished = true;
+            }
             let group = StatusGroup::of(torrent.state);
             let previous = self.torrents.get(&torrent.id).map(|t| StatusGroup::of(t.state));
             // 只在狀態群組改變（例如下載完成轉為做種）或新加入時做淡入。
@@ -2407,6 +3135,9 @@ impl App {
                 self.now = Instant::now();
             }
             self.torrents.insert(torrent.id.clone(), torrent);
+        }
+        if just_finished && !self.torrents.values().any(crate::power::is_unfinished) {
+            self.all_finished = true;
         }
         for id in delta.removed {
             self.torrents.remove(&id);
@@ -2423,6 +3154,12 @@ impl App {
         self.session = delta.session;
         if let Some(error) = delta.errors.last() {
             self.report(error);
+        }
+        self.queued_duplicates.extend(delta.duplicates);
+        if self.dialog.is_none() && !self.locked {
+            if let Some(duplicate) = self.queued_duplicates.pop_front() {
+                self.dialog = Some(Dialog::MergeTrackers(duplicate));
+            }
         }
 
         if first || delta.labels_changed {
@@ -2825,6 +3562,10 @@ impl App {
     }
 
     fn on_key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
+        // 鎖住時只有鎖定畫面的輸入框（Enter 由輸入框自己送出），快捷鍵都不作用。
+        if self.locked {
+            return Task::none();
+        }
         let ctrl = modifiers.command();
         let shift = modifiers.shift();
         let alt = modifiers.alt();
@@ -2861,7 +3602,7 @@ impl App {
                 }
                 Key::Named(Named::Enter) => {
                     self.submit_dialog();
-                    self.geoip_after_settings()
+                    self.after_submit()
                 }
                 _ => Task::none(),
             };
@@ -2956,6 +3697,10 @@ impl App {
                     ("c", true, false, false) if self.peers_focused() => return self.peer_command(PeerCommand::Copy),
                     ("c", true, false, false) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Copy),
                     ("a", true, false, false) => return self.perform(Action::SelectAll),
+                    // 同 qBittorrent：Ctrl+I 開啟統計。
+                    ("i", true, false, false) => return self.open_dialog(Dialog::Statistics),
+                    // qBittorrent「檢視 → 鎖定 qBittorrent」的 Ctrl+L。
+                    ("l", true, false, false) => return self.update(Message::Lock),
                     ("s", true, false, false) => return self.perform(Action::Start),
                     ("p", true, false, false) => return self.perform(Action::Stop),
                     ("m", true, false, false) => return self.perform(Action::ForceStart),
@@ -3202,6 +3947,7 @@ impl App {
             upload: format::format_speed(Some(self.session.upload_rate), units),
             downloading: self.session.download_rate > 0,
             uploading: self.session.upload_rate > 0,
+            locked: self.locked,
         };
         if self.tray_state.as_ref() == Some(&state) {
             return Task::none();
@@ -3226,6 +3972,8 @@ impl App {
                 }
             }
             TrayEvent::ShowWindow => self.open_window(),
+            // 鎖住時只能叫出視窗（顯示鎖定畫面）；選單的其他項目也已經停用。
+            _ if self.locked => Task::none(),
             TrayEvent::AddFile => {
                 let dialog = self.new_add_dialog(false);
                 with_window(self, Message::OpenDialog(Box::new(dialog)))
@@ -3252,7 +4000,8 @@ impl App {
             }
             TrayEvent::Exit => return self.exit(),
         };
-        Task::batch([task, self.sync_tray()])
+        let focus = if self.locked { operation::focus(Id::new(UNLOCK_INPUT_ID)) } else { Task::none() };
+        Task::batch([task, focus, self.sync_tray()])
     }
 
     /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
@@ -3260,6 +4009,18 @@ impl App {
         match self.backend.execute(command) {
             Ok(()) => self.refresh(),
             Err(error) => self.report(&error),
+        }
+    }
+
+    /// 「Torrent 已經存在」的回答：「是」就用 `MergeTrackers::Yes` 再加入一次（引擎在找 metadata 之前就
+    /// 認出重複，馬上合併）；「否」不做任何事（同 qBittorrent）。
+    fn answer_merge_trackers(&mut self, duplicate: crate::backend::DuplicateTorrent, merge: bool) {
+        if !merge || duplicate.private {
+            return;
+        }
+        let request = AddRequest { merge_trackers: crate::backend::MergeTrackers::Yes, ..duplicate.request };
+        if let Err(error) = self.backend.execute(Command::Add(request)) {
+            self.report(&error);
         }
     }
 
@@ -3292,6 +4053,7 @@ impl App {
             }
             Action::Remove => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: false }),
             Action::RemoveWithFiles => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: true }),
+            Action::Recheck if self.advanced.confirm_recheck => return self.open_dialog(Dialog::ConfirmRecheck { ids }),
             Action::Recheck => self.run(Command::Recheck(ids)),
             Action::Reannounce => self.run(Command::Reannounce(ids)),
             Action::QueueTop => self.run(Command::QueueTop(ids)),
@@ -3327,7 +4089,15 @@ impl App {
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                if self.advanced.confirm_remove_all_tags {
+                    return self.open_dialog(Dialog::ConfirmRemoveAllTags { ids, tags });
+                }
                 self.run(Command::RemoveTags { ids, tags });
+            }
+            Action::ExportTorrent => {
+                // 預設是設定裡的儲存路徑（qBittorrent 的資料夾對話框從上次的位置開始）。
+                let folder = self.backend.download_settings().map(|d| d.save_path).unwrap_or_default();
+                return self.open_dialog(Dialog::Prompt { kind: PromptKind::ExportTorrent, ids, value: folder });
             }
             Action::Move => {
                 let path = self.torrent(&ids[0]).map(|t| t.save_path.clone()).unwrap_or_default();
@@ -3419,6 +4189,7 @@ impl App {
             rss: RssForm::from_settings(&self.rss.settings),
             search: SearchForm::from_settings(&self.search_settings),
             resolve_countries: self.resolve_countries,
+            advanced: self.advanced.clone(),
             share_limits: self.backend.global_share_limits().map(|l| Box::new(ShareLimitsForm::from_limits(&l))),
             upload_slots: self.backend.upload_slots().map(|s| (limit_text(s.global), limit_text(s.per_torrent))),
             connection_limits: self.backend.connection_limits().map(|l| (limit_text(l.global), limit_text(l.per_torrent))),
@@ -3440,6 +4211,7 @@ impl App {
             page: SettingsPage::default(),
             speed: self.backend.speed_settings().map(|s| Box::new(SpeedForm::from_settings(&s))),
             downloads: self.backend.download_settings().map(|d| Box::new(DownloadsForm::from_settings(&d))),
+            file_log: Box::new(FileLogForm::from_settings(&self.file_log)),
             connection: self.backend.connection_settings().map(|c| Box::new(ConnectionForm {
                 port: c.port.map(|p| p.to_string()).unwrap_or_default(),
                 port_forwarding: c.port_forwarding,
@@ -3571,6 +4343,7 @@ impl App {
                 | Dialog::AddTrackers { .. }
                 | Dialog::EditTracker { .. }
                 | Dialog::TorrentOptions(_)
+                | Dialog::LockPassword { .. }
         );
         self.dialog = Some(dialog);
         if has_input {
@@ -3608,6 +4381,8 @@ impl App {
                     share_limits: Default::default(),
                     content_layout: Some(form.content_layout),
                     stop_condition: Some(if form.start { form.stop_condition } else { StopCondition::None }),
+                    // 手動加入：已經在清單裡時，設定要詢問就先問（qBittorrent `GUIAddTorrentManager`）。
+                    merge_trackers: crate::backend::MergeTrackers::Ask,
                 }))
             }
             Dialog::ConfirmRemove { ids, delete_files } => {
@@ -3629,6 +4404,10 @@ impl App {
             }
             Dialog::EditTracker { id, old, value } => {
                 self.backend.execute(Command::EditTracker { id: id.clone(), old: old.clone(), new: value.trim().to_string() })
+            }
+            Dialog::ConfirmRecheck { ids } => self.backend.execute(Command::Recheck(ids.clone())),
+            Dialog::ConfirmRemoveAllTags { ids, tags } => {
+                self.backend.execute(Command::RemoveTags { ids: ids.clone(), tags: tags.clone() })
             }
             Dialog::ConfirmBanPeers { ips } => {
                 let result = self.backend.execute(Command::BanPeers(ips.clone()));
@@ -3693,12 +4472,20 @@ impl App {
                 Ok(())
             }
             Dialog::Settings(form) => {
+                let file_log = form.file_log.parse(&self.file_log).map(|next| {
+                    // 同 qBittorrent：開著「刪除舊備份」時每次套用都檢查一次。
+                    if next != self.file_log || next.delete_old {
+                        self.file_log = next;
+                        self.apply_file_log();
+                    }
+                });
                 let rss = form.rss.apply(&self.rss.settings).and_then(|settings| {
                     rss_turned_on_auto = settings.auto_download && !self.rss.settings.auto_download;
                     self.rss.apply_settings(settings)
                 });
                 let rss = rss.and_then(|()| form.search.apply()).and_then(|s| self.apply_search_settings(s));
                 let rss = rss.and_then(|()| self.apply_resolve_countries(form.resolve_countries));
+                self.advanced = AdvancedPrefs { instance_name: form.advanced.instance_name.trim().to_string(), ..form.advanced.clone() };
                 let protocol = match form.peer_protocol {
                     Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
                         self.backend.execute(Command::SetPeerProtocol(protocol))
@@ -3808,6 +4595,10 @@ impl App {
                     _ => Ok(()),
                 };
                 let downloads = match (&form.downloads, self.backend.download_settings()) {
+                        (Some(f), Some(_)) if f.size_limit_mib().is_none() => Err(BackendError::new(
+                        "「.torrent 檔大小上限」的數值不正確",
+                        format!("請輸入 1 到 {MAX_TORRENT_FILE_SIZE_LIMIT_MIB} 之間的整數（單位 MiB）"),
+                    )),
                     (Some(f), Some(saved)) => {
                         let next = f.to_settings();
                         let bad = next.excluded_enabled.then_some(()).and_then(|()| {
@@ -3821,7 +4612,20 @@ impl App {
                                 "請檢查方括號 [ ] 有沒有成對，或刪掉這一行",
                             )),
                             None if next == saved => Ok(()),
-                            None => self.backend.execute(Command::SetDownloadSettings(next.clone())),
+                            None => {
+                                let watched = if next.watched_folders != saved.watched_folders {
+                                    crate::watch::validate(&next.watched_folders)
+                                } else {
+                                    Ok(())
+                                };
+                                // 開啟郵件通知時先檢查設定（關閉時不擋，可以先存著）。
+                                let mail = if next.mail.enabled && next.mail != saved.mail {
+                                    next.mail.check().map_err(|e| BackendError::new("郵件通知的設定不完整", e))
+                                } else {
+                                    Ok(())
+                                };
+                                watched.and(mail).and_then(|()| self.backend.execute(Command::SetDownloadSettings(next.clone())))
+                            }
                         }
                     }
                     _ => Ok(()),
@@ -3832,7 +4636,7 @@ impl App {
                     }),
                     _ => Ok(()),
                 };
-                rss.and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(downloads).and(speed).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
+                file_log.and(rss).and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(downloads).and(speed).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
                 None => Ok(()),
                 Some(queue) => {
                     let parsed = (
@@ -3884,7 +4688,40 @@ impl App {
                 Ok(limits) => self.backend.execute(Command::SetShareLimits { ids: ids.clone(), limits }),
                 Err(hint) => Err(BackendError::new("分享限制的數值不正確", hint)),
             },
-            Dialog::About => Ok(()),
+            Dialog::About | Dialog::Statistics => Ok(()),
+            Dialog::LockPassword { password, then_lock, .. } => {
+                if password.chars().count() < crate::password::MIN_LOCK_PASSWORD_CHARS {
+                    Err(BackendError::new(
+                        "鎖定密碼太短",
+                        format!("密碼至少要 {} 個字元", crate::password::MIN_LOCK_PASSWORD_CHARS),
+                    ))
+                } else {
+                    match crate::password::generate(password) {
+                        Some(secret) => {
+                            self.lock_password = Some(secret);
+                            self.lock_after_submit = *then_lock;
+                            self.save_ui_state();
+                            crate::log::log_msg("已設定介面鎖定密碼", crate::log::MsgType::Info);
+                            Ok(())
+                        }
+                        None => Err(BackendError::new("無法設定鎖定密碼", "系統沒有提供亂數，請稍後再試")),
+                    }
+                }
+            }
+            // 同 qBittorrent：預設按鈕是「取消」，Enter 不會清掉密碼。
+            Dialog::ClearLockPassword => Ok(()),
+            // Enter 是預設按鈕：「合併 tracker」設定開著時是「是」。
+            Dialog::MergeTrackers(duplicate) => {
+                let merge = duplicate.merge_default && !duplicate.private;
+                self.answer_merge_trackers(duplicate.clone(), merge);
+                Ok(())
+            }
+            // 同 qBittorrent：預設按鈕是「取消」，Enter 不會讓電腦關機。
+            Dialog::AutoActionConfirm { .. } => {
+                crate::log::log_msg("已取消下載完成後的動作", crate::log::MsgType::Info);
+                self.dialog = self.stashed_dialog.take().map(|d| *d);
+                Ok(())
+            }
         };
         match result {
             Ok(()) => self.refresh(),
@@ -4024,6 +4861,14 @@ impl App {
                 self.backend.execute(Command::AddTags { ids, tags })
             }
             PromptKind::Move => self.backend.execute(Command::Move { ids, save_path: value.to_string() }),
+            PromptKind::ExportTorrent => {
+                let count = ids.len();
+                let result = self.backend.execute(Command::ExportTorrents { ids, folder: value.to_string() });
+                if result.is_ok() {
+                    self.notice = Some(format!("已匯出 {count} 個 .torrent 檔到「{value}」"));
+                }
+                result
+            }
             _ => Ok(()),
         }
     }
@@ -4430,15 +5275,15 @@ mod tests {
     fn arrows_skip_separators_and_open_submenus() {
         let mut app = app(10);
         let _ = app.update(alt("v"));
-        for _ in 0..4 {
+        for _ in 0..5 {
             let _ = app.update(key(Named::ArrowDown));
         }
-        // 0–3 是四個勾選項目，4 是分隔線，5 是「主題」子選單。
-        assert_eq!(app.menu.unwrap().highlight, Some(5));
+        // 0–4 是五個勾選項目，5 是分隔線，6 是「主題」子選單。
+        assert_eq!(app.menu.unwrap().highlight, Some(6));
         let _ = app.update(key(Named::ArrowRight));
-        assert_eq!(app.menu.unwrap().sub, Some((5, Some(0))));
+        assert_eq!(app.menu.unwrap().sub, Some((6, Some(0))));
         let _ = app.update(key(Named::ArrowDown));
-        assert_eq!(app.menu.unwrap().sub, Some((5, Some(1))));
+        assert_eq!(app.menu.unwrap().sub, Some((6, Some(1))));
         // Esc 先關子選單，再關整個選單。
         let _ = app.update(key(Named::Escape));
         assert_eq!(app.menu.unwrap().sub, None);
@@ -5633,6 +6478,78 @@ mod tests {
     }
 
     #[test]
+    fn on_downloads_done() {
+        use crate::power::{AutoAction, CONFIRM_SECONDS, RAN};
+        let mut app = app(5);
+        // 選單：「工具 → 下載完成後」，預設不做任何事。
+        let tools = menu_bar::entries(&app, MenuId::Tools);
+        let Some(Entry::Submenu { entries, .. }) = tools.iter().find(|e| matches!(e, Entry::Submenu { title: "下載完成後", .. })) else {
+            panic!("工具選單要有「下載完成後」")
+        };
+        assert!(matches!(entries[0], Entry::Action { checked: Some(true), .. }));
+
+        // 不做任何事：全部完成也不會跳出確認。
+        app.all_finished = true;
+        let _ = app.auto_action_tick();
+        assert!(app.dialog.is_none());
+
+        // 關機：先確認；原本開著的對話框先收起來，Enter（預設是取消）就放回去。
+        let _ = app.update(Message::SetAutoAction(AutoAction::Shutdown));
+        let _ = app.update(Message::OpenDialog(Box::new(Dialog::About)));
+        app.all_finished = true;
+        let _ = app.auto_action_tick();
+        assert!(matches!(app.dialog, Some(Dialog::AutoActionConfirm { action: AutoAction::Shutdown, remaining: CONFIRM_SECONDS, .. })));
+        let _ = app.update(key(Named::Enter));
+        assert!(matches!(app.dialog, Some(Dialog::About)), "Enter 是取消，原本的對話框放回來");
+        assert_eq!(app.auto_action, AutoAction::Shutdown, "取消不會改設定");
+
+        // 倒數結束：執行（測試時只記下來，不會真的關機），而且設定改回不做任何事。
+        app.all_finished = true;
+        let _ = app.auto_action_tick();
+        for _ in 0..CONFIRM_SECONDS {
+            let _ = app.auto_action_tick();
+        }
+        assert!(RAN.lock().unwrap().contains(&AutoAction::Shutdown));
+        assert_eq!(app.auto_action, AutoAction::Disabled, "電腦的動作做完一次就關掉");
+        assert!(app.dialog.is_none());
+
+        // 結束：可以勾「不要再顯示」，之後直接結束（不再確認）。
+        let _ = app.update(Message::SetAutoAction(AutoAction::Exit));
+        app.all_finished = true;
+        let _ = app.auto_action_tick();
+        let _ = app.update(Message::AutoActionDontShow(true));
+        let _ = app.update(Message::AutoActionNow);
+        assert!(app.dont_confirm_auto_exit);
+        assert_eq!(app.auto_action, AutoAction::Exit, "「結束」會保留");
+        app.all_finished = true;
+        let _ = app.auto_action_tick();
+        assert!(app.dialog.is_none(), "不再確認");
+
+        // 預覽（--dialog auto-confirm，截圖用）：不倒數，按「立即關機」也只是關掉對話框。
+        let ran = RAN.lock().unwrap().len();
+        app.dialog = Some(Dialog::AutoActionConfirm { action: AutoAction::Shutdown, remaining: CONFIRM_SECONDS, dont_show_again: false, preview: true });
+        for _ in 0..CONFIRM_SECONDS + 2 {
+            let _ = app.auto_action_tick();
+        }
+        assert!(matches!(app.dialog, Some(Dialog::AutoActionConfirm { remaining: CONFIRM_SECONDS, .. })));
+        let _ = app.update(Message::AutoActionNow);
+        assert!(app.dialog.is_none());
+        assert_eq!(RAN.lock().unwrap().len(), ran, "預覽不會執行");
+    }
+
+    #[test]
+    fn statistics_dialog() {
+        let mut app = app(5);
+        assert!(menu_bar::entries(&app, MenuId::View).iter().any(|e| matches!(e, Entry::Action { title: "統計…", message: Some(_), .. })));
+        let _ = app.update(key_with(Key::Character("i".into()), Modifiers::CTRL));
+        assert!(matches!(app.dialog, Some(Dialog::Statistics)));
+        let s = app.backend.statistics().unwrap();
+        assert!(s.all_time_upload > 0 && s.connected_peers > 0, "mock 有示範值");
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "Enter 關閉");
+    }
+
+    #[test]
     fn torrent_options_dialog_applies_only_changes() {
         let mut app = app(10);
         let ids: Vec<TorrentId> = app.order.iter().filter(|id| !app.torrents[*id].is_private).take(2).cloned().collect();
@@ -5883,6 +6800,54 @@ mod tests {
         assert!(app.peer_list.selected.is_empty());
     }
 
+    /// 「Torrent 已經存在」：Enter 是預設按鈕（跟著「合併 tracker」設定）；「是」用強制合併再加入一次，
+    /// 「否」什麼都不做；私人 torrent 只有「確定」。
+    #[test]
+    fn merge_trackers_dialog() {
+        let mut app = app(3);
+        let before = app.torrents.len();
+        let duplicate = |merge_default, private| crate::backend::DuplicateTorrent {
+            name: "重複".into(),
+            private,
+            merge_default,
+            request: AddRequest {
+                source: AddSource::Url("magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=x".into()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: Vec::new(),
+                stopped: false,
+                only_files: None,
+                share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Ask,
+            },
+        };
+        let added = |app: &mut App| {
+            let _ = app.update(Message::Tick);
+            app.torrents.len()
+        };
+        // 預設「否」：Enter 不加入。
+        app.dialog = Some(Dialog::MergeTrackers(duplicate(false, false)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(added(&mut app), before);
+        // 私人：Enter 只是關掉。
+        app.dialog = Some(Dialog::MergeTrackers(duplicate(true, true)));
+        let _ = app.update(Message::DialogSubmit);
+        assert_eq!(added(&mut app), before);
+        // 按「否」。
+        app.dialog = Some(Dialog::MergeTrackers(duplicate(true, false)));
+        let _ = app.update(Message::MergeTrackersAnswer(false));
+        assert!(app.dialog.is_none());
+        assert_eq!(added(&mut app), before);
+        // 預設「是」：Enter 送出（mock 後端沒有重複的概念，直接多一個）。
+        app.dialog = Some(Dialog::MergeTrackers(duplicate(true, false)));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(added(&mut app), before + 1);
+    }
+
     #[test]
     fn downloads_settings_page() {
         let mut app = app(10);
@@ -5898,6 +6863,12 @@ mod tests {
         set(&mut app, DownloadsChange::DeleteTorrentFile(true));
         set(&mut app, DownloadsChange::DeleteCancelled(true));
         set(&mut app, DownloadsChange::AddStopped(true));
+        set(&mut app, DownloadsChange::Preallocate(true));
+        set(&mut app, DownloadsChange::AppendExtension(true));
+        set(&mut app, DownloadsChange::UnwantedFolder(true));
+        set(&mut app, DownloadsChange::UnwantedFolder(false));
+        set(&mut app, DownloadsChange::MergeTrackers(true));
+        set(&mut app, DownloadsChange::ConfirmMergeTrackers(false));
         set(&mut app, DownloadsChange::SavePath(" /資料/完成 ".into()));
         set(&mut app, DownloadsChange::ExcludedEnabled(true));
         set(&mut app, DownloadsChange::ExcludedNames(iced::widget::text_editor::Action::Edit(
@@ -5914,10 +6885,303 @@ mod tests {
         assert_eq!(saved.save_path, "/資料/完成");
         assert_eq!(saved.excluded_names, vec!["*.nfo".to_string(), "sample".to_string()], "空白行去掉");
         assert_eq!(saved.delete_torrent_file, TorrentFileDelete::Always);
+        assert!(saved.preallocate && saved.append_extension && !saved.unwanted_folder, "磁碟選項");
+        assert!(saved.merge_trackers && !saved.confirm_merge_trackers, "合併 tracker");
         // 新增對話框：預設路徑與「加入後不要開始」。
         let Dialog::AddLink(form) = app.new_add_dialog(true) else { panic!() };
         assert_eq!(form.save_path, "/資料/完成");
         assert!(!form.start);
+    }
+
+    #[test]
+    fn lock_with_password() {
+        let mut app = app(3);
+        let ctrl = Modifiers::CTRL;
+        // 還沒有密碼：Ctrl+L 先要求設定（同 qBittorrent），設好就鎖定。
+        let _ = app.update(key_with(Key::Character("l".into()), ctrl));
+        assert!(matches!(app.dialog, Some(Dialog::LockPassword { then_lock: true, .. })));
+        let _ = app.update(Message::LockPasswordInput("ab".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some() && !app.locked, "少於 3 個字元");
+        let _ = app.update(Message::ShowLockPassword(true));
+        assert!(matches!(app.dialog, Some(Dialog::LockPassword { show: true, .. })), "顯示密碼");
+        let _ = app.update(Message::LockPasswordInput("開門123".into()));
+        let _ = app.update(key(Named::Enter));
+        assert!(app.dialog.is_none());
+        assert!(app.locked);
+        let secret = app.lock_password.clone().expect("存了雜湊");
+        assert!(!secret.contains("開門123"), "不存明文");
+        assert_eq!((app.ui_state().lock_password, app.ui_state().locked), (Some(secret.clone()), true), "存進 ui.json");
+
+        // 鎖住：快捷鍵、通知區域選單都不作用。
+        let _ = app.update(key_with(Key::Character("i".into()), ctrl));
+        let _ = app.update(Message::Tray(TrayMessage::Event(TrayEvent::AddLink)));
+        let _ = app.update(key(Named::Escape));
+        assert!(app.dialog.is_none() && app.locked);
+
+        let _ = app.update(Message::ShowLockPassword(true));
+        assert!(app.unlock_show, "鎖定畫面也可以顯示密碼");
+        // 密碼錯：留在鎖定畫面，說明並清掉輸入。
+        let _ = app.update(Message::UnlockInput("開門".into()));
+        let _ = app.update(Message::Unlock);
+        assert!(app.locked);
+        assert!(app.unlock_error.is_some());
+        assert!(app.unlock_input.is_empty());
+        let _ = app.update(Message::UnlockInput("開門123".into()));
+        let _ = app.update(Message::Unlock);
+        assert!(!app.locked && app.unlock_error.is_none());
+
+        // 已經有密碼：直接鎖；開著的對話框解鎖後還在。
+        let _ = app.update(Message::OpenDialog(Box::new(Dialog::About)));
+        let _ = app.update(Message::Lock);
+        assert!(app.locked && matches!(app.dialog, Some(Dialog::About)));
+        let _ = app.update(Message::UnlockInput("開門123".into()));
+        let _ = app.update(Message::Unlock);
+        assert!(matches!(app.dialog, Some(Dialog::About)));
+        let _ = app.update(Message::CloseDialog);
+
+        // 換密碼：從選單設定，不會鎖。
+        let _ = app.update(Message::OpenLockPassword);
+        let _ = app.update(Message::LockPasswordInput("新的密碼".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(!app.locked);
+        assert!(crate::password::verify(app.lock_password.as_deref().unwrap(), "新的密碼"));
+
+        // 清除密碼：Enter 是取消；按「清除密碼」才清。
+        let _ = app.update(Message::OpenClearLockPassword);
+        let _ = app.update(key(Named::Enter));
+        assert!(app.dialog.is_none() && app.lock_password.is_some());
+        let _ = app.update(Message::OpenClearLockPassword);
+        let _ = app.update(Message::ClearLockPassword);
+        assert!(app.dialog.is_none() && app.lock_password.is_none());
+        assert!(menu_bar::entries(&app, MenuId::View).iter().any(|e| matches!(e, Entry::Submenu { title: "鎖定密碼", entries }
+            if entries.iter().any(|e| matches!(e, Entry::Action { title: "清除密碼…", message: None, .. })))), "沒有密碼時「清除」停用");
+    }
+
+    #[test]
+    fn speed_in_title_bar() {
+        let mut app = app(3);
+        let id = window::Id::unique();
+        assert!(app.title(id).starts_with("qbt-rs "), "預設不顯示（同 qBittorrent）");
+        let _ = app.update(Message::ToggleSpeedInTitle);
+        app.session.download_rate = 3 * 1024 * 1024 / 2;
+        app.session.upload_rate = 0;
+        assert!(app.title(id).starts_with("[下載 1.5 MiB/s，上傳 0 B/s] qbt-rs "), "{}", app.title(id));
+        assert!(app.ui_state().settings.speed_in_title);
+    }
+
+    /// 「設定 → 進階」（qBittorrent `AdvancedSettings`）：確認對話框、執行個體名稱、
+    /// .torrent 檔大小上限、完成時重新檢查。
+    #[test]
+    fn advanced_settings() {
+        let mut app = app(10);
+        let window = window::Id::unique();
+        assert_eq!(app.advanced, AdvancedPrefs::default());
+        assert!(app.advanced.confirm_recheck && app.advanced.confirm_remove_all_tags, "同 qBittorrent 預設要確認");
+
+        // 重新檢查：先確認，按 Enter（預設按鈕）才檢查。
+        let id = app.order[0].clone();
+        app.selection = std::collections::HashSet::from([id.clone()]);
+        let _ = app.perform(Action::Recheck);
+        assert!(matches!(&app.dialog, Some(Dialog::ConfirmRecheck { ids }) if *ids == vec![id.clone()]));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let _ = app.update(Message::Tick);
+        assert!(app.torrent(&id).is_some_and(|t| t.state.is_checking()), "確認後開始檢查");
+
+        // 移除所有標籤：先確認，取消就不移除。
+        app.backend.execute(Command::AddTags { ids: vec![id.clone()], tags: vec!["甲".into(), "乙".into()] }).unwrap();
+        let _ = app.update(Message::Tick);
+        let _ = app.perform(Action::RemoveAllTags);
+        let Some(Dialog::ConfirmRemoveAllTags { tags, .. }) = &app.dialog else { panic!("{:?}", app.dialog) };
+        assert!(tags.contains(&"甲".to_string()) && tags.contains(&"乙".to_string()));
+        let _ = app.update(Message::CloseDialog);
+        let _ = app.update(Message::Tick);
+        assert!(app.torrent(&id).is_some_and(|t| t.tags.contains("甲")), "取消就不移除");
+
+        // 進階頁：關掉兩個確認、設定執行個體名稱與大小上限。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Advanced));
+        let _ = app.update(Message::SettingsAdvanced(AdvancedChange::ConfirmRecheck(false)));
+        let _ = app.update(Message::SettingsAdvanced(AdvancedChange::ConfirmRemoveAllTags(false)));
+        let _ = app.update(Message::SettingsAdvanced(AdvancedChange::InstanceName(format!("  公司{}  ", "長".repeat(100)))));
+        let _ = app.update(Message::SettingsDownloads(DownloadsChange::RecheckOnCompletion(true)));
+        let _ = app.update(Message::SettingsDownloads(DownloadsChange::SizeLimit("0".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "大小上限要 1 以上：不送出");
+        let _ = app.update(Message::SettingsDownloads(DownloadsChange::SizeLimit(" 5 ".into())));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "{:?}", app.notice);
+        let d = app.backend.download_settings().unwrap();
+        assert!(d.recheck_on_completion);
+        assert_eq!(d.torrent_file_size_limit_mib, 5);
+        assert!(!app.advanced.confirm_recheck && !app.advanced.confirm_remove_all_tags);
+        assert_eq!(app.advanced.instance_name.chars().count(), MAX_INSTANCE_NAME - 2, "前面的空白算在上限裡，送出時去掉");
+        assert!(app.title(window).contains(" - 公司長"), "{}", app.title(window));
+        assert_eq!(app.ui_state().advanced, app.advanced, "存進 ui.json");
+
+        // 關掉確認之後直接執行。
+        let _ = app.perform(Action::RemoveAllTags);
+        assert!(app.dialog.is_none());
+        let _ = app.update(Message::Tick);
+        assert!(app.torrent(&id).is_some_and(|t| t.tags.is_empty()));
+        let _ = app.perform(Action::Recheck);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn file_log_settings() {
+        use crate::file_logger::AgeType;
+        let mut app = app(3);
+        assert_eq!(app.file_log, crate::file_logger::FileLogSettings::default(), "預設開啟（同 qBittorrent）");
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let set = |app: &mut App, c: FileLogChange| {
+            let _ = app.update(Message::SettingsFileLog(c));
+        };
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        assert_eq!((form.file_log.max_size.as_str(), form.file_log.age.as_str()), ("65", "1"), "以 KiB 顯示");
+
+        // 用得到的欄位填錯：不送出。
+        set(&mut app, FileLogChange::MaxSize("0".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "備份大小至少 1 KiB");
+        set(&mut app, FileLogChange::MaxSize("2048".into()));
+        set(&mut app, FileLogChange::Age("366".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "保留時間最多 365");
+        set(&mut app, FileLogChange::Path("  ".into()));
+        set(&mut app, FileLogChange::Age("14".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "資料夾不能空白");
+
+        set(&mut app, FileLogChange::Path(" /var/log/qbt-rs ".into()));
+        set(&mut app, FileLogChange::AgeType(AgeType::Days));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        let expected = crate::file_logger::FileLogSettings {
+            enabled: true,
+            path: "/var/log/qbt-rs".into(),
+            backup: true,
+            max_size: 2048 * 1024,
+            delete_old: true,
+            age: 14,
+            age_type: AgeType::Days,
+        };
+        assert_eq!(app.file_log, expected);
+        assert_eq!(app.ui_state().file_log, expected, "存進 ui.json");
+
+        // 關閉：停用的欄位填錯不擋，保留原本的值。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        set(&mut app, FileLogChange::Enabled(false));
+        set(&mut app, FileLogChange::MaxSize("快".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.file_log, crate::file_logger::FileLogSettings { enabled: false, ..expected.clone() });
+
+        // 只關掉備份：大小填錯也不擋。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        set(&mut app, FileLogChange::Enabled(true));
+        set(&mut app, FileLogChange::Backup(false));
+        set(&mut app, FileLogChange::MaxSize("".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.file_log, crate::file_logger::FileLogSettings { backup: false, ..expected });
+    }
+
+    #[test]
+    fn mail_notification_settings() {
+        let mut app = app(3);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Downloads));
+        let set = |app: &mut App, c: DownloadsChange| app.update(Message::SettingsDownloads(c));
+        let _ = set(&mut app, DownloadsChange::MailEnabled(true));
+        let _ = set(&mut app, DownloadsChange::MailSender("qbt@example.com".into()));
+        // 沒有收件人：測試郵件不寄、也不能存。
+        let _ = set(&mut app, DownloadsChange::MailTest);
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("收件人")), "{:?}", app.notice);
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some());
+        assert!(app.notice.as_deref().is_some_and(|n| n.starts_with("郵件通知的設定不完整")), "{:?}", app.notice);
+        let _ = set(&mut app, DownloadsChange::MailRecipients(" me@example.com ".into()));
+        let _ = set(&mut app, DownloadsChange::MailServer("smtp.example.com".into()));
+        let _ = set(&mut app, DownloadsChange::MailEncryption(crate::mail::SmtpEncryption::StartTls));
+        let _ = set(&mut app, DownloadsChange::MailAuth(true));
+        let _ = set(&mut app, DownloadsChange::MailUsername("我".into()));
+        let _ = set(&mut app, DownloadsChange::MailPassword(" 有空白的密碼 ".into()));
+        let _ = set(&mut app, DownloadsChange::MailShowPassword(true));
+        // 測試郵件：寄送中按鈕停用，寄完在狀態列說明。
+        let _ = set(&mut app, DownloadsChange::MailTest);
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        assert!(form.downloads.as_ref().unwrap().mail_testing);
+        let _ = app.update(Message::TestMailSent(vec![Err("連不上郵件伺服器".into())]));
+        let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+        assert!(!form.downloads.as_ref().unwrap().mail_testing);
+        assert_eq!(app.notice.as_deref(), Some("測試郵件沒有寄出：連不上郵件伺服器"));
+        let _ = app.update(Message::TestMailSent(vec![Ok(())]));
+        assert!(app.notice.as_deref().is_some_and(|n| n.starts_with("已寄出測試郵件")));
+
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "{:?}", app.notice);
+        let saved = app.backend.download_settings().unwrap().mail;
+        assert_eq!(saved.recipients, "me@example.com", "去掉前後空白");
+        assert_eq!(saved.password, " 有空白的密碼 ", "密碼照原樣");
+        assert_eq!(saved.encryption, crate::mail::SmtpEncryption::StartTls);
+        // 關閉時不檢查（可以先存著）。
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = set(&mut app, DownloadsChange::MailEnabled(false));
+        let _ = set(&mut app, DownloadsChange::MailRecipients(String::new()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "{:?}", app.notice);
+    }
+
+    #[test]
+    fn watched_folders_add_torrents() {
+        let dir = std::env::temp_dir().join(format!("qbt-app-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("子資料夾")).unwrap();
+        let mut app = app(3);
+        let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+        let _ = app.update(Message::SettingsPage(SettingsPage::Downloads));
+        let set = |app: &mut App, c: DownloadsChange| {
+            let _ = app.update(Message::SettingsDownloads(c));
+        };
+        set(&mut app, DownloadsChange::WatchAdd);
+        set(&mut app, DownloadsChange::WatchPath(0, "相對路徑".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_some(), "不是完整路徑：不送出");
+        assert!(app.notice.as_deref().is_some_and(|n| n.contains("不是完整路徑")), "{:?}", app.notice);
+        set(&mut app, DownloadsChange::WatchPath(0, format!(" {} ", dir.display())));
+        set(&mut app, DownloadsChange::WatchRecursive(0, true));
+        set(&mut app, DownloadsChange::WatchCategory(0, "監視".into()));
+        set(&mut app, DownloadsChange::WatchAdd);
+        set(&mut app, DownloadsChange::WatchRemove(1));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none(), "{:?}", app.notice);
+        let saved = app.backend.download_settings().unwrap().watched_folders;
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0].path.as_str(), saved[0].recursive), (dir.display().to_string().as_str(), true), "去掉前後空白");
+
+        std::fs::write(dir.join("子資料夾").join("影片.torrent"), crate::watch::tests::torrent_bytes()).unwrap();
+        std::fs::write(dir.join("連結.magnet"), "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=磁力\n").unwrap();
+        let before: Vec<TorrentId> = app.order.clone();
+        // 10 秒才檢查一次。
+        for _ in 0..9 {
+            let _ = app.watch_tick();
+            assert!(app.watch_state.is_some());
+        }
+        let _ = app.watch_tick();
+        assert!(app.watch_state.is_none(), "背景檢查中");
+        // 測試裡 Task 不會執行：直接在這裡檢查。
+        let mut state = crate::watch::WatchState::default();
+        let (found, log) = crate::watch::scan(&saved, "/下載", &mut state);
+        app.watch_scanned(crate::watch::ScanResult { state, found, log });
+        assert!(app.watch_state.is_some());
+        let added: Vec<&TorrentSnapshot> = app.order.iter().filter(|id| !before.contains(id)).map(|id| &app.torrents[id]).collect();
+        assert_eq!(added.len(), 2);
+        assert!(added.iter().all(|t| t.category == "監視"));
+        assert!(added.iter().any(|t| t.name == "影片"));
+        assert!(!dir.join("連結.magnet").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

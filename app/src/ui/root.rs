@@ -15,6 +15,9 @@ use super::widgets::{body, hline, vline};
 use super::{details, dialogs, menu_bar, rss, sidebar, status_bar, toolbar, torrent_table};
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    if app.locked {
+        return lock_screen(app);
+    }
     let mut layout = column![menu_bar::view(app), hline()];
 
     if app.settings.show_toolbar {
@@ -154,4 +157,55 @@ fn notice_bar(notice: &str) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::surface(Surface::Panel))
     .into()
+}
+
+/// 鎖定畫面（qBittorrent 鎖住時把視窗藏起來，再打開要先輸入密碼）：整個視窗只剩密碼輸入框，
+/// 看不到 torrent 列表與任何操作。
+fn lock_screen(app: &App) -> Element<'_, Message> {
+    use iced::widget::text_input;
+    let field = text_input("", &app.unlock_input)
+        .id(crate::app::UNLOCK_INPUT_ID)
+        .on_input(Message::UnlockInput)
+        .on_submit(Message::Unlock)
+        .secure(!app.unlock_show)
+        .font(theme::FONT_UI)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field);
+    let mut card = column![
+        row![icon(Icon::Lock, size::ICON, IconTone::Accent), super::widgets::heading("qbt-rs 已鎖定")]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center),
+        body("輸入鎖定密碼以解鎖。下載與做種會在背景繼續。"),
+        column![super::widgets::small("密碼").style(theme::text_secondary), field].spacing(size::SPACE_1),
+    ]
+    .spacing(size::SPACE_3);
+    if let Some(error) = &app.unlock_error {
+        card = card.push(
+            row![
+                icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(crate::model::status_group::StatusGroup::Error)),
+                super::widgets::small(error.as_str())
+                    .style(theme::status_text(crate::model::status_group::StatusGroup::Error)),
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center),
+        );
+    }
+    card = card.push(
+        iced::widget::checkbox(app.unlock_show)
+            .label("顯示密碼")
+            .on_toggle(Message::ShowLockPassword)
+            .size(size::ICON)
+            .text_size(size::TEXT_BODY)
+            .font(theme::FONT_UI)
+            .spacing(size::SPACE_2)
+            .style(theme::check),
+    );
+    let unlock = (!app.unlock_input.is_empty()).then_some(Message::Unlock);
+    card = card.push(row![space().width(Length::Fill), super::widgets::primary_button("解鎖", unlock)]);
+    container(container(card).width(Length::Fixed(size::LOCK_CARD_WIDTH)).padding(size::SPACE_6).style(theme::dialog))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(theme::surface(Surface::Base))
+        .into()
 }

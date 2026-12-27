@@ -30,11 +30,13 @@ pub struct SearchSettings {
     pub store_tabs: bool,
     /// 連同分頁的結果一起記住。
     pub store_results: bool,
+    /// Python 執行檔的路徑；空的表示自動尋找（qBittorrent「進階 → Python 執行檔路徑」）。
+    pub python_path: String,
 }
 
 impl Default for SearchSettings {
     fn default() -> Self {
-        SearchSettings { history_length: 50, store_tabs: false, store_results: false }
+        SearchSettings { history_length: 50, store_tabs: false, store_results: false, python_path: String::new() }
     }
 }
 
@@ -67,6 +69,7 @@ pub fn load_settings(data_dir: &Path) -> SearchSettings {
         history_length: value["HistoryLength"].as_u64().map_or(d.history_length, |v| (v as usize).min(MAX_HISTORY_LENGTH)),
         store_tabs: value["StoreSearchJobs"].as_bool().unwrap_or(d.store_tabs),
         store_results: value["StoreSearchJobResults"].as_bool().unwrap_or(d.store_results),
+        python_path: value["pythonExecutablePath"].as_str().map(|p| p.trim().to_string()).unwrap_or_default(),
     }
 }
 
@@ -75,6 +78,7 @@ pub fn save_settings(data_dir: &Path, s: &SearchSettings) -> Result<(), String> 
         "HistoryLength": s.history_length,
         "StoreSearchJobs": s.store_tabs,
         "StoreSearchJobResults": s.store_results,
+        "pythonExecutablePath": s.python_path,
     });
     write(&ui_dir(data_dir).join("settings.json"), serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes())
 }
@@ -280,7 +284,7 @@ mod tests {
         remove_session(&d);
         assert!(load_session(&d, true).0.is_empty());
 
-        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false };
+        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false, python_path: "/opt/python3/bin/python3".into() };
         save_settings(&d, &s).unwrap();
         assert_eq!(load_settings(&d), s);
         let _ = std::fs::remove_dir_all(&d);

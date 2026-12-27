@@ -50,6 +50,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             icon_button(Icon::ChevronsDown, "移到佇列底端（Ctrl+Shift+-）", on(Action::QueueBottom, can_queue)),
             separator(),
             icon_button(Icon::Settings, "設定（Alt+O）", Some(Message::OpenDialog(Box::new(app.new_settings_dialog())))),
+            // qBittorrent 工具列的「鎖定」。
+            icon_button(Icon::Lock, "鎖定 qbt-rs（Ctrl+L）", Some(Message::Lock)),
             space().width(Length::Fill),
             search,
         ]

@@ -6,6 +6,7 @@
 //     各自保留最近的 20000 筆（MAX_LOG_MESSAGES），每筆有遞增的編號，讀取時只取上次之後的新紀錄
 //     （getMessages(lastKnownId)）。
 //   - LogMsg() 這個全域的小工具：程式各處都可以寫紀錄。
+//   - 2026-12-01：每則也交給 file_logger（記錄檔）。
 //
 // qBittorrent 的原始版權聲明：
 //
@@ -175,10 +176,16 @@ fn push<T>(list: &mut VecDeque<T>, item: T) {
 
 /// 寫一則紀錄（qBittorrent `LogMsg`）。
 pub fn log_msg(text: impl Into<String>, kind: MsgType) {
-    let mut l = logger();
-    let id = l.next_message;
-    l.next_message += 1;
-    push(&mut l.messages, Msg { id, kind, timestamp: now(), text: text.into() });
+    let msg = {
+        let mut l = logger();
+        let id = l.next_message;
+        l.next_message += 1;
+        let msg = Msg { id, kind, timestamp: now(), text: text.into() };
+        push(&mut l.messages, msg.clone());
+        msg
+    };
+    // 開著記錄檔時也寫進檔案（qBittorrent 的 FileLogger 接 Logger::newLogMessage）；先放開紀錄的鎖。
+    crate::file_logger::write(&msg);
 }
 
 /// 記下一個被擋下或封鎖的使用者（qBittorrent `Logger::addPeer`）。

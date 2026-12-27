@@ -40,9 +40,9 @@ use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, Sha
 use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
-    AddRequest, AddSource, BackendError, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
+    AddRequest, AddSource, BackendError, MergeTrackers, Capabilities, Command, Delta, EncryptionMode, PeerProtocol, PreviewFile,
     PreviewFuture, ProxyKind, ProxySettings, Revision, TorrentBackend, TorrentPreview, UploadSlots, AutoTrackers,
-    ConnectionLimits, ConnectionSettings, DownloadSettings, IpFilterSettings, ScheduleDays, SpeedSchedule, SpeedSettings,
+    ConnectionLimits, ConnectionSettings, DownloadSettings, Statistics, IpFilterSettings, ScheduleDays, SpeedSchedule, SpeedSettings,
     TorrentFileDelete,
 };
 use crate::format::MAX_ETA_SECS;
@@ -170,8 +170,10 @@ pub fn priority_from_level(level: u8) -> DownloadPriority {
     }
 }
 
-/// 新增來源 → librqbit 的 `AddTorrent`（連結格式不對或讀不到檔案時回報）。
-fn add_torrent_source(source: &AddSource) -> Result<AddTorrent<'static>, BackendError> {
+/// 新增來源 → librqbit 的 `AddTorrent`（連結格式不對或讀不到檔案時回報）。`limit` 是 .torrent 檔
+/// 大小上限（位元組，qBittorrent「進階 → .torrent 檔大小上限」）：本機檔案與讀進來的內容在這裡檢查，
+/// 網址下載的由 fork 在下載時檢查（`AddTorrentOptions::torrent_file_size_limit`）。
+fn add_torrent_source(source: &AddSource, limit: u64) -> Result<AddTorrent<'static>, BackendError> {
     match source {
         AddSource::Url(url) => {
             let url = url.trim();
@@ -185,11 +187,75 @@ fn add_torrent_source(source: &AddSource) -> Result<AddTorrent<'static>, Backend
             }
             Ok(AddTorrent::from_url(url.to_string()))
         }
-        AddSource::File(path) => AddTorrent::from_local_filename(path.trim()).map_err(|e| {
-            BackendError::new(format!("讀不到檔案「{}」", path.trim()), "請確認路徑正確，而且是 .torrent 檔")
-                .with_detail(format!("{e:#}"))
-        }),
+        AddSource::File(path) => {
+            let path = path.trim();
+            if let Some(len) = std::fs::metadata(path).ok().map(|m| m.len()).filter(|&len| len > limit) {
+                return Err(torrent_too_large(Some(len), limit));
+            }
+            AddTorrent::from_local_filename(path).map_err(|e| {
+                BackendError::new(format!("讀不到檔案「{path}」"), "請確認路徑正確，而且是 .torrent 檔")
+                    .with_detail(format!("{e:#}"))
+            })
+        }
+        AddSource::Bytes { data, .. } if data.len() as u64 > limit => Err(torrent_too_large(Some(data.len() as u64), limit)),
+        AddSource::Bytes { data, .. } => Ok(AddTorrent::from_bytes(data.clone())),
     }
+}
+
+/// .torrent 檔超過大小上限（qBittorrent `DownloadHandlerImpl`：「檔案大小超過下載上限」）。
+fn torrent_too_large(len: Option<u64>, limit: u64) -> BackendError {
+    let mib = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
+    let what = match len {
+        Some(len) => format!(".torrent 檔太大（{}），超過上限 {}", mib(len), mib(limit)),
+        None => format!(".torrent 檔超過大小上限 {}", mib(limit)),
+    };
+    BackendError::new(what, "確定檔案沒問題的話，請到「設定 → 進階」調高「.torrent 檔大小上限」")
+}
+
+/// 引擎的錯誤是 fork 在下載 .torrent 時發現超過大小上限。
+fn is_torrent_too_large(detail: &str) -> bool {
+    detail.contains("over the size limit")
+}
+
+/// 能當檔名的名稱（qBittorrent `Utils::Fs::toValidFileName`，pad 是「_」）：連續的保留字元換成一個
+/// 「_」；空字串、「.」、「..」換成「_」。Windows 另外去掉結尾的點與空白。
+fn valid_file_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return "_".into();
+    }
+    let reserved = |c: char| {
+        (c as u32) < 32
+            || c as u32 == 127
+            || c == '/'
+            || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+            || (cfg!(target_os = "macos") && c == ':')
+    };
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if reserved(c) {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    if cfg!(windows) {
+        out = out.trim_end_matches(['.', ' ']).to_string();
+    }
+    if out.is_empty() { "_".into() } else { out }
+}
+
+/// 「名稱.torrent」；已經有了就是「名稱 (1).torrent」「名稱 (2).torrent」…（同 qBittorrent）。
+fn unique_torrent_path(folder: &std::path::Path, name: &str) -> PathBuf {
+    let mut path = folder.join(format!("{name}.torrent"));
+    let mut counter = 0;
+    while path.exists() {
+        counter += 1;
+        path = folder.join(format!("{name} ({counter}).torrent"));
+    }
+    path
 }
 
 /// 新增 torrent 失敗時，BitTorrent v2（BEP 52）特有的原因。
@@ -353,6 +419,8 @@ struct State {
     revision: Revision,
     labels_revision: Revision,
     errors: Vec<BackendError>,
+    /// 手動加入的重複 torrent，等使用者決定要不要合併 tracker。
+    duplicates: Vec<crate::backend::DuplicateTorrent>,
     last_tick: Option<Instant>,
     last_flush: Instant,
     /// 每個 peer 上次的累計量，用來算速率：(torrent, 位址) → (下載, 上傳, 時間)。
@@ -360,6 +428,9 @@ struct State {
     limits: Limits,
     /// 已經寫進記錄的引擎錯誤（同一個錯誤只寫一次）。
     logged_errors: HashSet<(String, String)>,
+    /// 上次檢查之後下載過的 torrent（qBittorrent `TorrentImpl::m_unchecked`：檢查中時清掉、下載中時
+    /// 設定）；「完成時重新檢查」只檢查這些。
+    unchecked: HashSet<String>,
     /// 引擎啟動完成前收到的新增要求。
     pending_adds: Vec<AddRequest>,
     queue: QueueSettings,
@@ -407,6 +478,9 @@ struct State {
     trackers_applied: HashSet<String>,
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     downloads: DownloadSettings,
+    /// 之前幾次執行的上傳、下載量（歷來的總量＝這個加上這次 session 的計數）。
+    previously_uploaded: u64,
+    previously_downloaded: u64,
     /// 停止條件是「檔案檢查完成時」、還在等第一次檢查完的 torrent。
     stop_after_check: HashSet<String>,
     /// 剛加入、還要執行「加入時」外部程式的 torrent（等下一次輪詢有完整的資料再執行）。
@@ -513,7 +587,8 @@ impl Shared {
             self.lock().pending_adds.push(request);
             return Ok(());
         };
-        let add = add_torrent_source(&request.source)?;
+        let size_limit = self.lock().downloads.torrent_file_size_limit();
+        let add = add_torrent_source(&request.source, size_limit)?;
         if request.only_files.as_ref().is_some_and(Vec::is_empty) {
             return Err(BackendError::new("沒有勾選任何檔案", "請至少勾選一個要下載的檔案"));
         }
@@ -560,9 +635,23 @@ impl Shared {
             crate::backend::ContentLayout::Subfolder => librqbit::ContentLayout::Subfolder,
             crate::backend::ContentLayout::NoSubfolder => librqbit::ContentLayout::NoSubfolder,
         };
+        // 已經在清單裡時（qBittorrent `AddTorrentManager::handleDuplicateTorrent`）：照設定合併 tracker，
+        // 手動加入而且設定要詢問時先不合併，問過使用者再說（`GUIAddTorrentManager`）。
+        let ask_merge = request.merge_trackers == MergeTrackers::Ask
+            && downloads.show_add_dialog
+            && downloads.confirm_merge_trackers;
+        let merge = match request.merge_trackers {
+            MergeTrackers::Yes => true,
+            MergeTrackers::No => false,
+            MergeTrackers::Ask if ask_merge => false,
+            MergeTrackers::Auto | MergeTrackers::Ask => downloads.merge_trackers,
+        };
+        let duplicate_request = request.clone();
         let options = AddTorrentOptions {
             paused: stopped,
             content_layout,
+            merge_trackers_on_duplicate: merge,
+            torrent_file_size_limit: Some(size_limit),
             save_path,
             trackers: (!extra_trackers.is_empty()).then_some(extra_trackers),
             excluded_file_names,
@@ -593,6 +682,8 @@ impl Shared {
                         "連結裡沒有 tracker，而且 DHT 已關閉；請開啟 DHT（不要加 --no-dht），或改用含 tracker 的連結",
                     )
                     .with_detail(detail)
+                } else if is_torrent_too_large(&detail) {
+                    torrent_too_large(None, size_limit).with_detail(detail)
                 } else if let Some(e) = v2_add_error(&detail) {
                     e
                 } else {
@@ -605,7 +696,46 @@ impl Shared {
                 AddTorrentResponse::ListOnly(_) => return Ok(()),
             };
             if already {
-                return Err(BackendError::new("這個 torrent 已經在清單裡了", "不需要再新增一次"));
+                let name = handle.name().unwrap_or_else(|| handle.info_hash().as_string());
+                let private = handle.with_metadata(|m| m.info.info().private).unwrap_or(false);
+                let mut state = shared.lock();
+                if ask_merge {
+                    state.duplicates.push(crate::backend::DuplicateTorrent {
+                        name,
+                        private,
+                        merge_default: downloads.merge_trackers,
+                        request: duplicate_request,
+                    });
+                    return Ok(());
+                }
+                // 同 qBittorrent 的執行紀錄：「偵測到重複加入的 torrent……結果：……」。
+                let result = if !merge {
+                    "合併 tracker 已停用"
+                } else if private {
+                    "私人 torrent 不能合併 tracker"
+                } else {
+                    "已合併新來源的 tracker"
+                };
+                crate::log::log_msg(
+                    format!("偵測到重複加入的 torrent「{name}」，結果：{result}"),
+                    crate::log::MsgType::Normal,
+                );
+                if merge && !private {
+                    // 合併後的 tracker 清單記進資料庫（重新啟動時照這份設定）。
+                    let hash = handle.info_hash().as_string();
+                    let list: Vec<String> = handle.trackers().iter().map(|u| u.to_string()).collect();
+                    if let Some(meta) = state.meta.get_mut(&hash) {
+                        meta.trackers = Some(list);
+                        state.save_meta(&hash);
+                    }
+                    return Ok(());
+                }
+                let how = if private {
+                    "私人 torrent 只能用它自己的 tracker".to_string()
+                } else {
+                    "不需要再新增一次；要合併新來源的 tracker，請在「設定 → 下載」開啟「合併 tracker 到已存在的 torrent」".to_string()
+                };
+                return Err(BackendError::new(format!("「{name}」已經在清單裡了"), how));
             }
             if let Some(file) = delete_file {
                 if let Err(e) = std::fs::remove_file(&file) {
@@ -848,7 +978,10 @@ impl LibrqbitBackend {
         let auto_trackers = load_auto_trackers(store.as_ref());
         let ip_filter = load_ip_filter(store.as_ref());
         let speed = load_speed_extras(store.as_ref());
+        let previously_uploaded = setting("alltime_ul").unwrap_or(0);
+        let previously_downloaded = setting("alltime_dl").unwrap_or(0);
         let downloads = load_download_settings(store.as_ref(), &config.download_dir);
+        let disk = downloads.disk_options();
         let trackers_from_url = std::fs::read_to_string(config.data_dir.join(TRACKERS_FROM_URL_FILE))
             .map(|text| parse_tracker_list(&text))
             .unwrap_or_default();
@@ -882,6 +1015,8 @@ impl LibrqbitBackend {
             peer_counters: HashMap::new(),
             limits,
             logged_errors: HashSet::new(),
+            unchecked: HashSet::new(),
+            duplicates: Vec::new(),
             pending_adds: Vec::new(),
             queue,
             share_limits,
@@ -911,6 +1046,8 @@ impl LibrqbitBackend {
             downloads,
             run_on_added: Vec::new(),
             stop_after_check: HashSet::new(),
+            previously_uploaded,
+            previously_downloaded,
         };
         state.reload_labels();
 
@@ -931,7 +1068,7 @@ impl LibrqbitBackend {
         let task = Arc::clone(&shared);
         shared.runtime.spawn(async move {
             let attempts = if random { RANDOM_PORT_ATTEMPTS } else { 1 };
-            match create_session_retrying(&task.config, &net, port, attempts, random_port, peer_protocol, encryption).await {
+            match create_session_retrying(&task.config, &net, disk, port, attempts, random_port, peer_protocol, encryption).await {
                 Ok((session, port)) => {
                     // 同 qBittorrent 啟動時記下的資訊（SessionImpl::initializeNativeSession）。
                     use crate::log::{log_msg, MsgType::Info};
@@ -1109,6 +1246,39 @@ impl LibrqbitBackend {
                         meta.seeding_secs += tick.as_secs_f64().round() as u64;
                     }
                 }
+            }
+            // 「完成時重新檢查」：記下上次檢查後有沒有下載過（同 qBittorrent 的 m_unchecked）。
+            match stats.state {
+                TorrentStatsState::Initializing { .. } => {
+                    state.unchecked.remove(&hash);
+                }
+                TorrentStatsState::Live if !stats.finished => {
+                    state.unchecked.insert(hash.clone());
+                }
+                _ => {}
+            }
+            // 完成時重新檢查（qBittorrent `TorrentImpl::handleTorrentFinished`）：檢查完、還是完成的
+            // 才算完成；檢查期間不記完成時間，也不執行「完成時」的動作。
+            if stats.finished
+                && state.downloads.recheck_on_completion
+                && state.meta.get(&hash).is_some_and(|m| m.completed_on.is_none())
+                && state.unchecked.remove(&hash)
+            {
+                crate::log::log_msg(
+                    format!("torrent 下載完成，依設定重新檢查「{}」", handle.name().unwrap_or_else(|| hash.clone())),
+                    crate::log::MsgType::Normal,
+                );
+                let session = Arc::clone(&engine.session);
+                let target = Arc::clone(&handle);
+                let name = handle.name().unwrap_or_else(|| hash.clone());
+                self.shared.spawn(async move {
+                    session.recheck(&target).await.map_err(|e| {
+                        BackendError::new(format!("完成時無法重新檢查「{name}」"), "可以在右鍵選單手動「強制重新檢查」")
+                            .with_detail(format!("{e:#}"))
+                    })
+                });
+                items.push((hash, handle, stats));
+                continue;
             }
             // 第一次完成：記下完成時間；未完成時放在另一個路徑的要搬到儲存路徑，再執行「完成時」的外部程式
             // （同 qBittorrent：搬移完成後才算完成）。
@@ -1292,6 +1462,8 @@ impl LibrqbitBackend {
             state.last_flush = now;
             let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
             state.persist(|store| store.save_times(&times));
+            // 歷來的上傳、下載量（同 qBittorrent 定期存 Stats/AllStats）。
+            save_all_time(state, &counters);
         }
     }
 
@@ -1301,6 +1473,7 @@ impl LibrqbitBackend {
             let Some((_, handle, _)) = items.iter().find(|(h, _, _)| *h == hash) else { continue };
             let program = state.downloads.run_on_finished_enabled.then(|| state.downloads.run_on_finished.clone());
             let target = state.meta.get_mut(&hash).and_then(|m| m.move_on_finish.take());
+            self.send_finished_mail(state, &hash, handle, target.as_deref());
             let mut info = state.snapshots.get(&hash).map(|(t, _)| run_info(handle, t, state.info.get(&hash)));
             match target {
                 None => {
@@ -1343,6 +1516,29 @@ impl LibrqbitBackend {
                 }
             }
         }
+    }
+
+    /// 下載完成時寄電子郵件通知（qBittorrent `Application::torrentFinished` 的 sendNotificationEmail）。
+    /// 在背景寄，結果寫進執行紀錄。
+    fn send_finished_mail(&self, state: &State, hash: &str, handle: &Handle, target: Option<&str>) {
+        let mail = &state.downloads.mail;
+        if !mail.enabled {
+            return;
+        }
+        let Some((t, _)) = state.snapshots.get(hash) else { return };
+        let save_path = target.map(str::to_string).unwrap_or_else(|| handle.save_path().display().to_string());
+        let (subject, body) = crate::mail::finished_mail(
+            &t.name,
+            &crate::format::format_size(Some(t.wanted_size), crate::format::UnitSystem::Binary),
+            &save_path,
+            &crate::format::format_duration(t.active_time_secs),
+        );
+        crate::log::log_msg(format!("Torrent「{}」下載完成，寄出電子郵件通知", t.name), crate::log::MsgType::Normal);
+        let settings = mail.clone();
+        self.shared.runtime.spawn(async move {
+            let results = crate::mail::send(&settings, &subject, &body).await;
+            crate::mail::log_results("電子郵件通知", &results);
+        });
     }
 
     /// 剛加入的 torrent：執行「加入時」的外部程式（磁力連結等到有 metadata 才執行，同 qBittorrent
@@ -1908,6 +2104,15 @@ fn folder_hint() -> &'static str {
     if cfg!(windows) { "請輸入像「D:\\下載」這樣的路徑" } else { "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑" }
 }
 
+/// 歷來的上傳、下載量＝之前的加上這次 session 的計數。
+fn save_all_time(state: &mut State, counters: &librqbit::session_stats::SessionCountersSnapshot) {
+    let (ul, dl) = (state.previously_uploaded + counters.uploaded_bytes, state.previously_downloaded + counters.fetched_bytes);
+    state.persist(|store| {
+        store.set_setting("alltime_ul", ul)?;
+        store.set_setting("alltime_dl", dl)
+    });
+}
+
 fn external_program_error(detail: String) -> BackendError {
     BackendError::new("無法執行設定裡的外部程式", "請確認程式路徑正確、可以執行（設定 → 下載 → 執行外部程式）").with_detail(detail)
 }
@@ -1978,6 +2183,27 @@ fn load_download_settings(store: Option<&MetadataStore>, download_dir: &std::pat
         run_on_added: text("run_on_added", ""),
         run_on_finished_enabled: flag("run_on_finished_enabled", d.run_on_finished_enabled),
         run_on_finished: text("run_on_finished", ""),
+        watched_folders: store.setting::<String>("watched_folders").map(|j| crate::watch::from_json(&j)).unwrap_or_default(),
+        mail: crate::mail::MailSettings {
+            enabled: flag("mail_enabled", false),
+            sender: text("mail_sender", ""),
+            recipients: text("mail_recipients", ""),
+            server: text("mail_smtp_server", ""),
+            encryption: store.setting::<u8>("mail_smtp_encryption").map(crate::mail::SmtpEncryption::from_code).unwrap_or_default(),
+            auth: flag("mail_smtp_auth", false),
+            username: text("mail_smtp_username", ""),
+            password: text("mail_smtp_password", ""),
+        },
+        preallocate: flag("preallocation", d.preallocate),
+        append_extension: flag("append_extension", d.append_extension),
+        unwanted_folder: flag("unwanted_folder", d.unwanted_folder),
+        merge_trackers: flag("merge_trackers", d.merge_trackers),
+        confirm_merge_trackers: flag("confirm_merge_trackers", d.confirm_merge_trackers),
+        recheck_on_completion: flag("recheck_on_completion", d.recheck_on_completion),
+        torrent_file_size_limit_mib: store
+            .setting::<u64>("torrent_file_size_limit_mib")
+            .filter(|&v| v > 0)
+            .unwrap_or(d.torrent_file_size_limit_mib),
         save_path,
     }
 }
@@ -1997,7 +2223,25 @@ fn save_download_settings(store: &mut MetadataStore, d: &DownloadSettings) -> Re
     store.set_setting("run_on_added_enabled", u8::from(d.run_on_added_enabled))?;
     store.set_setting("run_on_added", &d.run_on_added)?;
     store.set_setting("run_on_finished_enabled", u8::from(d.run_on_finished_enabled))?;
-    store.set_setting("run_on_finished", &d.run_on_finished)
+    store.set_setting("run_on_finished", &d.run_on_finished)?;
+    store.set_setting("watched_folders", crate::watch::to_json(&d.watched_folders))?;
+    store.set_setting("preallocation", u8::from(d.preallocate))?;
+    store.set_setting("append_extension", u8::from(d.append_extension))?;
+    store.set_setting("unwanted_folder", u8::from(d.unwanted_folder))?;
+    store.set_setting("merge_trackers", u8::from(d.merge_trackers))?;
+    store.set_setting("confirm_merge_trackers", u8::from(d.confirm_merge_trackers))?;
+    store.set_setting("recheck_on_completion", u8::from(d.recheck_on_completion))?;
+    store.set_setting("torrent_file_size_limit_mib", d.torrent_file_size_limit_mib)?;
+    let m = &d.mail;
+    store.set_setting("mail_enabled", u8::from(m.enabled))?;
+    store.set_setting("mail_sender", &m.sender)?;
+    store.set_setting("mail_recipients", &m.recipients)?;
+    store.set_setting("mail_smtp_server", &m.server)?;
+    store.set_setting("mail_smtp_encryption", m.encryption.to_code())?;
+    store.set_setting("mail_smtp_auth", u8::from(m.auth))?;
+    store.set_setting("mail_smtp_username", &m.username)?;
+    // 同 qBittorrent 以未加密的方式儲存（README 有說明）。
+    store.set_setting("mail_smtp_password", &m.password)
 }
 
 /// 速度設定裡 `Limits` 以外的部分（排程與套用範圍）。
@@ -2089,9 +2333,11 @@ pub fn encryption_policy(mode: EncryptionMode) -> librqbit::EncryptionPolicy {
 const RANDOM_PORT_ATTEMPTS: usize = 5;
 
 /// 啟動引擎；失敗時用 `pick` 換一個埠再試，總共試 `attempts` 次。回傳引擎與實際用的埠。
+#[allow(clippy::too_many_arguments)]
 async fn create_session_retrying(
     config: &EngineConfig,
     net: &ConnectionSettings,
+    disk: librqbit::storage::DiskOptions,
     mut port: u16,
     attempts: usize,
     mut pick: impl FnMut() -> u16,
@@ -2100,7 +2346,7 @@ async fn create_session_retrying(
 ) -> Result<(Arc<Session>, u16), BackendError> {
     let mut tried = 1;
     loop {
-        match create_session(config, net, port, protocol, encryption).await {
+        match create_session(config, net, disk, port, protocol, encryption).await {
             Ok(session) => return Ok((session, port)),
             Err(error) if tried >= attempts => return Err(error),
             Err(error) => {
@@ -2115,6 +2361,7 @@ async fn create_session_retrying(
 async fn create_session(
     config: &EngineConfig,
     net: &ConnectionSettings,
+    disk: librqbit::storage::DiskOptions,
     port: u16,
     protocol: PeerProtocol,
     encryption: EncryptionMode,
@@ -2153,6 +2400,8 @@ async fn create_session(
         disable_local_service_discovery: !net.lsd,
         disable_pex: !net.pex,
         anonymous_mode: net.anonymous,
+        // .!qB 副檔名、.unwanted 資料夾、預先配置（「選項 → 下載」）。
+        disk,
         concurrent_init_limit: Some(net.max_checking.max(1) as usize),
         connect: Some(librqbit::ConnectionOptions {
             encryption: encryption_policy(encryption),
@@ -2419,6 +2668,7 @@ impl TorrentBackend for LibrqbitBackend {
             session: self.session_stats(&state),
             labels_changed: state.labels_revision > since,
             errors: std::mem::take(&mut state.errors),
+            duplicates: std::mem::take(&mut state.duplicates),
         }
     }
 
@@ -2628,6 +2878,28 @@ impl TorrentBackend for LibrqbitBackend {
         Some(self.shared.lock().downloads.clone())
     }
 
+    fn save_before_exit(&self) {
+        let Some(engine) = self.shared.engine.get() else { return };
+        let counters = engine.session.stats_snapshot().counters;
+        let mut state = self.shared.lock();
+        let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
+        state.persist(|store| store.save_times(&times));
+        save_all_time(&mut state, &counters);
+    }
+
+    fn statistics(&self) -> Option<Statistics> {
+        let counters = self.shared.engine.get()?.session.stats_snapshot().counters;
+        let state = self.shared.lock();
+        let snapshots = || state.snapshots.values().map(|(t, _)| t);
+        Some(Statistics {
+            all_time_upload: state.previously_uploaded + counters.uploaded_bytes,
+            all_time_download: state.previously_downloaded + counters.fetched_bytes,
+            session_waste: counters.wasted_bytes,
+            connected_peers: snapshots().map(|t| t.seeds_connected + t.leechers_connected).sum(),
+            queued_tracker_announces: snapshots().flat_map(|t| &t.trackers).filter(|e| e.updating).count() as u32,
+        })
+    }
+
     fn speed_settings(&self) -> Option<SpeedSettings> {
         let s = self.shared.lock();
         Some(SpeedSettings {
@@ -2652,11 +2924,16 @@ impl TorrentBackend for LibrqbitBackend {
 
     fn preview(&self, source: AddSource) -> PreviewFuture {
         let session = self.shared.engine.get().map(|e| Arc::clone(&e.session));
+        let size_limit = self.shared.lock().downloads.torrent_file_size_limit();
         Box::pin(async move {
             let session = session.ok_or_else(not_ready)?;
-            let add = add_torrent_source(&source)?;
+            let add = add_torrent_source(&source, size_limit)?;
             // list_only：librqbit 只取得 metadata、不加入 torrent。
-            let options = AddTorrentOptions { list_only: true, ..AddTorrentOptions::default() };
+            let options = AddTorrentOptions {
+                list_only: true,
+                torrent_file_size_limit: Some(size_limit),
+                ..AddTorrentOptions::default()
+            };
             let response = tokio::time::timeout(PREVIEW_TIMEOUT, session.add_torrent(add, Some(options)))
                 .await
                 .map_err(|_| {
@@ -2667,6 +2944,9 @@ impl TorrentBackend for LibrqbitBackend {
                 })?
                 .map_err(|e| {
                     let detail = format!("{e:#}");
+                    if is_torrent_too_large(&detail) {
+                        return torrent_too_large(None, size_limit).with_detail(detail);
+                    }
                     v2_add_error(&detail).unwrap_or_else(|| {
                         BackendError::new("無法讀取這個 torrent 的檔案清單", "請確認連結或檔案正確、網路連線正常")
                             .with_detail(detail)
@@ -2794,6 +3074,12 @@ impl TorrentBackend for LibrqbitBackend {
                     excluded_names: settings.excluded_names.iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
                     ..settings
                 };
+                // 同 qBittorrent：改了副檔名或 .unwanted 設定，每個 torrent 的檔案馬上改名。
+                if let Some(engine) = self.shared.engine.get() {
+                    let session = Arc::clone(&engine.session);
+                    let disk = settings.disk_options();
+                    self.shared.runtime.spawn_blocking(move || session.set_disk_options(disk));
+                }
                 let mut state = self.shared.lock();
                 state.persist(|store| save_download_settings(store, &settings));
                 state.downloads = settings;
@@ -3183,6 +3469,43 @@ impl TorrentBackend for LibrqbitBackend {
                 }
                 Ok(())
             }
+            Command::ExportTorrents { ids, folder } => {
+                let folder = PathBuf::from(folder.trim());
+                if !folder.is_absolute() || !folder.is_dir() {
+                    return Err(BackendError::new(
+                        "找不到要存放匯出檔案的資料夾",
+                        "請輸入已經存在的資料夾的完整路徑",
+                    ));
+                }
+                let mut failed = false;
+                for id in &ids {
+                    let (_, handle) = self.handle(id)?;
+                    let name = handle.name().unwrap_or_else(|| handle.info_hash().as_string());
+                    let path = unique_torrent_path(&folder, &valid_file_name(&name));
+                    let result = handle
+                        .export_torrent_bytes()
+                        .map_err(|e| format!("{e:#}"))
+                        .and_then(|bytes| std::fs::write(&path, &bytes).map_err(|e| e.to_string()));
+                    match result {
+                        Ok(()) => crate::log::log_msg(
+                            format!("已匯出 torrent「{name}」到「{}」", path.display()),
+                            crate::log::MsgType::Info,
+                        ),
+                        Err(reason) => {
+                            // 同 qBittorrent：每個失敗的寫一則警告，最後再告訴使用者看執行紀錄。
+                            crate::log::log_msg(
+                                format!("無法匯出 torrent「{name}」到「{}」：{reason}", path.display()),
+                                crate::log::MsgType::Warning,
+                            );
+                            failed = true;
+                        }
+                    }
+                }
+                if failed {
+                    return Err(BackendError::new("有些 .torrent 檔匯出失敗", "詳細原因請看執行紀錄；可以換一個資料夾再試一次"));
+                }
+                Ok(())
+            }
             Command::Move { ids, save_path } => {
                 let target = PathBuf::from(save_path.trim());
                 if save_path.trim().is_empty() || !target.is_absolute() {
@@ -3239,13 +3562,41 @@ mod tests {
         assert_eq!(d, DownloadSettings::with_save_path("/下載"));
         assert!(d.show_add_dialog && !d.use_download_path && !d.add_stopped, "同 qBittorrent 的預設");
         assert_eq!(d.download_path, "/下載/temp");
+        assert!(!d.preallocate && !d.append_extension && !d.unwanted_folder, "同 qBittorrent：三個磁碟選項預設關閉");
+        assert!(!d.merge_trackers && d.confirm_merge_trackers, "同 qBittorrent：不合併 tracker、手動加入時詢問");
+        assert_eq!(d.disk_options(), librqbit::storage::DiskOptions::default());
+        assert!(!d.recheck_on_completion, "同 qBittorrent：完成時不重新檢查");
+        assert_eq!(d.torrent_file_size_limit(), 100 * 1024 * 1024, "同 qBittorrent：100 MiB");
         let changed = DownloadSettings {
             save_path: "/資料".into(),
+            recheck_on_completion: true,
+            torrent_file_size_limit_mib: 7,
+            preallocate: true,
+            append_extension: true,
+            unwanted_folder: true,
+            merge_trackers: true,
+            confirm_merge_trackers: false,
             excluded_names: vec!["*.nfo".into(), "sample".into()],
             delete_torrent_file: TorrentFileDelete::Always,
             run_on_finished: "notify-send \"%N\"".into(),
             content_layout: crate::backend::ContentLayout::NoSubfolder,
             stop_condition: crate::backend::StopCondition::FilesChecked,
+            mail: crate::mail::MailSettings {
+                enabled: true,
+                sender: "a@example.com".into(),
+                recipients: "b@example.com;c@example.com".into(),
+                server: "smtp.example.com:587".into(),
+                encryption: crate::mail::SmtpEncryption::StartTls,
+                auth: true,
+                username: "使用者".into(),
+                password: "密碼".into(),
+            },
+            watched_folders: vec![crate::watch::WatchedFolder {
+                path: "/監視".into(),
+                recursive: true,
+                save_path: "/存放".into(),
+                category: "影片".into(),
+            }],
             ..d
         };
         save_download_settings(&mut store, &changed).unwrap();
@@ -3305,6 +3656,13 @@ mod tests {
         let many: Vec<bool> = (0..10_000).map(|i| i % 100 != 0).collect();
         let cells = downsample_pieces(&many, MAX_PIECE_CELLS);
         assert_eq!(cells.len(), MAX_PIECE_CELLS);
+    }
+
+    #[test]
+    fn bytes_source_needs_no_file() {
+        let data = crate::watch::tests::torrent_bytes();
+        let add = add_torrent_source(&AddSource::Bytes { name: "監視".into(), data: data.clone() }, u64::MAX).unwrap();
+        assert!(matches!(add, AddTorrent::TorrentFileBytes(b) if b.as_ref() == data.as_slice()));
     }
 
     #[test]
@@ -3475,6 +3833,8 @@ mod tests {
         std::fs::write(&script, "printf '%s|%s|%s' \"$2\" \"$3\" \"$4\" > \"$1\"\n").unwrap();
         let finished_log = root.0.join("完成.txt");
         let added_log = root.0.join("加入.txt");
+        // 下載完成的電子郵件通知寄到本機的假 SMTP 伺服器。
+        let (smtp_port, smtp_log) = rt.block_on(crate::mail::tests::fake_smtp("", None));
 
         let _guard = rt.enter();
         let backend = LibrqbitBackend::start(EngineConfig {
@@ -3506,6 +3866,14 @@ mod tests {
                 run_on_added: format!("/bin/sh {} {} \"%N\" %C %Z", script.display(), added_log.display()),
                 run_on_finished_enabled: true,
                 run_on_finished: format!("/bin/sh {} {} \"%N\" %D %F", script.display(), finished_log.display()),
+                mail: crate::mail::MailSettings {
+                    enabled: true,
+                    sender: "qbt@example.com".into(),
+                    recipients: "me@example.com".into(),
+                    server: format!("127.0.0.1:{smtp_port}"),
+                    encryption: crate::mail::SmtpEncryption::None,
+                    ..Default::default()
+                },
                 ..defaults
             }))
             .unwrap();
@@ -3522,6 +3890,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let done = wait_for("完成後搬到儲存路徑", 30, || {
@@ -3536,6 +3905,12 @@ mod tests {
         assert!(!incomplete.join("合集").join("一.bin").exists(), "已經從未完成的資料夾搬走");
         let log = wait_for("完成時的外部程式", 10, || std::fs::read_to_string(&finished_log).ok().filter(|t| !t.is_empty()));
         assert_eq!(log, format!("合集|{}|{}", final_dir.display(), final_dir.join("合集").display()), "搬移之後的路徑");
+        let mail = wait_for("下載完成的電子郵件通知", 10, || smtp_log.lock().unwrap().iter().find(|l| l.starts_with("DATA:")).cloned());
+        let body = mail.split("\n\n").nth(1).unwrap().replace('\n', "");
+        let body = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body).unwrap()).unwrap();
+        assert!(body.contains("Torrent 名稱：合集"), "{body}");
+        assert!(body.contains(&format!("儲存路徑：{}", final_dir.display())), "搬移之後的路徑：{body}");
+        assert!(smtp_log.lock().unwrap().contains(&"RCPT TO:<me@example.com>".to_string()));
         let log = wait_for("加入時的外部程式", 10, || std::fs::read_to_string(&added_log).ok().filter(|t| !t.is_empty()));
         assert_eq!(log, format!("合集|2|{}", content.len() + 64 * 1024));
         // 執行紀錄（qBittorrent 也記下這些）。
@@ -3563,6 +3938,227 @@ mod tests {
             backend.execute(Command::AddPeers { id: id.clone(), peers: vec![closed] }).err()
         });
         assert!(error.message().contains("沒有在執行"));
+    }
+
+    /// 「選項 → 下載」的磁碟選項（qBittorrent `AddExtensionToIncompleteFiles`、`UseUnwantedFolder`）：
+    /// 啟動時從資料庫讀出交給引擎，未完成的檔案帶 .!qB、不下載的放進 .unwanted；
+    /// 按「完成」關掉後馬上改回原本的檔名。不連網路。
+    #[test]
+    fn disk_options_rename_files() {
+        let root = TempDir::new("engine-disk");
+        let save = root.0.join("下載");
+        let data_dir = root.0.join("資料");
+        let source = root.0.join("來源").join("合集");
+        std::fs::create_dir_all(&source).unwrap();
+        let content: Vec<u8> = (0..128 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(source.join("一.bin"), &content).unwrap();
+        std::fs::write(source.join("二.bin"), &content).unwrap();
+        {
+            let mut store = MetadataStore::open(&data_dir.join("qbt-rs.sqlite")).unwrap();
+            store.set_setting("append_extension", 1).unwrap();
+            store.set_setting("unwanted_folder", 1).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let torrent_bytes = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(64 * 1024) };
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap().as_bytes().unwrap()
+        });
+        let torrent_path = root.0.join("合集.torrent");
+        std::fs::write(&torrent_path, &torrent_bytes).unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: save.clone(),
+            data_dir,
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        let settings = backend.shared.lock().downloads.clone();
+        assert!(settings.append_extension && settings.unwanted_folder && !settings.preallocate, "從資料庫讀回來");
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::File(torrent_path.display().to_string()),
+                save_path: String::new(),
+                category: String::new(),
+                tags: vec![],
+                stopped: true,
+                only_files: Some(vec![0]),
+                share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
+            }))
+            .unwrap();
+        // 檔案編號照 create_torrent 讀資料夾的順序，不一定是檔名順序：哪個是第 0 個都可以。
+        let dir = save.join("合集");
+        let (wanted, unwanted) = wait_for("未完成的檔案帶 .!qB、不下載的放進 .unwanted", 30, || {
+            [("一.bin", "二.bin"), ("二.bin", "一.bin")].into_iter().find(|(w, u)| {
+                dir.join(format!("{w}.!qB")).exists() && dir.join(".unwanted").join(format!("{u}.!qB")).exists()
+            })
+        });
+        assert!(!dir.join(wanted).exists() && !dir.join(unwanted).exists(), "沒有不帶副檔名的檔案");
+
+        backend
+            .execute(Command::SetDownloadSettings(DownloadSettings { append_extension: false, unwanted_folder: false, ..settings }))
+            .unwrap();
+        wait_for("關掉後改回原本的檔名", 30, || (dir.join("一.bin").exists() && dir.join("二.bin").exists()).then_some(()));
+        assert!(!dir.join(format!("{wanted}.!qB")).exists() && !dir.join(".unwanted").exists(), "空的 .unwanted 資料夾也拿掉");
+    }
+
+    /// 重複加入（qBittorrent `handleDuplicateTorrent`、`GUIAddTorrentManager`）與匯出 .torrent
+    /// （`exportTorrent`）。不連網路：磁力連結在找 metadata 之前就認出重複。
+    #[test]
+    fn duplicate_add_merges_trackers_and_export() {
+        use crate::backend::MergeTrackers;
+        let root = TempDir::new("engine-duplicate");
+        let source = root.0.join("來源").join("一.bin");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, vec![7u8; 64 * 1024]).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let torrent = rt.block_on(async {
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            let options = librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://a.invalid/announce".into()],
+                piece_length: Some(16 * 1024),
+            };
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap()
+        });
+        let hash = torrent.info_hash().as_string();
+        let torrent_path = root.0.join("一.torrent");
+        std::fs::write(&torrent_path, torrent.as_bytes().unwrap()).unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("來源"),
+            data_dir: root.0.join("資料"),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        let request = |source: AddSource, merge| AddRequest {
+            source,
+            save_path: String::new(),
+            category: String::new(),
+            tags: vec![],
+            stopped: true,
+            only_files: None,
+            share_limits: Default::default(),
+            content_layout: None,
+            stop_condition: None,
+            merge_trackers: merge,
+        };
+        backend.execute(Command::Add(request(AddSource::File(torrent_path.display().to_string()), MergeTrackers::Auto))).unwrap();
+        let id = wait_for("加入", 30, || {
+            backend.poll(0);
+            backend.shared.lock().snapshots.values().next().map(|(t, _)| t.id.clone())
+        });
+        let trackers = |backend: &LibrqbitBackend| -> Vec<String> {
+            let (_, handle) = backend.handle(&id).unwrap();
+            handle.trackers().iter().map(|u| u.to_string()).collect()
+        };
+        let magnet = AddSource::Url(format!("magnet:?xt=urn:btih:{hash}&tr=http%3A%2F%2Fb.invalid%2Fannounce"));
+        let error = |backend: &LibrqbitBackend| {
+            wait_for("重複加入的說明", 10, || backend.poll(0).errors.into_iter().last())
+        };
+
+        // 預設不合併：說明已經在清單裡，怎麼開啟合併。
+        backend.execute(Command::Add(request(magnet.clone(), MergeTrackers::Auto))).unwrap();
+        let e = error(&backend);
+        assert!(e.what.contains("已經在清單裡") && e.how.contains("合併 tracker"), "{e:?}");
+        assert_eq!(trackers(&backend), vec!["http://a.invalid/announce".to_string()]);
+
+        // 手動加入、設定要詢問（預設）：不合併，等 GUI 問使用者。
+        backend.execute(Command::Add(request(magnet.clone(), MergeTrackers::Ask))).unwrap();
+        let asked = wait_for("詢問是否合併", 10, || backend.poll(0).duplicates.into_iter().next());
+        assert_eq!(asked.name, "一.bin");
+        assert!(!asked.private && !asked.merge_default);
+        assert_eq!(trackers(&backend).len(), 1);
+
+        // 回答「是」：合併，記進資料庫。
+        backend.execute(Command::Add(AddRequest { merge_trackers: MergeTrackers::Yes, ..asked.request })).unwrap();
+        wait_for("合併 tracker", 10, || (trackers(&backend).len() == 2).then_some(()));
+        assert_eq!(
+            backend.shared.lock().meta.get(&hash).and_then(|m| m.trackers.clone()).map(|t| t.len()),
+            Some(2),
+            "合併後的清單記進資料庫"
+        );
+        assert!(
+            crate::log::messages(None).iter().any(|m| m.text.contains("偵測到重複加入的 torrent「一.bin」，結果：已合併新來源的 tracker")),
+            "寫進執行紀錄"
+        );
+
+        // 匯出 .torrent：檔名是 torrent 名稱，同名就加 (1)；內容有目前的 tracker。
+        let out = root.0.join("匯出");
+        std::fs::create_dir_all(&out).unwrap();
+        for _ in 0..2 {
+            backend.execute(Command::ExportTorrents { ids: vec![id.clone()], folder: out.display().to_string() }).unwrap();
+        }
+        let bytes = std::fs::read(out.join("一.bin.torrent")).unwrap();
+        assert!(out.join("一.bin (1).torrent").exists());
+        let parsed = librqbit::torrent_from_bytes(&bytes).unwrap();
+        assert_eq!(parsed.info_hash.as_string(), hash);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("http://a.invalid/announce") && text.contains("http://b.invalid/announce"));
+        assert!(
+            backend.execute(Command::ExportTorrents { ids: vec![id.clone()], folder: root.0.join("沒有").display().to_string() }).is_err(),
+            "資料夾不存在"
+        );
+    }
+
+    /// .torrent 檔大小上限（qBittorrent「進階 → .torrent 檔大小上限」）：本機檔案與讀進來的內容。
+    #[test]
+    fn torrent_file_size_limit() {
+        let root = TempDir::new("engine-size-limit");
+        let path = root.0.join("大.torrent");
+        std::fs::write(&path, vec![b'd'; 2048]).unwrap();
+        let file = AddSource::File(path.display().to_string());
+        let error = add_torrent_source(&file, 1024).err().expect("超過上限");
+        assert!(error.what.contains("太大") && error.how.contains("設定 → 進階"), "{error:?}");
+        assert!(add_torrent_source(&file, 2048).is_ok(), "剛好等於上限可以");
+        let bytes = AddSource::Bytes { name: "監視".into(), data: vec![0; 2049] };
+        assert!(add_torrent_source(&bytes, 2048).is_err());
+        assert!(add_torrent_source(&AddSource::Url("https://example.com/a.torrent".into()), 1).is_ok(), "網址由引擎下載時檢查");
+        assert!(is_torrent_too_large("error downloading: the torrent file from x is over the size limit of 5 bytes"));
+        let d = DownloadSettings { torrent_file_size_limit_mib: 0, ..DownloadSettings::with_save_path("/") };
+        assert_eq!(d.torrent_file_size_limit(), 1024 * 1024, "至少 1 MiB");
+    }
+
+    #[test]
+    fn valid_file_names() {
+        assert_eq!(valid_file_name("  a/b//c  "), "a_b_c");
+        assert_eq!(valid_file_name(".."), "_");
+        assert_eq!(valid_file_name("一\u{7}二"), "一_二");
+    }
+
+    /// 統計：歷來的量從資料庫讀回來（上次存的）再加上這次的。
+    #[test]
+    fn statistics_continue_all_time_totals() {
+        let root = TempDir::new("engine-stats");
+        let data_dir = root.0.join("資料");
+        {
+            let mut store = MetadataStore::open(&data_dir.join("qbt-rs.sqlite")).unwrap();
+            store.set_setting("alltime_ul", 5_000_000u64).unwrap();
+            store.set_setting("alltime_dl", 9_000_000u64).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let backend = LibrqbitBackend::start(EngineConfig {
+            download_dir: root.0.join("下載"),
+            data_dir,
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        });
+        wait_ready(&backend);
+        let s = backend.statistics().unwrap();
+        assert_eq!((s.all_time_upload, s.all_time_download), (5_000_000, 9_000_000), "這次還沒有傳輸");
+        assert_eq!((s.session_waste, s.connected_peers, s.queued_tracker_announces), (0, 0, 0));
     }
 
     /// 內容配置與停止條件（qBittorrent 的同名選項）：不建立子資料夾的多檔案 torrent 直接放在儲存路徑；
@@ -3611,6 +4207,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: Some(layout),
                 stop_condition: Some(stop),
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
         };
         let current = || backend.shared.lock().snapshots.values().next().map(|(t, _)| t.clone());
@@ -3715,6 +4312,7 @@ mod tests {
             share_limits: Default::default(),
             content_layout: None,
             stop_condition: None,
+            merge_trackers: crate::backend::MergeTrackers::Auto,
         }));
         assert!(bad.unwrap_err().message().contains('請'));
 
@@ -3729,6 +4327,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
 
@@ -3869,6 +4468,7 @@ mod tests {
                     share_limits: Default::default(),
                     content_layout: None,
                     stop_condition: None,
+                    merge_trackers: crate::backend::MergeTrackers::Auto,
                 }))
                 .unwrap();
         }
@@ -3949,6 +4549,7 @@ mod tests {
                     share_limits: Default::default(),
                     content_layout: None,
                     stop_condition: None,
+                    merge_trackers: crate::backend::MergeTrackers::Auto,
                 }))
                 .unwrap();
             let id = wait_for("加入", 20, || {
@@ -4050,6 +4651,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
@@ -4208,6 +4810,7 @@ mod tests {
                     share_limits: Default::default(),
                     content_layout: None,
                     stop_condition: None,
+                    merge_trackers: crate::backend::MergeTrackers::Auto,
                 }))
                 .unwrap();
         }
@@ -4400,6 +5003,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let t = wait_for("新增", 30, || backend.poll(0).changed.into_iter().find(|t| t.name == "清單測試.bin"));
@@ -4461,6 +5065,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let seeding = wait_for("找到現有的檔案並做種", 30, || {
@@ -4544,6 +5149,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let started = Instant::now();
@@ -4679,6 +5285,7 @@ mod tests {
         let result = rt.block_on(create_session_retrying(
             &config,
             &net,
+            Default::default(),
             taken,
             RANDOM_PORT_ATTEMPTS,
             || {
@@ -4696,6 +5303,7 @@ mod tests {
         let once = rt.block_on(create_session_retrying(
             &config,
             &net,
+            Default::default(),
             taken,
             1,
             || unreachable!(),
@@ -4784,6 +5392,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
 
@@ -4913,6 +5522,12 @@ mod tests {
         });
         wait_ready(&backend);
         assert_eq!(backend.encryption(), Some(EncryptionMode::Require));
+        // 順便測「完成時重新檢查」（qBittorrent 進階設定）：下載完先檢查一次才算完成。
+        let downloads = backend.download_settings().unwrap();
+        assert!(!downloads.recheck_on_completion, "同 qBittorrent 預設關閉");
+        backend
+            .execute(Command::SetDownloadSettings(DownloadSettings { recheck_on_completion: true, ..downloads }))
+            .unwrap();
         backend
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(torrent_path.display().to_string()),
@@ -4924,6 +5539,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         // 個別下載限速（小於一個 16 KiB 區塊也要能下載，fork 的 Limits 分次取得額度）。
@@ -4947,6 +5563,16 @@ mod tests {
             backend.poll(0).changed.into_iter().find(|t| t.progress >= 1.0 && t.total_downloaded > 0)
         });
         assert_eq!(std::fs::read(download_dir.join("加密.bin")).unwrap(), content, "下載的內容要完全一樣");
+        wait_for("完成時重新檢查", 20, || {
+            crate::log::messages(None).into_iter().find(|m| m.text.contains("依設定重新檢查「加密.bin」"))
+        });
+        let done = wait_for("檢查完才記完成時間", 30, || {
+            backend.poll(0);
+            let t = backend.shared.lock().snapshots.get(&id.0).map(|(t, _)| t.clone())?;
+            (t.completed_on.is_some() && !t.state.is_checking()).then_some(t)
+        });
+        assert_eq!(done.progress, 1.0, "檢查後仍然是完整的");
+        assert!(backend.shared.lock().unchecked.is_empty(), "只檢查一次");
         backend.execute(Command::SetUploadLimit { ids: vec![id.clone()], limit: 50 * 1024 }).unwrap();
 
         // 強制重新宣告：tracker 立刻又收到一次宣告。
@@ -5031,6 +5657,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
         };
         add(&torrent_path).unwrap();
@@ -5187,6 +5814,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let done = wait_for("從 HTTP 來源下載完成", 60, || {
@@ -5279,6 +5907,7 @@ mod tests {
                 share_limits: Default::default(),
                 content_layout: None,
                 stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
             }))
             .unwrap();
         let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));

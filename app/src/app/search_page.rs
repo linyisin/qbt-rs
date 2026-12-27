@@ -226,6 +226,8 @@ pub struct SearchForm {
     pub history_length: String,
     pub store_tabs: bool,
     pub store_results: bool,
+    /// Python 執行檔路徑（顯示在「進階」頁）。
+    pub python_path: String,
 }
 
 impl Default for SearchForm {
@@ -240,6 +242,7 @@ impl SearchForm {
             history_length: s.history_length.to_string(),
             store_tabs: s.store_tabs,
             store_results: s.store_results,
+            python_path: s.python_path.clone(),
         }
     }
 
@@ -252,7 +255,12 @@ impl SearchForm {
             .ok()
             .filter(|v| *v <= MAX_HISTORY_LENGTH)
             .ok_or_else(|| BackendError::new("搜尋紀錄的筆數必須是 0 到 99 的整數", "請輸入數字；0 表示不保存搜尋紀錄"))?;
-        Ok(SearchSettings { history_length, store_tabs: self.store_tabs, store_results: self.store_tabs && self.store_results })
+        Ok(SearchSettings {
+            history_length,
+            store_tabs: self.store_tabs,
+            store_results: self.store_tabs && self.store_results,
+            python_path: self.python_path.trim().to_string(),
+        })
     }
 }
 
@@ -261,6 +269,7 @@ pub enum SearchSettingChange {
     HistoryLength(String),
     StoreTabs(bool),
     StoreResults(bool),
+    PythonPath(String),
 }
 
 /// 從網址下載外掛檔：回傳（檔名, 內容）。
@@ -496,6 +505,7 @@ impl App {
                         SearchSettingChange::HistoryLength(v) => form.search.history_length = v,
                         SearchSettingChange::StoreTabs(v) => form.search.store_tabs = v,
                         SearchSettingChange::StoreResults(v) => form.search.store_results = v,
+                        SearchSettingChange::PythonPath(v) => form.search.python_path = v,
                     }
                 }
             }
@@ -736,6 +746,9 @@ impl App {
     pub(super) fn load_search_state(&mut self) {
         let Some(dir) = self.search_data_dir.clone() else { return };
         self.search_settings = storage::load_settings(&dir);
+        if !self.search_settings.python_path.is_empty() {
+            self.search_engine.python = crate::search::find_python(&self.search_settings.python_path);
+        }
         if self.search_settings.history_length > 0 {
             self.search_history = storage::load_history(&dir);
             let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);
@@ -785,7 +798,12 @@ impl App {
     /// 設定對話框按下完成：套用搜尋設定。
     pub(super) fn apply_search_settings(&mut self, settings: SearchSettings) -> Result<(), BackendError> {
         let changed_tabs = settings.store_tabs != self.search_settings.store_tabs;
+        // 換了 Python 路徑：馬上重新找（mock 模式不執行 Python）。
+        let changed_python = settings.python_path != self.search_settings.python_path;
         self.search_settings = settings;
+        if changed_python && self.search_data_dir.is_some() {
+            self.search_engine.python = crate::search::find_python(&self.search_settings.python_path);
+        }
         let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);
         self.search_history.drain(..excess);
         let Some(dir) = self.search_data_dir.clone() else { return Ok(()) };

@@ -51,6 +51,8 @@ pub struct TrayState {
     /// 速率大於 0（macOS 的 Dock 徽章只顯示有速度的那一個）。
     pub downloading: bool,
     pub uploading: bool,
+    /// 介面鎖住了：選單只剩「顯示」能用（qBittorrent 鎖住時整個選單停用，點圖示要先輸入密碼）。
+    pub locked: bool,
 }
 
 impl TrayState {
@@ -72,9 +74,10 @@ pub enum MenuEntry {
 pub fn menu_entries(state: &TrayState) -> Vec<MenuEntry> {
     use MenuEntry::*;
     use TrayEvent::*;
-    let item = |label, event| Item { label, enabled: true, event };
+    let unlocked = !state.locked;
+    let item = |label, event| Item { label, enabled: unlocked, event };
     vec![
-        item(if state.window_visible { "隱藏 qbt-rs" } else { "顯示 qbt-rs" }, ToggleWindow),
+        Item { label: if state.window_visible { "隱藏 qbt-rs" } else { "顯示 qbt-rs" }, enabled: true, event: ToggleWindow },
         Separator,
         item("新增 torrent 檔案…", AddFile),
         item("新增 torrent 連結…", AddLink),
@@ -82,7 +85,7 @@ pub fn menu_entries(state: &TrayState) -> Vec<MenuEntry> {
         Check {
             label: "替代速率限制",
             checked: state.alt_speed.unwrap_or(false),
-            enabled: state.alt_speed.is_some(),
+            enabled: unlocked && state.alt_speed.is_some(),
             event: ToggleAltSpeed,
         },
         item("全域下載速率限制…", GlobalDownloadLimit),
@@ -464,6 +467,18 @@ mod tests {
             enabled: false,
             event: TrayEvent::ToggleAltSpeed
         }));
+    }
+
+    #[test]
+    fn locked_menu_only_shows_the_window() {
+        let state = TrayState { window_visible: false, alt_speed: Some(true), locked: true, ..TrayState::default() };
+        for entry in menu_entries(&state) {
+            match entry {
+                MenuEntry::Item { label, enabled, event } => assert_eq!(enabled, event == TrayEvent::ToggleWindow, "{label}"),
+                MenuEntry::Check { enabled, .. } => assert!(!enabled),
+                MenuEntry::Separator => {}
+            }
+        }
     }
 
     #[test]

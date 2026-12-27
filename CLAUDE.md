@@ -61,6 +61,7 @@ qbt-rs/
 - iced 對版本很敏感；iced_aw、表格元件的版本要跟 iced 0.14 對齊。
 - 大量 torrent 時，每秒的 Tick 只更新有變動的資料，列表只畫看得見的列。
 - librqbit 9.1 開啟 JSON persistence 時，同時新增兩個 torrent 會配到同一個編號（第二個變成 `AlreadyManaged`）；fork 的 `qbt-rs` 分支已修正，升級或同步上游時要確認修正還在。
+- fork 把 `librqbit-utp 0.7.0` 複製到 `rqbit/crates/librqbit-utp`（workspace 依賴改成 path），加上 LEDBAT 並設成預設（2026-12-26）；同步上游時不要被 crates.io 版本蓋掉。
 - iced 0.14 在 tokio runtime 裡呼叫 `boot`／`update`：可以用 `Handle::current()` 取得 runtime，但不能在裡面 `block_on`（會 panic），librqbit 的 async 呼叫一律 `spawn`。
 
 ## iced 版面對應
