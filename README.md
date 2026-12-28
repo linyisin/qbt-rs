@@ -70,7 +70,7 @@ tar xf qbt-rs-<版本>-linux-x86_64.tar.gz
 qbt-rs-<版本>-linux-x86_64/qbt-rs --install
 ```
 
-**從原始碼建置**：需要 Rust 1.89 以上，Linux 不需要額外的系統套件。
+**從原始碼建置**：需要 Rust 1.95 以上，Linux 不需要額外的系統套件。
 
 ```sh
 git clone --recurse-submodules https://github.com/linyisin/qbt-rs

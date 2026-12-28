@@ -2,7 +2,7 @@
 name = "qbt-rs"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 description = "Rust + iced 的 qBittorrent 風格 BT 客戶端"
 publish = false

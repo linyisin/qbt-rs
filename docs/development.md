@@ -57,7 +57,7 @@
 
 需求：
 
-- Rust 1.89 以上（開發時用 1.100.0）。
+- Rust 1.95 以上（開發時用 1.101.0）。`rust-version` 寫在 `app/Cargo.toml`，由 CI 的 MSRV job 檢查。
 - Linux：已在 CachyOS（Wayland、COSMIC）上建置與執行，不需要額外的系統套件。通知區域圖示走 D-Bus（ksni），不需要 GTK。
 - Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載。
 
