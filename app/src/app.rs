@@ -150,6 +150,9 @@ pub enum PaneKind {
 }
 
 /// 執行個體名稱最多幾個字（避免標題列被撐爆；qBittorrent 沒有限制，這是 qbt-rs 自訂的）。
+/// 應用程式 ID：Linux 視窗的 app_id（Wayland）／WM_CLASS（X11）、.desktop 檔與圖示的檔名都用它，
+/// 桌面環境才對得上（工作列的圖示、「用 qbt-rs 開啟」）。
+pub const APP_ID: &str = "qbt-rs";
 pub const MAX_INSTANCE_NAME: usize = 64;
 
 /// 「設定 → 進階」裡 App 自己存的設定（ui.json）。
@@ -1374,6 +1377,8 @@ pub enum Message {
     DismissNotice,
     Exit,
     /// 使用者按了視窗的關閉鈕。
+    /// 另一份 qbt-rs 送來的命令列參數（空的表示只要叫出視窗）。
+    Instance(Vec<String>),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     SetCloseToTray(bool),
@@ -1745,35 +1750,7 @@ impl App {
             }
         }
 
-        // 命令列（或檔案管理員）開啟的 torrent：設定成顯示新增對話框時逐一顯示，否則直接加入
-        // （qBittorrent `AddNewTorrentDialog/Enabled`、`AddTorrentStopped`）。
-        let downloads = app.backend.download_settings();
-        let show_dialog = downloads.as_ref().is_some_and(|d| d.show_add_dialog);
-        for source in &options.add {
-            let source = source.trim();
-            if source.is_empty() {
-                continue;
-            }
-            if show_dialog {
-                app.queued_adds.push_back(source.to_string());
-                continue;
-            }
-            let request = AddRequest {
-                source: if is_link_source(source) { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
-                save_path: String::new(),
-                category: String::new(),
-                tags: Vec::new(),
-                stopped: downloads.as_ref().is_some_and(|d| d.add_stopped),
-                only_files: None,
-                share_limits: Default::default(),
-                content_layout: None,
-                stop_condition: None,
-                merge_trackers: crate::backend::MergeTrackers::Auto,
-            };
-            if let Err(error) = app.backend.execute(Command::Add(request)) {
-                app.report(&error);
-            }
-        }
+        app.add_from_command_line(&options.add);
 
         app.refresh();
         app.push_speed_sample();
@@ -2084,7 +2061,8 @@ impl App {
             self.locked = false;
             self.unlock_error = None;
             self.save_ui_state();
-            return self.sync_tray();
+            let next = self.next_queued_add();
+            return Task::batch([self.sync_tray(), next]);
         }
         self.unlock_error = Some("密碼不正確，請再輸入一次".to_string());
         operation::focus(Id::new(UNLOCK_INPUT_ID))
@@ -2231,6 +2209,9 @@ impl App {
         ];
         if self.tray_enabled {
             subscriptions.push(tray::subscription().map(Message::Tray));
+        }
+        if crate::instance::listening() {
+            subscriptions.push(crate::instance::subscription().map(Message::Instance));
         }
         if self.dialog.is_some() && !self.locked {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
@@ -3098,6 +3079,15 @@ impl App {
                 }
             }
             Message::Tray(TrayMessage::Event(event)) => return self.on_tray(event),
+            // 另一份 qbt-rs（例如從檔案管理員開啟 .torrent）送來的：叫出視窗並加入
+            // （同 qBittorrent `Application::processMessage`、`processParams`）。
+            Message::Instance(sources) => {
+                self.add_from_command_line(&sources);
+                self.refresh();
+                let show = self.open_window();
+                let next = self.next_queued_add();
+                return Task::batch([show, next]);
+            }
             Message::TakeScreenshot => {
                 return window::latest().and_then(window::screenshot).map(Message::ScreenshotTaken);
             }
@@ -3910,6 +3900,11 @@ impl App {
             size: self.window_size,
             icon: tray::window_icon(),
             exit_on_close_request: false,
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: APP_ID.to_string(),
+                ..Default::default()
+            },
             ..window::Settings::default()
         }
     }
@@ -4316,9 +4311,43 @@ impl App {
         }
     }
 
+    /// 命令列（或檔案管理員、另一份 qbt-rs）開啟的 torrent：設定成顯示新增對話框時排進
+    /// `queued_adds` 逐一顯示，否則直接加入（qBittorrent `AddNewTorrentDialog/Enabled`、
+    /// `AddTorrentStopped`、`Application::processParams`）。
+    fn add_from_command_line(&mut self, sources: &[String]) {
+        let downloads = self.backend.download_settings();
+        let show_dialog = downloads.as_ref().is_some_and(|d| d.show_add_dialog);
+        for source in sources {
+            let source = source.trim();
+            if source.is_empty() {
+                continue;
+            }
+            if show_dialog {
+                self.queued_adds.push_back(source.to_string());
+                continue;
+            }
+            let request = AddRequest {
+                source: if is_link_source(source) { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
+                save_path: String::new(),
+                category: String::new(),
+                tags: Vec::new(),
+                stopped: downloads.as_ref().is_some_and(|d| d.add_stopped),
+                only_files: None,
+                share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
+                merge_trackers: crate::backend::MergeTrackers::Auto,
+            };
+            if let Err(error) = self.backend.execute(Command::Add(request)) {
+                self.report(&error);
+            }
+        }
+    }
+
     /// 顯示下一個從命令列開啟的 torrent 的新增對話框，並開始讀取檔案清單。
     pub fn next_queued_add(&mut self) -> Task<Message> {
-        if self.dialog.is_some() {
+        // 鎖住時先排著，解鎖後再顯示（不然對話框會藏在鎖定畫面後面）。
+        if self.dialog.is_some() || self.locked {
             return Task::none();
         }
         let Some(source) = self.queued_adds.pop_front() else {
@@ -7182,6 +7211,44 @@ mod tests {
         assert!(added.iter().any(|t| t.name == "影片"));
         assert!(!dir.join("連結.magnet").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn torrents_from_another_instance() {
+        let mut app = app(3);
+        let magnet = |n: u8| format!("magnet:?xt=urn:btih:{}", format!("{n:02x}").repeat(20));
+        // 縮到通知區域時：另一份送來空的訊息，只叫出視窗。
+        let _ = app.update(Message::CloseDialog);
+        app.window = None;
+        let before = app.order.len();
+        let _ = app.update(Message::Instance(Vec::new()));
+        assert!(app.window.is_some(), "叫出視窗");
+        assert!(app.dialog.is_none() && app.order.len() == before);
+
+        // 預設顯示新增對話框（同 qBittorrent）：逐一顯示。
+        let _ = app.update(Message::Instance(vec![magnet(1), magnet(2)]));
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(f)) if f.source == magnet(1)));
+        let _ = app.update(Message::CloseDialog);
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(f)) if f.source == magnet(2)));
+        let _ = app.update(Message::CloseDialog);
+
+        // 鎖住時先排著，解鎖後才顯示。
+        app.lock_password = crate::password::generate("密碼");
+        app.locked = true;
+        let _ = app.update(Message::Instance(vec![magnet(3)]));
+        assert!(app.dialog.is_none() && app.queued_adds.len() == 1, "對話框不會藏在鎖定畫面後面");
+        let _ = app.update(Message::UnlockInput("密碼".into()));
+        let _ = app.update(Message::Unlock);
+        assert!(!app.locked);
+        assert!(matches!(&app.dialog, Some(Dialog::AddLink(f)) if f.source == magnet(3)));
+        let _ = app.update(Message::CloseDialog);
+
+        // 不顯示新增對話框：直接加入。
+        let d = app.backend.download_settings().unwrap();
+        app.backend.execute(Command::SetDownloadSettings(DownloadSettings { show_add_dialog: false, ..d })).unwrap();
+        let _ = app.update(Message::Instance(vec![magnet(4)]));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.order.len(), before + 1, "直接加入");
     }
 
     #[test]

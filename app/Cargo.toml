@@ -2,7 +2,7 @@
 name = "qbt-rs"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "GPL-3.0-or-later"
 description = "Rust + iced 的 qBittorrent 風格 BT 客戶端"
 publish = false
@@ -11,7 +11,7 @@ publish = false
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
 iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
 # process、io-util：執行搜尋外掛（Python）並逐行讀取結果。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util", "net"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # BT 引擎：自己的 rqbit fork（git submodule）。用 rustls，不依賴系統的 OpenSSL（Windows 上比較好建置）。

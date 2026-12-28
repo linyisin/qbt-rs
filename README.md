@@ -13,7 +13,7 @@ Rust + iced 的 qBittorrent 風格 BT 客戶端。介面與功能對齊 qBittorr
 
 ## 建置
 
-需要 Rust 1.88 以上（開發時用 1.100.0）。
+需要 Rust 1.89 以上（開發時用 1.100.0）。
 
 - Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載。
 - Linux：已在 CachyOS（Wayland、COSMIC）上建置與執行過，不需要額外的系統套件。
@@ -40,6 +40,29 @@ cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用�
 - 監聽埠第一次執行時隨機挑一個並記住，`--port` 可以改。隨機挑到被占用的埠時換一個再試（最多 5 次），引擎啟動成功後才記住；用 `--port` 指定或已經記住的埠被占用時不換，直接說明原因。
 - 預設開啟 UPnP、DHT、LSD；`--no-upnp`、`--no-dht`、`--no-lsd` 可以關閉。
 - 在通知區域（系統匣）顯示圖示，關閉視窗時縮到通知區域、繼續在背景下載（同 qBittorrent 預設）；`--no-tray` 不顯示圖示，關閉視窗就結束。
+
+- 同一個資料資料夾只會有一份在執行（同 qBittorrent）：已經有一份在執行時，再開一次會把命令列上的 .torrent 檔與磁力連結交給它，沒有參數就把它的視窗叫出來，然後結束。用不同的 `--data-dir` 可以同時開兩份。
+
+### 安裝（Linux）
+
+裝到自己的家目錄，不需要 sudo：
+
+```
+cargo build --release --manifest-path app/Cargo.toml
+packaging/linux/install.sh               # 安裝，並設成 .torrent 與磁力連結的預設程式
+packaging/linux/install.sh --no-default  # 安裝，但不改預設程式
+packaging/linux/install.sh --uninstall   # 移除（下載的檔案與資料都保留）
+```
+
+會裝上：
+
+- `~/.local/bin/qbt-rs`；
+- 應用程式選單項目 `~/.local/share/applications/qbt-rs.desktop`（欄位照 qBittorrent 的 .desktop 檔，`Exec` 用安裝後的完整路徑）；
+- 圖示 `~/.local/share/icons/hicolor/<n>x<n>/apps/qbt-rs.png`（16～256 px，由 `qbt-rs --export-icons` 用和視窗、通知區域同一份程式畫出）。
+
+視窗的 app_id（Wayland）／WM_CLASS（X11）是 `qbt-rs`，和 .desktop 檔同名，工作列才認得出是哪個程式。檔案管理員用 `file://` 網址傳來的檔案會轉成本機路徑（同 qBittorrent）。
+
+更新時重新建置後再執行一次 `install.sh` 就好；qbt-rs 正在執行也可以裝，重新開啟後就是新版。Windows、macOS 還沒有安裝方式。
 
 除錯用的啟動參數可以直接截圖檢查畫面，例如
 `cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`
@@ -69,7 +92,7 @@ git clone --depth 1 https://github.com/arvidn/libtorrent ref/libtorrent
 - [ ] **里程碑 3**（進行中，介面已全部接上；剩下需要人工操作確認的部分）
   - 已驗收：`theme.rs`（深淺主題 token、WCAG 對比度單元測試）、`ui/icons.rs`（Lucide SVG）、`backend/`（`TorrentBackend` trait、`MockBackend`）、`app.rs`（狀態、訊息、鍵盤與選取邏輯）、`ui/` 全部元件：選單列與下拉選單、工具列、側欄、torrent 列表、詳細面板五個分頁（一般含分塊圖／Tracker／使用者／內容含優先度下拉選單／速度圖）、狀態列、對話框（新增、移除確認、單行輸入、設定、關於）。`main.rs` 已接上 iced 與啟動參數。目前共 135 個單元測試通過，`cargo build` 沒有警告。
   - 已用截圖確認（2026-11-17，Linux）：深淺兩套主題、繁體中文字型、各分頁、選單、對話框都能正確顯示。
-  - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）。
+  - 還沒確認：需要實際用滑鼠操作的部分（右鍵選單、欄寬拖曳、pane 分隔拖曳、tooltip、捲動同步）。檢查步驟（含里程碑 4 用真的引擎的部分）見 [`docs/manual-checks.md`](docs/manual-checks.md)。
   - 無障礙檢查（2026-11-21，ui-ux-pro-max `--domain ux`）：對比度（`theme.rs` 單元測試）、狀態不只靠顏色（圖示＋文字）、純圖示按鈕都有 tooltip、錯誤訊息有處理方式、「減少動態效果」設定、F6 切換區塊並畫出焦點框，這些原本就符合。這次修正三點：
     - 右鍵選單原本只能用滑鼠開啟，裡面的複製名稱／雜湊值、分類、標籤等操作沒辦法用鍵盤完成（WCAG 2.1.1）。現在列表有焦點時按 Menu 鍵或 Shift+F10 會在目前列的下方開啟，用上下鍵與 Enter 操作。右鍵選單和選單列共用同一份項目資料（`menu_bar::entries(app, MenuId::Torrent)`）。
     - 選單裡鍵盤停留的項目原本只用 `bg_hover` 底色，跟背景的差異遠低於 3:1（WCAG 1.4.11），深色主題幾乎看不出來。改成跟列表游標列一樣的選取底色＋2px accent 焦點框。
