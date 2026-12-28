@@ -4,7 +4,17 @@
 
 ## 安裝（Linux）
 
-qbt-rs 裝在自己的家目錄裡，不需要 sudo。先從原始碼建置（見 [development.md](development.md#建置)）：
+qbt-rs 裝在自己的家目錄裡，不需要 sudo。
+
+**用發佈的執行檔**：從 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載 `qbt-rs-<版本>-linux-x86_64.tar.gz` 與 `SHA256SUMS`（glibc 2.35 以後的 x86_64 發行版都能執行）：
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+tar xf qbt-rs-<版本>-linux-x86_64.tar.gz
+qbt-rs-<版本>-linux-x86_64/qbt-rs --install
+```
+
+**從原始碼建置**（見 [development.md](development.md#建置)）：
 
 ```sh
 cargo build --release
@@ -27,7 +37,7 @@ target/release/qbt-rs --install --no-default   # 安裝，但不改預設程式
 - 視窗的 app_id（Wayland）／WM_CLASS（X11）是 `qbt-rs`，和 .desktop 檔同名，工作列才認得出是哪個程式。
 - `~/.local/bin` 不在 `PATH` 裡時，安裝程式會提醒；從應用程式選單開啟不受影響。
 
-**更新**：重新建置後再執行一次 `target/release/qbt-rs --install`。qbt-rs 正在執行時也可以安裝，重新開啟後就是新版。
+**更新**：下載新版（或重新建置）後，用新的執行檔再執行一次 `--install`。qbt-rs 正在執行時也可以安裝，重新開啟後就是新版。
 
 **移除**：`qbt-rs --uninstall`。下載的檔案與 qbt-rs 的資料（見下方「資料存放位置」）都會保留，不需要的話請自己刪除。
 

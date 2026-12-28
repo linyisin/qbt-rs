@@ -1,0 +1,69 @@
+# qbt-rs — 發佈：push `v*` tag 時建置 Linux 執行檔，連同授權文件與完整原始碼建立 GitHub Release
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 發佈說明放在 docs/releases/<tag>.md（例如 docs/releases/v0.1.0.md），沒有這個檔案時發佈會失敗。
+#
+# 附件：
+#   qbt-rs-<版本>-linux-x86_64.tar.gz  執行檔＋LICENSE、NOTICE、THIRD_PARTY_LICENSES.md、README、使用說明
+#   qbt-rs-<版本>-source.tar.gz        完整原始碼，含 rqbit submodule（GitHub 自動產生的原始碼壓縮檔不含 submodule，
+#                                      GPL-3.0 第 6 條要求提供對應的完整原始碼）
+#   SHA256SUMS
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # 用比較舊的 Ubuntu 建置：執行檔只依賴 glibc，22.04（glibc 2.35）以後的發行版都能執行。
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 版本號要和 tag 一致
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "app/Cargo.toml 的版本是 $version，tag 是 $GITHUB_REF_NAME"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          test -f "docs/releases/$GITHUB_REF_NAME.md" || { echo "缺少發佈說明 docs/releases/$GITHUB_REF_NAME.md"; exit 1; }
+      - name: THIRD_PARTY_LICENSES.md 是最新的
+        run: cargo run --locked -p third-party-licenses -- --check
+      - name: 測試
+        run: cargo test --locked
+      - name: 建置
+        run: cargo build --locked --release -p qbt-rs
+      - name: 打包執行檔
+        run: |
+          name="qbt-rs-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/qbt-rs "dist/$name/"
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md docs/usage.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - name: 打包完整原始碼（含 rqbit submodule）
+        run: |
+          prefix="qbt-rs-$VERSION"
+          git archive --format=tar --prefix="$prefix/" HEAD > dist/source.tar
+          git -C rqbit archive --format=tar --prefix="$prefix/rqbit/" HEAD > dist/rqbit.tar
+          tar --concatenate --file=dist/source.tar dist/rqbit.tar
+          gzip -9 -c dist/source.tar > "dist/$prefix-source.tar.gz"
+      - name: 檢查碼
+        working-directory: dist
+        run: sha256sum qbt-rs-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - name: 建立 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "qbt-rs $VERSION" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+            dist/qbt-rs-*.tar.gz dist/SHA256SUMS

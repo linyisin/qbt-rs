@@ -1,0 +1,83 @@
+# qbt-rs — CI：每次 push 到 main 與每個 PR 都跑 build、test、clippy、fmt、授權文件檢查
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 測試失敗時印出 backtrace。
+  RUST_BACKTRACE: 1
+
+jobs:
+  app:
+    name: qbt-rs（build、test、clippy、fmt）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 格式
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: 測試
+        run: cargo test --locked
+      - name: THIRD_PARTY_LICENSES.md 是最新的
+        run: cargo run --locked -p third-party-licenses -- --check
+
+  msrv:
+    name: 最低支援的 Rust 版本
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: 讀取 app/Cargo.toml 的 rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' app/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p qbt-rs
+
+  rqbit:
+    name: rqbit fork（test、clippy、fmt）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rqbit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rqbit
+      - name: 格式
+        run: cargo fmt --all --check
+      # rqbit-desktop 需要 Tauri 與 npm，不在測試範圍（同 docs/development.md）。
+      - name: clippy
+        run: cargo clippy --locked --workspace --exclude rqbit-desktop --all-targets -- -D warnings
+      - name: 測試
+        run: cargo test --locked --workspace --exclude rqbit-desktop

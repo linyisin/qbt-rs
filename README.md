@@ -1,5 +1,7 @@
 # qbt-rs
 
+[![CI](https://github.com/linyisin/qbt-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/linyisin/qbt-rs/actions/workflows/ci.yml)
+
 用 Rust 寫的原生桌面 BitTorrent 用戶端，介面與功能對齊 [qBittorrent](https://www.qbittorrent.org/)。
 
 - 介面：[iced](https://iced.rs/) 0.14
@@ -50,7 +52,7 @@
 
 ## 狀態
 
-qbt-rs 還在開發中，目前沒有發佈版本，要從原始碼建置。
+qbt-rs 還在開發中。Linux 的執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載，其他平台要從原始碼建置。
 
 | 平台 | 狀態 |
 |---|---|
@@ -61,7 +63,14 @@ qbt-rs 還在開發中，目前沒有發佈版本，要從原始碼建置。
 
 ## 安裝
 
-需要 Rust 1.89 以上。Linux 不需要額外的系統套件。
+**下載執行檔（Linux x86_64）**：從 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載 `qbt-rs-<版本>-linux-x86_64.tar.gz`，解壓縮後執行：
+
+```sh
+tar xf qbt-rs-<版本>-linux-x86_64.tar.gz
+qbt-rs-<版本>-linux-x86_64/qbt-rs --install
+```
+
+**從原始碼建置**：需要 Rust 1.89 以上，Linux 不需要額外的系統套件。
 
 ```sh
 git clone --recurse-submodules https://github.com/linyisin/qbt-rs
