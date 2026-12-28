@@ -192,6 +192,33 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (ap.0 - ab.0 * t).hypot(ap.1 - ab.1 * t)
 }
 
+/// 應用程式圖示的 PNG。
+pub fn icon_png(size: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&icon_rgba(size)).ok()?;
+    writer.finish().ok()?;
+    Some(out)
+}
+
+/// 把應用程式圖示寫成 hicolor 圖示主題的結構：`dir/<n>x<n>/apps/qbt-rs.png`（安裝腳本用，
+/// 和視窗、通知區域的圖示是同一份程式畫的）。回傳寫出的檔案。
+pub fn export_icons(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut written = Vec::new();
+    for size in theme::INSTALL_ICON_SIZES {
+        let folder = dir.join(format!("{size}x{size}")).join("apps");
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(format!("{}.png", crate::app::APP_ID));
+        let png = icon_png(size).ok_or_else(|| std::io::Error::other("PNG 編碼失敗"))?;
+        std::fs::write(&path, png)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
 /// 視窗圖示（X11、Windows 會用；Wayland 由 .desktop 檔決定，這裡設了也不影響）。
 pub fn window_icon() -> Option<iced::window::Icon> {
     let size = 64;
@@ -255,7 +282,7 @@ mod platform {
 
     impl ksni::Tray for SniTray {
         fn id(&self) -> String {
-            "qbt-rs".into()
+            crate::app::APP_ID.into()
         }
 
         fn title(&self) -> String {

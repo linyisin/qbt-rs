@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod format;
 mod geoip;
+mod instance;
 mod autorun;
 mod log;
 mod file_logger;
@@ -66,6 +67,7 @@ const USAGE: &str = "\
   --settings-page <behavior|downloads|connection|speed|bittorrent|rss|search|advanced>
                           設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
+  --export-icons <資料夾> 把應用程式圖示寫成 PNG（<資料夾>/<n>x<n>/apps/qbt-rs.png，安裝腳本用）後結束
   -h, --help              顯示這段說明";
 
 /// 目前選項裡的引擎設定；還沒有就用平台預設值。
@@ -226,14 +228,73 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 return Err(format!("不認得選項「{other}」，請用 --help 查看可用的選項"))
             }
             // 不是選項的參數：要加入的 .torrent 檔或磁力連結。
-            other => options.add.push(other.to_string()),
+            other => options.add.push(local_source(other)),
         }
     }
     Ok(Some(options))
 }
 
+/// 命令列上的 `file://` 網址轉成本機路徑（.desktop 檔的 `%U` 可能給網址；同 qBittorrent
+/// `GUIAddTorrentManager::addTorrent` 的 `QUrl::toLocalFile`），其他照原樣。
+fn local_source(arg: &str) -> String {
+    let Some(rest) = arg.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &arg[7..]) else {
+        return arg.to_string();
+    };
+    // file://主機/路徑：只接受本機（空的或 localhost）。
+    let path = match rest.find('/') {
+        Some(0) => rest,
+        Some(i) if rest[..i].eq_ignore_ascii_case("localhost") => &rest[i..],
+        _ => return arg.to_string(),
+    };
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).and_then(|&b| hex(b)), bytes.get(i + 2).and_then(|&b| hex(b))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `--export-icons <資料夾>`：寫出圖示就結束（不開視窗、不啟動引擎）。
+fn export_icons_request(args: &[String]) -> Option<Result<std::path::PathBuf, String>> {
+    let i = args.iter().position(|a| a == "--export-icons")?;
+    Some(
+        args.get(i + 1)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "--export-icons 後面少了資料夾，請參考 --help".to_string()),
+    )
+}
+
 fn main() -> iced::Result {
-    let options = match parse_args(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(request) = export_icons_request(&args) {
+        let result = request.and_then(|dir| {
+            tray::export_icons(&dir).map_err(|e| format!("無法寫入圖示到「{}」（{e}），請確認資料夾有寫入權限", dir.display()))
+        });
+        match result {
+            Ok(files) => {
+                for file in files {
+                    println!("{}", file.display());
+                }
+                return Ok(());
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let options = match parse_args(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
             println!("qbt-rs {}\n\n{USAGE}", env!("CARGO_PKG_VERSION"));
@@ -244,6 +305,26 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
+    // 只執行一份（同 qBittorrent）：同一個資料資料夾已經有一份在執行時，把要加入的 torrent
+    // 交給它就結束，不然兩份會同時寫同一個資料庫與續傳狀態。假資料不碰資料資料夾，不檢查。
+    if let BackendChoice::Librqbit(config) = &options.backend {
+        match instance::acquire(&config.data_dir, &instance::absolute_sources(&options.add)) {
+            Ok(instance::Instance::First(guard)) => {
+                if let Some(warning) = &guard.warning {
+                    log::log_msg(warning.clone(), log::MsgType::Warning);
+                }
+                instance::install(guard);
+            }
+            Ok(instance::Instance::Forwarded) => {
+                println!("qbt-rs 已經在執行，已經把要加入的 torrent 交給它（沒有的話就是把視窗叫出來）");
+                return Ok(());
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+    }
     // 用 daemon：關掉視窗時程式可以繼續在通知區域執行，之後再開新視窗（Wayland 不能隱藏視窗，
     // 只能關掉再開）。視窗由 `App::boot` 開啟。
     let mut application = iced::daemon(move || App::boot(options.clone()), App::update, App::view)
@@ -292,6 +373,35 @@ mod tests {
         assert_eq!(options.select, Some(3));
         assert_eq!(options.tab, Some(DetailTab::Peers));
         assert_eq!(options.screenshot, Some(PathBuf::from("out.png")));
+    }
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(local_source("file:///home/a%20b/%E4%B8%AD%E6%96%87.torrent"), "/home/a b/中文.torrent");
+        assert_eq!(local_source("FILE://localhost/x.torrent"), "/x.torrent");
+        assert_eq!(local_source("file:///100%.torrent"), "/100%.torrent", "不完整的 % 照原樣");
+        assert_eq!(local_source("file://別台/x.torrent"), "file://別台/x.torrent", "別台主機的不轉");
+        assert_eq!(local_source("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
+        assert_eq!(local_source("相對/路徑.torrent"), "相對/路徑.torrent");
+        assert_eq!(parse(&["file:///tmp/a.torrent"]).unwrap().unwrap().add, vec!["/tmp/a.torrent"]);
+    }
+
+    #[test]
+    fn export_icons_option() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(export_icons_request(&args(&["a.torrent"])).is_none());
+        assert!(export_icons_request(&args(&["--export-icons"])).unwrap().is_err());
+        let dir = std::env::temp_dir().join(format!("qbt-icons-{}", std::process::id()));
+        let got = export_icons_request(&args(&["--export-icons", dir.to_str().unwrap()])).unwrap().unwrap();
+        let files = tray::export_icons(&got).unwrap();
+        assert_eq!(files.len(), theme::INSTALL_ICON_SIZES.len());
+        for size in theme::INSTALL_ICON_SIZES {
+            let path = dir.join(format!("{size}x{size}/apps/qbt-rs.png"));
+            let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+            let info = decoder.read_info().unwrap().info().clone();
+            assert_eq!((info.width, info.height), (size, size), "{}", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

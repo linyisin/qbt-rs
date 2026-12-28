@@ -1,0 +1,19 @@
+[Desktop Entry]
+# 照 qBittorrent dist/unix/org.qbittorrent.qBittorrent.desktop 的欄位。
+# Exec 由 install.sh 換成安裝後的完整路徑（登入的桌面環境不一定有 ~/.local/bin 的 PATH）。
+Type=Application
+Name=qbt-rs
+GenericName=BitTorrent client
+GenericName[zh_TW]=BitTorrent 用戶端
+Comment=Download and share files over BitTorrent
+Comment[zh_TW]=透過 BitTorrent 下載與分享檔案
+Exec=qbt-rs %U
+Icon=qbt-rs
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+Keywords=bittorrent;torrent;magnet;download;p2p;
+Keywords[zh_TW]=bittorrent;torrent;磁力連結;下載;p2p;
+StartupNotify=false
+StartupWMClass=qbt-rs
+SingleMainWindow=true

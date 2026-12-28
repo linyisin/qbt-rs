@@ -157,6 +157,8 @@ pub const TOOLTIP_DELAY_MS: u64 = 400;
 /// 應用程式圖示（通知區域、視窗）要產生的邊長（px）。通知區域常見 16／22／24／32，
 /// 高 DPI 時會挑 48／64。
 pub const APP_ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
+/// 安裝到桌面（hicolor 圖示主題）的應用程式圖示邊長（px）：選單、工作列、檔案管理員會挑合適的。
+pub const INSTALL_ICON_SIZES: [u32; 8] = [16, 22, 24, 32, 48, 64, 128, 256];
 
 /// 應用程式圖示的顏色：(底色, 箭頭)。用淺色主題的強調色，在深淺兩種面板上都清楚。
 pub fn app_icon_colors() -> (Color, Color) {
