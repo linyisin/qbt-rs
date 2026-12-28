@@ -6,7 +6,10 @@
 // 結果表格（名稱、大小、種子、下載者、搜尋引擎、發布時間，點表頭排序）與「下載」「開啟說明頁」。
 // 數字欄位靠右、用等寬數字（CLAUDE.md §6）；搜尋狀態用圖示＋文字，不只靠顏色。
 
-use iced::widget::{button, checkbox, column, container, mouse_area, pick_list, row, scrollable, space, text_input, tooltip, Column, Row};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, space, text_input, tooltip, Column,
+    Row,
+};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, JobStatus, Message, SearchColumn, SearchJob, SearchMessage, SEARCH_QUERY_ID};
@@ -53,7 +56,8 @@ fn top_bar(app: &App) -> Element<'_, Message> {
     let page = &app.search_page;
     let running = page.current().is_some_and(|j| j.status == JobStatus::Running);
     let categories = app.search_categories();
-    let selected_category = categories.iter().find(|c| c.0 == page.category).cloned().or_else(|| categories.first().cloned());
+    let selected_category =
+        categories.iter().find(|c| c.0 == page.category).cloned().or_else(|| categories.first().cloned());
     let query = text_input("搜尋 torrent…（用雙引號包住詞組，例如 \"big buck bunny\"）", &page.query)
         .id(SEARCH_QUERY_ID)
         .on_input(|t| msg(SearchMessage::QueryChanged(t)))
@@ -63,7 +67,9 @@ fn top_bar(app: &App) -> Element<'_, Message> {
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .width(Length::Fill)
         .style(theme::text_field);
-    let pick = |w: f32| (w, theme::pick_list as fn(&iced::Theme, iced::widget::pick_list::Status) -> iced::widget::pick_list::Style);
+    let pick = |w: f32| {
+        (w, theme::pick_list as fn(&iced::Theme, iced::widget::pick_list::Status) -> iced::widget::pick_list::Style)
+    };
     let (cw, cs) = pick(140.0);
     let (pw, ps) = pick(180.0);
     let action: Element<'_, Message> = if running {
@@ -76,11 +82,9 @@ fn top_bar(app: &App) -> Element<'_, Message> {
             tip(query, "按 Enter 開始搜尋（Ctrl+F 跳到這裡）", tooltip::Position::Bottom),
             // 搜尋紀錄（qBittorrent 用輸入框的自動完成；iced 沒有，改成下拉選單，新的在上）。
             tip(
-                pick_list(
-                    app.search_history.iter().rev().cloned().collect::<Vec<_>>(),
-                    None::<String>,
-                    |p| msg(SearchMessage::History(p)),
-                )
+                pick_list(app.search_history.iter().rev().cloned().collect::<Vec<_>>(), None::<String>, |p| msg(
+                    SearchMessage::History(p)
+                ),)
                 .placeholder(if app.search_history.is_empty() { "沒有搜尋紀錄" } else { "最近的搜尋" })
                 .text_size(size::TEXT_TABLE)
                 .font(theme::FONT_UI)
@@ -128,7 +132,8 @@ fn empty<'a>() -> Element<'a, Message> {
             row![icon(Icon::Search, size::ICON, IconTone::Secondary), body("輸入關鍵字，按 Enter 開始搜尋")]
                 .spacing(size::SPACE_2)
                 .align_y(Alignment::Center),
-            note("每次搜尋會開一個結果分頁。請遵守所在地的著作權法，只下載你有權利取得的內容。").align_x(Alignment::Center),
+            note("每次搜尋會開一個結果分頁。請遵守所在地的著作權法，只下載你有權利取得的內容。")
+                .align_x(Alignment::Center),
         ]
         .spacing(size::SPACE_2)
         .align_x(Alignment::Center)
@@ -157,22 +162,33 @@ fn job_tabs(app: &App) -> Element<'_, Message> {
         let (pattern, _) = ellipsize(&job.pattern, 160.0, size::TEXT_TABLE, false);
         let caption = format!("{pattern}（{}）", job.results.len());
         let text = if selected { label(caption).font(theme::FONT_UI_MEDIUM) } else { label(caption) };
-        let face = button(row![icon(glyph, size::ICON_SMALL, tone), text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center).height(Length::Fill))
-            .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
-            .padding(iced::Padding { left: size::SPACE_3, right: size::SPACE_1, top: 0.0, bottom: 0.0 })
-            .style(theme::tab_button(selected))
-            .on_press(msg(SearchMessage::SelectTab(index)));
+        let face = button(
+            row![icon(glyph, size::ICON_SMALL, tone), text]
+                .spacing(size::SPACE_1 + 2.0)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+        )
+        .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
+        .padding(iced::Padding { left: size::SPACE_3, right: size::SPACE_1, top: 0.0, bottom: 0.0 })
+        .style(theme::tab_button(selected))
+        .on_press(msg(SearchMessage::SelectTab(index)));
         let close = icon_button(Icon::Close, "關閉這個搜尋（Ctrl+W）", Some(msg(SearchMessage::CloseTab(index))));
-        let indicator = container(space()).width(Length::Fill).height(Length::Fixed(size::FOCUS_RING)).style(theme::tab_indicator(selected));
+        let indicator = container(space())
+            .width(Length::Fill)
+            .height(Length::Fixed(size::FOCUS_RING))
+            .style(theme::tab_indicator(selected));
         let tab = column![row![face, close].align_y(Alignment::Center), indicator].width(Length::Shrink);
         tabs = tabs.push(tip(tab, format!("{}：{}", job.pattern, job.status_text()), tooltip::Position::Bottom));
     }
-    container(scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4.0).scroller_width(4.0))))
-        .width(Length::Fill)
-        .height(Length::Fixed(size::TAB_BAR_HEIGHT + 4.0))
-        .padding([0.0, size::SPACE_1])
-        .style(theme::tab_bar)
-        .into()
+    container(
+        scrollable(tabs)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4.0).scroller_width(4.0))),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(size::TAB_BAR_HEIGHT + 4.0))
+    .padding([0.0, size::SPACE_1])
+    .style(theme::tab_bar)
+    .into()
 }
 
 fn small_field<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message) -> Element<'a, Message> {
@@ -193,11 +209,13 @@ fn job_view(app: &App) -> Element<'_, Message> {
     let (glyph, tone) = status_icon(job);
     let failed = matches!(job.status, JobStatus::Failed(_));
     let status_text = small(job.status_text());
-    let status_text = if failed { status_text.style(theme::status_text(StatusGroup::Error)) } else { status_text.style(theme::text_secondary) };
+    let status_text = if failed {
+        status_text.style(theme::status_text(StatusGroup::Error))
+    } else {
+        status_text.style(theme::text_secondary)
+    };
     let filters = row![
-        row![icon(glyph, size::ICON_SMALL, tone), status_text]
-            .spacing(size::SPACE_1)
-            .align_y(Alignment::Center),
+        row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1).align_y(Alignment::Center),
         small(format!("結果：顯示 {} 筆，共 {} 筆", visible.len(), job.results.len())).style(theme::text_secondary),
         space().width(Length::Fill),
         tip(
@@ -226,7 +244,9 @@ fn job_view(app: &App) -> Element<'_, Message> {
         primary_button("下載", selected.map(|i| msg(SearchMessage::Download(i)))),
         secondary_button(
             "開啟說明頁",
-            selected.filter(|&i| job.results.get(i).is_some_and(|r| !r.desc_link.is_empty())).map(|i| msg(SearchMessage::OpenDescription(i))),
+            selected
+                .filter(|&i| job.results.get(i).is_some_and(|r| !r.desc_link.is_empty()))
+                .map(|i| msg(SearchMessage::OpenDescription(i))),
         ),
         note("雙擊結果或按 Enter 也可以下載。"),
     ]
@@ -237,7 +257,10 @@ fn job_view(app: &App) -> Element<'_, Message> {
         container(filters).padding([size::SPACE_2, size::SPACE_3]),
         results_header(job),
         results(app, job, &visible),
-        container(actions).padding([size::SPACE_2, size::SPACE_3]).style(theme::surface(Surface::Panel)).width(Length::Fill),
+        container(actions)
+            .padding([size::SPACE_2, size::SPACE_3])
+            .style(theme::surface(Surface::Panel))
+            .width(Length::Fill),
     ]
     .height(Length::Fill)
     .into()
@@ -253,7 +276,11 @@ const COLUMNS: [(SearchColumn, &str, f32); 6] = [
 ];
 
 fn width(w: f32) -> Length {
-    if w == 0.0 { Length::Fill } else { Length::Fixed(w) }
+    if w == 0.0 {
+        Length::Fill
+    } else {
+        Length::Fixed(w)
+    }
 }
 
 fn results_header(job: &SearchJob) -> Element<'_, Message> {
@@ -261,18 +288,31 @@ fn results_header(job: &SearchJob) -> Element<'_, Message> {
     for (column, title, w) in COLUMNS {
         let sorted = job.sort.0 == column;
         let arrow: Element<'_, Message> = if sorted {
-            icon(if job.sort.1 { Icon::ChevronDown } else { Icon::ChevronUp }, size::ICON_SMALL, IconTone::Primary).into()
+            icon(if job.sort.1 { Icon::ChevronDown } else { Icon::ChevronUp }, size::ICON_SMALL, IconTone::Primary)
+                .into()
         } else {
             space().width(Length::Fixed(size::ICON_SMALL)).into()
         };
         let numeric = !matches!(column, SearchColumn::Name | SearchColumn::Engine | SearchColumn::Published);
-        let caption = small(title).font(if sorted { theme::FONT_UI_MEDIUM } else { theme::FONT_UI }).style(theme::text_secondary);
+        let caption =
+            small(title).font(if sorted { theme::FONT_UI_MEDIUM } else { theme::FONT_UI }).style(theme::text_secondary);
         let content: Row<'_, Message> = if numeric {
             row![space().width(Length::Fill), arrow, caption]
         } else {
             row![caption, arrow, space().width(Length::Fill)]
         };
-        let hint = format!("依{title}排序{}", if sorted { if job.sort.1 { "（目前由大到小）" } else { "（目前由小到大）" } } else { "" });
+        let hint = format!(
+            "依{title}排序{}",
+            if sorted {
+                if job.sort.1 {
+                    "（目前由大到小）"
+                } else {
+                    "（目前由小到大）"
+                }
+            } else {
+                ""
+            }
+        );
         cells = cells.push(tip(
             button(content.spacing(size::SPACE_1).align_y(Alignment::Center).height(Length::Fill))
                 .width(width(w))
@@ -297,10 +337,13 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
             _ if job.results.is_empty() => "沒有找到結果。可以換個關鍵字、分類，或改用其他外掛。",
             _ => "沒有符合篩選條件的結果，可以放寬上面的篩選。",
         };
-        return container(row![icon(Icon::Info, size::ICON, IconTone::Secondary), small(text).style(theme::text_secondary)].spacing(size::SPACE_2))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
+        return container(
+            row![icon(Icon::Info, size::ICON, IconTone::Secondary), small(text).style(theme::text_secondary)]
+                .spacing(size::SPACE_2),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into();
     }
     let units = app.settings.units;
     let name_width = 360.0;
@@ -312,10 +355,14 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
         let count = |v: i64| if v < 0 { format::NO_DATA.to_string() } else { v.to_string() };
         let cells = row![
             label(name.into_owned()).width(Length::Fill),
-            container(number(format::format_size((r.size >= 0).then_some(r.size as u64), units))).width(Length::Fixed(96.0)).align_x(Alignment::End),
+            container(number(format::format_size((r.size >= 0).then_some(r.size as u64), units)))
+                .width(Length::Fixed(96.0))
+                .align_x(Alignment::End),
             container(number(count(r.seeders))).width(Length::Fixed(72.0)).align_x(Alignment::End),
             container(number(count(r.leechers))).width(Length::Fixed(72.0)).align_x(Alignment::End),
-            container(label(app.search_engine_name(&r.site_url))).width(Length::Fixed(150.0)).padding([0.0, size::SPACE_2]),
+            container(label(app.search_engine_name(&r.site_url)))
+                .width(Length::Fixed(150.0))
+                .padding([0.0, size::SPACE_2]),
             container(number(format::format_timestamp(r.pub_date))).width(Length::Fixed(140.0)),
         ]
         .spacing(0.0)

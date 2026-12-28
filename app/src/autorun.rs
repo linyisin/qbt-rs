@@ -153,7 +153,11 @@ pub fn prepare(template: &str, info: &RunInfo) -> Option<(String, Vec<String>)> 
         .into_iter()
         .map(|arg| {
             // 去掉多餘的引號（qBittorrent 只去掉頭尾成對的）。
-            let arg = if arg.len() >= 2 && arg.starts_with('"') && arg.ends_with('"') { &arg[1..arg.len() - 1] } else { &arg };
+            let arg = if arg.len() >= 2 && arg.starts_with('"') && arg.ends_with('"') {
+                &arg[1..arg.len() - 1]
+            } else {
+                &arg
+            };
             replace_variables(arg, info)
         })
         .collect();
@@ -172,7 +176,11 @@ pub fn run(template: &str, info: &RunInfo) -> Result<(), String> {
     eprintln!("執行外部程式（torrent「{}」）：{program} {args:?}", info.name);
     // 同 qBittorrent：記下實際的命令（變數已代換）。
     crate::log::log_msg(
-        format!("執行外部程式。torrent：「{}」，命令：{}", info.name, std::iter::once(program.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")),
+        format!(
+            "執行外部程式。torrent：「{}」，命令：{}",
+            info.name,
+            std::iter::once(program.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
+        ),
         crate::log::MsgType::Normal,
     );
     let mut child = Command::new(&program)

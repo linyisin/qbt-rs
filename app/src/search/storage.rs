@@ -61,12 +61,15 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn load_settings(data_dir: &Path) -> SearchSettings {
     let d = SearchSettings::default();
-    let Some(value) = read_limited(&ui_dir(data_dir).join("settings.json")).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    let Some(value) =
+        read_limited(&ui_dir(data_dir).join("settings.json")).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     else {
         return d;
     };
     SearchSettings {
-        history_length: value["HistoryLength"].as_u64().map_or(d.history_length, |v| (v as usize).min(MAX_HISTORY_LENGTH)),
+        history_length: value["HistoryLength"]
+            .as_u64()
+            .map_or(d.history_length, |v| (v as usize).min(MAX_HISTORY_LENGTH)),
         store_tabs: value["StoreSearchJobs"].as_bool().unwrap_or(d.store_tabs),
         store_results: value["StoreSearchJobResults"].as_bool().unwrap_or(d.store_results),
         python_path: value["pythonExecutablePath"].as_str().map(|p| p.trim().to_string()).unwrap_or_default(),
@@ -138,10 +141,11 @@ fn result_to_json(r: &SearchResult, engine_name: &str) -> Value {
 fn result_from_json(v: &Value) -> Option<SearchResult> {
     let int = |key: &str| v[key].as_i64().unwrap_or(-1);
     let pub_date = match &v["PubDate"] {
-        Value::String(s) if !s.is_empty() => chrono::DateTime::parse_from_rfc3339(s)
-            .map(|d| d.timestamp())
-            .ok()
-            .or_else(|| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok().map(|d| d.and_utc().timestamp())),
+        Value::String(s) if !s.is_empty() => {
+            chrono::DateTime::parse_from_rfc3339(s).map(|d| d.timestamp()).ok().or_else(|| {
+                chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok().map(|d| d.and_utc().timestamp())
+            })
+        }
         Value::Number(n) => n.as_i64(),
         _ => None,
     };
@@ -206,7 +210,8 @@ pub fn remove_session(data_dir: &Path) {
 /// 讀存下來的分頁：（分頁, 目前的分頁 ID）。格式不對就當作沒有（同原版只記錄錯誤）。
 pub fn load_session(data_dir: &Path, results: bool) -> (Vec<StoredTab>, Option<String>) {
     let dir = ui_dir(data_dir);
-    let Some(value) = read_limited(&dir.join("Session.json")).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+    let Some(value) = read_limited(&dir.join("Session.json")).and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
         return (Vec::new(), None);
     };
     let Some(list) = value["Tabs"].as_array() else {
@@ -284,10 +289,14 @@ mod tests {
         remove_session(&d);
         assert!(load_session(&d, true).0.is_empty());
 
-        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false, python_path: "/opt/python3/bin/python3".into() };
+        let s = SearchSettings {
+            history_length: 10,
+            store_tabs: true,
+            store_results: false,
+            python_path: "/opt/python3/bin/python3".into(),
+        };
         save_settings(&d, &s).unwrap();
         assert_eq!(load_settings(&d), s);
         let _ = std::fs::remove_dir_all(&d);
     }
-
 }

@@ -48,14 +48,10 @@ pub async fn fetch_for(purpose: crate::net::Purpose, url: String) -> Result<Vec<
         };
         return Err(FetchError { message, detail: status.to_string() });
     }
-    if response.content_length().is_some_and(|len| len as usize > MAX_SIZE) {
-        return Err(fail("feed 超過 10 MiB，太大了，請確認網址是不是 RSS feed", url));
-    }
-    let bytes = response.bytes().await.map_err(|e| fail("下載到一半中斷了，稍後會再自動更新", e.to_string()))?;
-    if bytes.len() > MAX_SIZE {
-        return Err(fail("feed 超過 10 MiB，太大了，請確認網址是不是 RSS feed", url));
-    }
-    Ok(bytes.to_vec())
+    crate::net::read_limited(response, MAX_SIZE).await.map_err(|e| match e {
+        crate::net::ReadError::TooLarge => fail("feed 超過 10 MiB，太大了，請確認網址是不是 RSS feed", url),
+        crate::net::ReadError::Interrupted(detail) => fail("下載到一半中斷了，稍後會再自動更新", detail),
+    })
 }
 
 /// 網址的主機名稱（同一個主機的抓取要間隔一段時間）。
@@ -91,10 +87,17 @@ mod tests {
             }
             assert!(parsed.error.is_none(), "{url}: {:?}", parsed.error);
             assert!(!parsed.title.is_empty() && !parsed.articles.is_empty(), "{url}");
-            assert!(parsed.articles.iter().all(|a| !a.title.is_empty() && a.date.is_some_and(|d| d != now)), "{url}：每篇都要有標題與日期");
+            assert!(
+                parsed.articles.iter().all(|a| !a.title.is_empty() && a.date.is_some_and(|d| d != now)),
+                "{url}：每篇都要有標題與日期"
+            );
             let icon = rt.block_on(crate::rss::icon::fetch_icon(url.to_string()));
             match &icon {
-                Ok(bytes) => println!("  圖示 {} bytes，解碼 {:?}", bytes.len(), crate::rss::icon::decode(bytes).map(|i| (i.width, i.height))),
+                Ok(bytes) => println!(
+                    "  圖示 {} bytes，解碼 {:?}",
+                    bytes.len(),
+                    crate::rss::icon::decode(bytes).map(|i| (i.width, i.height))
+                ),
                 Err(e) => println!("  圖示失敗：{e}"),
             }
         }

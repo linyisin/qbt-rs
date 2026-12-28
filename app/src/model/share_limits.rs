@@ -204,7 +204,9 @@ impl ShareLimits {
 
     /// 有任何一項限制。
     pub fn any(&self) -> bool {
-        self.ratio.value().is_some() || self.seeding_minutes.value().is_some() || self.inactive_minutes.value().is_some()
+        self.ratio.value().is_some()
+            || self.seeding_minutes.value().is_some()
+            || self.inactive_minutes.value().is_some()
     }
 }
 
@@ -312,7 +314,13 @@ mod tests {
     }
 
     fn limits(ratio: Limit<f64>, seeding: Limit<u32>, inactive: Limit<u32>, mode: ShareLimitsMode) -> ShareLimits {
-        ShareLimits { ratio, seeding_minutes: seeding, inactive_minutes: inactive, mode, action: ShareLimitAction::Stop }
+        ShareLimits {
+            ratio,
+            seeding_minutes: seeding,
+            inactive_minutes: inactive,
+            mode,
+            action: ShareLimitAction::Stop,
+        }
     }
 
     #[test]
@@ -366,7 +374,8 @@ mod tests {
             action: ShareLimitAction::Remove,
             ..ShareLimits::GLOBAL_DEFAULT
         };
-        let own = ShareLimits { ratio: Limit::Unlimited, action: ShareLimitAction::EnableSuperSeeding, ..Default::default() };
+        let own =
+            ShareLimits { ratio: Limit::Unlimited, action: ShareLimitAction::EnableSuperSeeding, ..Default::default() };
         let eff = own.resolve(&global);
         assert_eq!(eff.ratio, Limit::Unlimited);
         assert_eq!(eff.seeding_minutes, Limit::Set(60));
@@ -379,7 +388,10 @@ mod tests {
     fn category_limits_follow_parent_then_global() {
         let global = ShareLimits { ratio: Limit::Set(2.0), ..ShareLimits::GLOBAL_DEFAULT };
         let mut own = std::collections::HashMap::new();
-        own.insert("影片".to_string(), ShareLimits { seeding_minutes: Limit::Set(60), action: ShareLimitAction::Remove, ..Default::default() });
+        own.insert(
+            "影片".to_string(),
+            ShareLimits { seeding_minutes: Limit::Set(60), action: ShareLimitAction::Remove, ..Default::default() },
+        );
         own.insert("影片/電影".to_string(), ShareLimits { ratio: Limit::Unlimited, ..Default::default() });
         assert_eq!(parent_category("影片/電影/老片"), "影片/電影");
         assert_eq!(parent_category("影片"), "");
@@ -395,7 +407,10 @@ mod tests {
         // torrent 自己的「預設」用分類的。
         let torrent = ShareLimits { action: ShareLimitAction::Stop, ..Default::default() };
         let eff = torrent.resolve(&movies);
-        assert_eq!((eff.ratio, eff.seeding_minutes, eff.action), (Limit::Unlimited, Limit::Set(60), ShareLimitAction::Stop));
+        assert_eq!(
+            (eff.ratio, eff.seeding_minutes, eff.action),
+            (Limit::Unlimited, Limit::Set(60), ShareLimitAction::Stop)
+        );
     }
 
     #[test]

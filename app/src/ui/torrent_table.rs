@@ -87,7 +87,8 @@ fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
     let column = state.column;
     let sorted = app.sort.column == column;
     let handle = size::RESIZE_HANDLE;
-    let text_width = state.width - handle - size::CELL_PADDING * 2.0 - if sorted { size::ICON_SMALL + 4.0 } else { 0.0 };
+    let text_width =
+        state.width - handle - size::CELL_PADDING * 2.0 - if sorted { size::ICON_SMALL + 4.0 } else { 0.0 };
     let (title, cut) = ellipsize(column.title(), text_width, size::TEXT_SMALL, false);
     let title = small(title.into_owned()).font(theme::FONT_UI_MEDIUM);
 
@@ -135,14 +136,14 @@ fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
     };
 
     // 欄與欄之間的分隔線同時是調整寬度的把手。
-    let grip = mouse_area(
-        container(vline())
-            .width(Length::Fixed(handle))
-            .height(Length::Fixed(size::HEADER_HEIGHT))
-            .padding(Padding { top: size::SPACE_1, right: 0.0, bottom: size::SPACE_1, left: handle - size::DIVIDER }),
-    )
-    .interaction(mouse::Interaction::ResizingHorizontally)
-    .on_press(Message::ColumnResizeStart(column));
+    let grip =
+        mouse_area(
+            container(vline()).width(Length::Fixed(handle)).height(Length::Fixed(size::HEADER_HEIGHT)).padding(
+                Padding { top: size::SPACE_1, right: 0.0, bottom: size::SPACE_1, left: handle - size::DIVIDER },
+            ),
+        )
+        .interaction(mouse::Interaction::ResizingHorizontally)
+        .on_press(Message::ColumnResizeStart(column));
 
     row![sort_button, grip].into()
 }
@@ -181,7 +182,12 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
 
 // ───────────────────────────── 內容 ─────────────────────────────
 
-fn table_row<'a>(app: &'a App, torrent: &'a TorrentSnapshot, columns: &[ColumnState], table_width: f32) -> Element<'a, Message> {
+fn table_row<'a>(
+    app: &'a App,
+    torrent: &'a TorrentSnapshot,
+    columns: &[ColumnState],
+    table_width: f32,
+) -> Element<'a, Message> {
     let selected = app.selection.contains(&torrent.id);
     let is_cursor = app.cursor.as_ref() == Some(&torrent.id) && app.focus == crate::app::FocusArea::Table;
 

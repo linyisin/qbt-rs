@@ -139,9 +139,7 @@ impl Rule {
         if self.use_regex {
             return cache.get(expression, true).is_some_and(|r| r.is_match(title));
         }
-        expression
-            .split_whitespace()
-            .all(|wildcard| cache.get(wildcard, false).is_some_and(|r| r.is_match(title)))
+        expression.split_whitespace().all(|wildcard| cache.get(wildcard, false).is_some_and(|r| r.is_match(title)))
     }
 
     fn matches_must_contain(&self, title: &str, cache: &mut RegexCache) -> bool {
@@ -158,8 +156,9 @@ impl Rule {
         if self.episode_filter.is_empty() {
             return true;
         }
-        static FILTER: LazyLock<Regex> =
-            LazyLock::new(|| RegexBuilder::new(r"(^\d{1,4})x(.*;$)").case_insensitive(true).build().expect("固定的正規表示式"));
+        static FILTER: LazyLock<Regex> = LazyLock::new(|| {
+            RegexBuilder::new(r"(^\d{1,4})x(.*;$)").case_insensitive(true).build().expect("固定的正規表示式")
+        });
         let Some(c) = FILTER.captures(&self.episode_filter) else {
             return false;
         };
@@ -184,7 +183,9 @@ impl Rule {
                     if let Some(start) = episode.strip_suffix('-') {
                         // 沒有上限的範圍
                         let episode_ours: i64 = start.parse().unwrap_or(0);
-                        if (season_theirs == season_ours && episode_theirs >= episode_ours) || season_theirs > season_ours {
+                        if (season_theirs == season_ours && episode_theirs >= episode_ours)
+                            || season_theirs > season_ours
+                        {
                             return true;
                         }
                     } else {
@@ -230,7 +231,8 @@ impl Rule {
         if !is_repack && !is_proper {
             return None;
         }
-        let full = format!("{episode}{}{}", if is_repack { "-REPACK" } else { "" }, if is_proper { "-PROPER" } else { "" });
+        let full =
+            format!("{episode}{}{}", if is_repack { "-REPACK" } else { "" }, if is_proper { "-PROPER" } else { "" });
         if self.previously_matched.contains(&full) {
             return None;
         }
@@ -342,14 +344,10 @@ pub fn validate_expression(text: &str, use_regex: bool) -> Result<(), String> {
         return Ok(());
     }
     if use_regex {
-        return RegexBuilder::new(text)
-            .case_insensitive(true)
-            .build()
-            .map(|_| ())
-            .map_err(|e| match e {
-                regex::Error::Syntax(detail) => detail.lines().last().unwrap_or("").trim().to_string(),
-                _ => "樣式太複雜".to_string(),
-            });
+        return RegexBuilder::new(text).case_insensitive(true).build().map(|_| ()).map_err(|e| match e {
+            regex::Error::Syntax(detail) => detail.lines().last().unwrap_or("").trim().to_string(),
+            _ => "樣式太複雜".to_string(),
+        });
     }
     for token in text.split('|') {
         for wildcard in token.split_whitespace() {
@@ -519,9 +517,17 @@ mod tests {
         let first = find_accepting_rule(&mut rules, "https://feed", "x", T, &smart, &mut cache);
         assert_eq!(first, Some(1), "停用的規則跳過");
         assert_eq!(rules[1].last_match, Some(T));
-        assert_eq!(find_accepting_rule(&mut rules, "https://feed", "y", T + DAY_MS, &smart, &mut cache), None, "兩天內略過");
+        assert_eq!(
+            find_accepting_rule(&mut rules, "https://feed", "y", T + DAY_MS, &smart, &mut cache),
+            None,
+            "兩天內略過"
+        );
         assert_eq!(find_accepting_rule(&mut rules, "https://feed", "z", T + 2 * DAY_MS, &smart, &mut cache), Some(1));
-        assert_eq!(find_accepting_rule(&mut rules, "https://other", "z", T + 9 * DAY_MS, &smart, &mut cache), None, "沒套用到的 feed");
+        assert_eq!(
+            find_accepting_rule(&mut rules, "https://other", "z", T + 9 * DAY_MS, &smart, &mut cache),
+            None,
+            "沒套用到的 feed"
+        );
     }
 
     #[test]

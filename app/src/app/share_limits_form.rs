@@ -133,6 +133,7 @@ impl ShareLimitsForm {
     }
 
     /// 設定頁：有勾任何一項時，「然後」的動作才有意義（qBittorrent `toggleComboRatioLimitAct`）。
+    #[cfg(test)]
     pub fn any_set(&self) -> bool {
         [&self.ratio, &self.seeding, &self.inactive].iter().any(|f| f.choice == LimitChoice::Set)
     }

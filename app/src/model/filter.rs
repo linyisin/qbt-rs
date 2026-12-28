@@ -124,10 +124,6 @@ pub struct TorrentFilter {
 }
 
 impl TorrentFilter {
-    pub fn with_status(status: StatusFilter) -> Self {
-        TorrentFilter { status, ..Default::default() }
-    }
-
     /// 對應 `TorrentFilter::match()`：所有條件都要符合。
     pub fn matches(&self, torrent: &TorrentSnapshot) -> bool {
         self.status.matches(torrent)
@@ -200,9 +196,7 @@ impl TorrentFilter {
                         test.is_empty()
                     }
                 }
-                TrackerState::NotWorking | TrackerState::Unreachable => {
-                    test.contains(AnnounceStatus::HAS_OTHER_ERROR)
-                }
+                TrackerState::NotWorking | TrackerState::Unreachable => test.contains(AnnounceStatus::HAS_OTHER_ERROR),
                 TrackerState::TrackerError => test.contains(AnnounceStatus::HAS_TRACKER_ERROR),
                 TrackerState::NotContacted => false,
             }
@@ -294,24 +288,11 @@ mod tests {
         );
         assert_eq!(
             matching(StatusFilter::Completed, false, (0, 0)),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading,
-                StoppedUploading,
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading, StoppedUploading,]
         );
-        assert_eq!(
-            matching(StatusFilter::Stalled, false, (0, 0)),
-            vec![StalledDownloading, StalledUploading]
-        );
+        assert_eq!(matching(StatusFilter::Stalled, false, (0, 0)), vec![StalledDownloading, StalledUploading]);
         assert_eq!(matching(StatusFilter::StalledUploading, false, (0, 0)), vec![StalledUploading]);
-        assert_eq!(
-            matching(StatusFilter::StalledDownloading, false, (0, 0)),
-            vec![StalledDownloading]
-        );
+        assert_eq!(matching(StatusFilter::StalledDownloading, false, (0, 0)), vec![StalledDownloading]);
         assert_eq!(
             matching(StatusFilter::Checking, false, (0, 0)),
             vec![CheckingResumeData, CheckingUploading, CheckingDownloading]
@@ -433,11 +414,8 @@ mod tests {
         });
         t.trackers.push(warn);
 
-        let f = |h: &str, s| TorrentFilter {
-            tracker_host: Some(h.into()),
-            announce_status: Some(s),
-            ..Default::default()
-        };
+        let f =
+            |h: &str, s| TorrentFilter { tracker_host: Some(h.into()), announce_status: Some(s), ..Default::default() };
         assert!(f("good.example", AnnounceStatus::NO_PROBLEM).matches(&t));
         assert!(!f("good.example", AnnounceStatus::HAS_WARNING).matches(&t));
         assert!(f("warn.example", AnnounceStatus::HAS_WARNING).matches(&t));

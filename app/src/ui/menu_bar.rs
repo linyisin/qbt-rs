@@ -21,7 +21,9 @@
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
-use crate::app::{Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref};
+use crate::app::{
+    Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref,
+};
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
@@ -81,7 +83,13 @@ impl MenuId {
             MenuId::Tools => "t",
             MenuId::Help => "h",
             // 沒有快捷字母；用 Menu 鍵或 Shift+F10 開啟。
-            MenuId::Torrent | MenuId::RssFeed | MenuId::RssArticle | MenuId::Category | MenuId::Peers | MenuId::Trackers | MenuId::Log => "",
+            MenuId::Torrent
+            | MenuId::RssFeed
+            | MenuId::RssArticle
+            | MenuId::Category
+            | MenuId::Peers
+            | MenuId::Trackers
+            | MenuId::Log => "",
         }
     }
 
@@ -117,7 +125,10 @@ pub enum Entry {
         checked: Option<bool>,
         icon: Option<Icon>,
     },
-    Submenu { title: &'static str, entries: Vec<Entry> },
+    Submenu {
+        title: &'static str,
+        entries: Vec<Entry>,
+    },
     /// 不能選的說明文字，例如「已選取 3 個 torrent」。
     Note(String),
     Separator,
@@ -166,8 +177,16 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
 
     match menu {
         MenuId::File => vec![
-            Entry::action("新增 torrent 檔案…", "Ctrl+O", Some(Message::OpenDialog(Box::new(app.new_add_dialog(false))))),
-            Entry::action("新增 torrent 連結…", "Ctrl+Shift+O", Some(Message::OpenDialog(Box::new(app.new_add_dialog(true))))),
+            Entry::action(
+                "新增 torrent 檔案…",
+                "Ctrl+O",
+                Some(Message::OpenDialog(Box::new(app.new_add_dialog(false)))),
+            ),
+            Entry::action(
+                "新增 torrent 連結…",
+                "Ctrl+Shift+O",
+                Some(Message::OpenDialog(Box::new(app.new_add_dialog(true)))),
+            ),
             Entry::Separator,
             Entry::action("結束", "Ctrl+Q", Some(Message::Exit)),
         ],
@@ -206,8 +225,16 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             Entry::Submenu {
                 title: "單位",
                 entries: vec![
-                    Entry::check("二進位（KiB、MiB、GiB）", settings.units == UnitSystem::Binary, Message::SetUnits(UnitSystem::Binary)),
-                    Entry::check("十進位（KB、MB、GB）", settings.units == UnitSystem::Decimal, Message::SetUnits(UnitSystem::Decimal)),
+                    Entry::check(
+                        "二進位（KiB、MiB、GiB）",
+                        settings.units == UnitSystem::Binary,
+                        Message::SetUnits(UnitSystem::Binary),
+                    ),
+                    Entry::check(
+                        "十進位（KB、MB、GB）",
+                        settings.units == UnitSystem::Decimal,
+                        Message::SetUnits(UnitSystem::Decimal),
+                    ),
                 ],
             },
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
@@ -228,7 +255,11 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
                 title: "鎖定密碼",
                 entries: vec![
                     Entry::action("設定密碼…", "", Some(Message::OpenLockPassword)),
-                    Entry::action("清除密碼…", "", app.lock_password.is_some().then_some(Message::OpenClearLockPassword)),
+                    Entry::action(
+                        "清除密碼…",
+                        "",
+                        app.lock_password.is_some().then_some(Message::OpenClearLockPassword),
+                    ),
                 ],
             },
         ],
@@ -296,12 +327,37 @@ fn category_entries(app: &App) -> Vec<Entry> {
     }
     let has_unused = app.counts.categories.iter().any(|(_, n)| *n == 0);
     list.extend([
-        Entry::with_icon(Icon::Close, "移除未使用的分類", "", if has_unused { cat(CategoryCommand::RemoveUnused) } else { None }),
+        Entry::with_icon(
+            Icon::Close,
+            "移除未使用的分類",
+            "",
+            if has_unused { cat(CategoryCommand::RemoveUnused) } else { None },
+        ),
         Entry::Separator,
-        Entry::with_icon(Icon::Play, "開始 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::StartTorrents))),
-        Entry::with_icon(Icon::Zap, "強制開始 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::ForceStartTorrents))),
-        Entry::with_icon(Icon::Pause, "停止 torrent", "", any_visible.then(|| Message::Category(CategoryCommand::StopTorrents))),
-        Entry::with_icon(Icon::Trash, "移除 torrent…", "", any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents))),
+        Entry::with_icon(
+            Icon::Play,
+            "開始 torrent",
+            "",
+            any_visible.then(|| Message::Category(CategoryCommand::StartTorrents)),
+        ),
+        Entry::with_icon(
+            Icon::Zap,
+            "強制開始 torrent",
+            "",
+            any_visible.then(|| Message::Category(CategoryCommand::ForceStartTorrents)),
+        ),
+        Entry::with_icon(
+            Icon::Pause,
+            "停止 torrent",
+            "",
+            any_visible.then(|| Message::Category(CategoryCommand::StopTorrents)),
+        ),
+        Entry::with_icon(
+            Icon::Trash,
+            "移除 torrent…",
+            "",
+            any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents)),
+        ),
     ]);
     list
 }
@@ -366,9 +422,19 @@ fn peer_entries(app: &App) -> Vec<Entry> {
     let can_add = app.current().is_some() && app.add_peers_blocked().is_none();
     vec![
         Entry::with_icon(Icon::Plus, "新增使用者…", "", can_add.then_some(Message::Peers(PeerCommand::Add))),
-        Entry::with_icon(Icon::Copy, "複製 IP:連接埠", "Ctrl+C", has_selection.then_some(Message::Peers(PeerCommand::Copy))),
+        Entry::with_icon(
+            Icon::Copy,
+            "複製 IP:連接埠",
+            "Ctrl+C",
+            has_selection.then_some(Message::Peers(PeerCommand::Copy)),
+        ),
         Entry::Separator,
-        Entry::with_icon(Icon::Close, "永久封鎖使用者…", "Delete", has_selection.then_some(Message::Peers(PeerCommand::Ban))),
+        Entry::with_icon(
+            Icon::Close,
+            "永久封鎖使用者…",
+            "Delete",
+            has_selection.then_some(Message::Peers(PeerCommand::Ban)),
+        ),
     ]
 }
 
@@ -381,7 +447,12 @@ fn rss_feed_entries(app: &App) -> Vec<Entry> {
     let rss = |m: RssMessage| Some(Message::Rss(m));
     let mut list = vec![
         Entry::with_icon(Icon::Refresh, "更新", "F5", if has_feeds { rss(RssMessage::RefreshSelected) } else { None }),
-        Entry::with_icon(Icon::Check, "標為已讀", "", if session.unread_count(path) > 0 { rss(RssMessage::MarkRead) } else { None }),
+        Entry::with_icon(
+            Icon::Check,
+            "標為已讀",
+            "",
+            if session.unread_count(path) > 0 { rss(RssMessage::MarkRead) } else { None },
+        ),
         Entry::Separator,
     ];
     if is_item {
@@ -402,7 +473,12 @@ fn rss_feed_entries(app: &App) -> Vec<Entry> {
     }
     if !is_item {
         list.push(Entry::Separator);
-        list.push(Entry::with_icon(Icon::Refresh, "全部更新", "", if has_feeds { rss(RssMessage::RefreshAll) } else { None }));
+        list.push(Entry::with_icon(
+            Icon::Refresh,
+            "全部更新",
+            "",
+            if has_feeds { rss(RssMessage::RefreshAll) } else { None },
+        ));
     }
     list
 }
@@ -421,7 +497,12 @@ fn rss_article_entries(app: &App) -> Vec<Entry> {
             (!article.torrent_url.is_empty())
                 .then(|| Message::Rss(RssMessage::DownloadArticle(feed.uid.clone(), article.id.clone()))),
         ),
-        Entry::with_icon(Icon::Globe, "開啟新聞網址", "", can_open.then(|| Message::Rss(RssMessage::OpenLink(article.link.clone())))),
+        Entry::with_icon(
+            Icon::Globe,
+            "開啟新聞網址",
+            "",
+            can_open.then(|| Message::Rss(RssMessage::OpenLink(article.link.clone()))),
+        ),
     ]
 }
 
@@ -495,7 +576,12 @@ fn torrent_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Copy, "複製資訊雜湊值 v2", "", on(Action::CopyHashV2, has_v2)),
         Entry::with_icon(Icon::Copy, "複製儲存路徑", "", on(Action::CopySavePath, true)),
         // 同 qBittorrent：最後一項，要有 metadata（磁力連結還在找 metadata 時不能匯出）。
-        Entry::with_icon(Icon::Copy, "匯出 .torrent…", "", on(Action::ExportTorrent, app.selection_any(|t| t.has_metadata))),
+        Entry::with_icon(
+            Icon::Copy,
+            "匯出 .torrent…",
+            "",
+            on(Action::ExportTorrent, app.selection_any(|t| t.has_metadata)),
+        ),
     ]);
     list
 }
@@ -615,7 +701,8 @@ fn category_row_bounds(app: &App) -> Rectangle {
 /// RSS 列表裡目前項目所在的列（鍵盤開啟右鍵選單時放在它下面）。`viewport` 是列表的位置與捲動量，
 /// `index` 是第幾列，`row_height` 含列與列之間的 1px 間距。
 fn rss_row_bounds(viewport: Option<(Rectangle, f32)>, index: usize, row_height: f32, window: Size) -> Rectangle {
-    let (view, offset) = viewport.unwrap_or((Rectangle { x: 0.0, y: window.height / 3.0, width: window.width, height: row_height }, 0.0));
+    let (view, offset) = viewport
+        .unwrap_or((Rectangle { x: 0.0, y: window.height / 3.0, width: window.width, height: row_height }, 0.0));
     let top = view.y + size::SPACE_1 + index as f32 * row_height - offset;
     let top = top.clamp(view.y, (view.y + view.height - row_height).max(view.y));
     Rectangle { x: view.x, y: top, width: view.width, height: row_height }
@@ -669,12 +756,7 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
             width: app.window_size.width,
             height: 0.0,
         });
-        let index = app
-            .detail
-            .peers
-            .iter()
-            .position(|p| app.peer_list.selected.contains(&p.address()))
-            .unwrap_or(0);
+        let index = app.detail.peers.iter().position(|p| app.peer_list.selected.contains(&p.address())).unwrap_or(0);
         let first_row = view.y + view.height + size::SCROLLBAR + 2.0 + size::TAB_BAR_HEIGHT + size::HEADER_HEIGHT;
         let top = (first_row + index as f32 * size::ROW_HEIGHT).min(app.window_size.height - size::ROW_HEIGHT);
         let row = Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT };
@@ -707,7 +789,8 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
         }
         let log = &app.log_page;
         let index = log.cursor.and_then(|c| log.rows().iter().position(|r| r.id == c)).unwrap_or(0);
-        let y = (top + index as f32 * size::ROW_HEIGHT - log.scroll_y).clamp(top, (app.window_size.height - size::ROW_HEIGHT).max(top));
+        let y = (top + index as f32 * size::ROW_HEIGHT - log.scroll_y)
+            .clamp(top, (app.window_size.height - size::ROW_HEIGHT).max(top));
         let row = Rectangle { x: 0.0, y, width: app.window_size.width, height: size::ROW_HEIGHT };
         place_below_row(row, panel_size(&list), app.window_size)
     } else if state.root == MenuId::RssArticle {
@@ -727,10 +810,8 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
         if let Some(Entry::Submenu { entries: sub, .. }) = list.get(index) {
             // 子選單接在父選單右邊，上緣對齊觸發的那一項。
             let top = entry_offset(&list, index);
-            layers = layers.push(
-                container(panel(sub, sub_highlight, None, true))
-                    .padding(Padding { top, ..Padding::ZERO }),
-            );
+            layers =
+                layers.push(container(panel(sub, sub_highlight, None, true)).padding(Padding { top, ..Padding::ZERO }));
         }
     }
     container(layers).padding(Padding { top: y, left: x, ..Padding::ZERO }).into()
@@ -743,11 +824,7 @@ fn panel<'a>(list: &[Entry], highlight: Option<usize>, open_sub: Option<usize>, 
         let active = highlight == Some(index) || open_sub == Some(index);
         items = items.push(item(entry.clone(), index, active, is_sub));
     }
-    container(items)
-        .width(Length::Fixed(size::MENU_WIDTH))
-        .padding([size::SPACE_1, 0.0])
-        .style(theme::elevated)
-        .into()
+    container(items).width(Length::Fixed(size::MENU_WIDTH)).padding([size::SPACE_1, 0.0]).style(theme::elevated).into()
 }
 
 /// 項目左邊固定留一格給勾號或圖示，文字才會對齊。勾號是圖示，不只靠顏色表示狀態。
@@ -861,7 +938,11 @@ mod tests {
 
     #[test]
     fn notes_take_space_but_not_focus() {
-        let list = vec![Entry::Note("已選取 2 個 torrent".into()), Entry::Separator, Entry::action("a", "", Some(Message::Noop))];
+        let list = vec![
+            Entry::Note("已選取 2 個 torrent".into()),
+            Entry::Separator,
+            Entry::action("a", "", Some(Message::Noop)),
+        ];
         assert_eq!(next_focusable(&list, None, true), Some(2));
         assert_eq!(entry_offset(&list, 2), size::MENU_ITEM_HEIGHT + SEPARATOR_HEIGHT);
         assert_eq!(panel_size(&list).height, size::MENU_ITEM_HEIGHT * 2.0 + SEPARATOR_HEIGHT + size::SPACE_1 * 2.0);

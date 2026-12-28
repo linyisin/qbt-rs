@@ -87,7 +87,13 @@ impl LogPageState {
                 .iter()
                 .rev()
                 .filter(|m| self.types.contains(m.kind))
-                .map(|m| LogRow { id: m.id, timestamp: m.timestamp, kind: Some(m.kind), blocked: false, text: m.text.clone() })
+                .map(|m| LogRow {
+                    id: m.id,
+                    timestamp: m.timestamp,
+                    kind: Some(m.kind),
+                    blocked: false,
+                    text: m.text.clone(),
+                })
                 .collect(),
             LogTab::Blocked => self
                 .peers

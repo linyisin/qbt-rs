@@ -13,17 +13,18 @@ use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
     SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
 };
-use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
-use crate::model::TorrentId;
-use crate::rss::session::relative_name;
 use crate::backend::{ContentLayout, EncryptionMode, PeerProtocol, StopCondition, TorrentPreview};
 use crate::format::{self, UnitSystem};
+use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
 use crate::model::StatusGroup;
+use crate::model::TorrentId;
+use crate::rss::session::relative_name;
 use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
 use super::widgets::{
-    body, ellipsize, heading, icon_button, label, note, number, primary_button, secondary_button, small, small_number, tip, vline,
+    body, ellipsize, heading, icon_button, label, note, number, primary_button, secondary_button, small, small_number,
+    tip, vline,
 };
 
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
@@ -212,8 +213,12 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     }
     let confirms = column![
         section_title("確認"),
-        check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::SettingsAdvanced(A::ConfirmRecheck(v))),
-        check("移除所有標籤前先確認", a.confirm_remove_all_tags, |v| Message::SettingsAdvanced(A::ConfirmRemoveAllTags(v))),
+        check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::SettingsAdvanced(
+            A::ConfirmRecheck(v)
+        )),
+        check("移除所有標籤前先確認", a.confirm_remove_all_tags, |v| Message::SettingsAdvanced(
+            A::ConfirmRemoveAllTags(v)
+        )),
     ]
     .spacing(size::SPACE_2);
     let instance = column![
@@ -233,9 +238,12 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         section_title("搜尋"),
         labeled(
             "Python 執行檔路徑",
-            input("自動尋找（python3 或 python）", &form.search.python_path, |v| {
-                Message::Search(SearchMessage::Setting(SearchSettingChange::PythonPath(v)))
-            }, false),
+            input(
+                "自動尋找（python3 或 python）",
+                &form.search.python_path,
+                |v| { Message::Search(SearchMessage::Setting(SearchSettingChange::PythonPath(v))) },
+                false
+            ),
         ),
         note(format!("搜尋引擎用這個 Python 執行外掛；空白表示從 PATH 自動尋找。{detected}")),
     ]
@@ -304,7 +312,10 @@ fn lock_password_dialog(password: &str, then_lock: bool, show: bool) -> Element<
         column![
             content,
             check("顯示密碼", show, Message::ShowLockPassword),
-            note(format!("至少 {} 個字元。密碼只存雜湊值（PBKDF2，同 qBittorrent），忘記時要清除設定檔裡的密碼。", crate::password::MIN_LOCK_PASSWORD_CHARS)),
+            note(format!(
+                "至少 {} 個字元。密碼只存雜湊值（PBKDF2，同 qBittorrent），忘記時要清除設定檔裡的密碼。",
+                crate::password::MIN_LOCK_PASSWORD_CHARS
+            )),
         ]
         .spacing(size::SPACE_2)
         .into(),
@@ -316,7 +327,11 @@ fn lock_password_dialog(password: &str, then_lock: bool, show: bool) -> Element<
 }
 
 /// 對話框外框：標題列（標題＋關閉按鈕）、內容、右下角按鈕列。
-fn frame<'a>(title: &'a str, content: Element<'a, Message>, buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+fn frame<'a>(
+    title: &'a str,
+    content: Element<'a, Message>,
+    buttons: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
     frame_sized(title, content, buttons, size::DIALOG_WIDTH)
 }
 
@@ -327,21 +342,24 @@ pub(super) fn frame_sized<'a>(
     buttons: Vec<Element<'a, Message>>,
     width: f32,
 ) -> Element<'a, Message> {
-    let header = row![heading(title).width(Length::Fill), icon_button(Icon::Close, "關閉（Esc）", Some(Message::CloseDialog))]
-        .align_y(Alignment::Center);
+    let header =
+        row![heading(title).width(Length::Fill), icon_button(Icon::Close, "關閉（Esc）", Some(Message::CloseDialog))]
+            .align_y(Alignment::Center);
     let actions = Row::with_children(buttons).spacing(size::SPACE_2);
-    container(
-        column![header, content, row![space().width(Length::Fill), actions]]
-            .spacing(size::SPACE_4),
-    )
-    .width(Length::Fixed(width))
-    .padding(size::SPACE_6)
-    .style(theme::dialog)
-    .into()
+    container(column![header, content, row![space().width(Length::Fill), actions]].spacing(size::SPACE_4))
+        .width(Length::Fixed(width))
+        .padding(size::SPACE_6)
+        .style(theme::dialog)
+        .into()
 }
 
 /// 欄位名稱＋輸入框。`first` 的輸入框開啟時自動取得焦點。
-fn input<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message, first: bool) -> Element<'a, Message> {
+fn input<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: fn(String) -> Message,
+    first: bool,
+) -> Element<'a, Message> {
     let mut field = text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(Message::DialogSubmit)
@@ -377,7 +395,11 @@ pub(super) fn check_box<'a>(
 }
 
 /// 同 `check_box`，文字是自己擁有的（例如加上「（不一致）」）。
-fn check_box_owned(caption: String, checked: bool, on_toggle: Option<Box<dyn Fn(bool) -> Message>>) -> Element<'static, Message> {
+fn check_box_owned(
+    caption: String,
+    checked: bool,
+    on_toggle: Option<Box<dyn Fn(bool) -> Message>>,
+) -> Element<'static, Message> {
     checkbox(checked)
         .label(caption)
         .on_toggle_maybe(on_toggle)
@@ -451,7 +473,10 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
                     "停止條件",
                     // 同 qBittorrent：有 metadata 的（.torrent 檔）沒有「收到 metadata 時」；不開始時停用。
                     choice(
-                        StopCondition::ALL.into_iter().filter(|c| link || *c != StopCondition::MetadataReceived).collect(),
+                        StopCondition::ALL
+                            .into_iter()
+                            .filter(|c| link || *c != StopCondition::MetadataReceived)
+                            .collect(),
                         form.stop_condition,
                         Message::DialogStopCondition,
                         form.start,
@@ -505,7 +530,11 @@ fn files_section(form: &AddForm, has_source: bool, units: UnitSystem) -> Element
     labeled("要下載的檔案", body)
 }
 
-fn file_list<'a>(preview: &'a TorrentPreview, selected: &'a BTreeSet<usize>, units: UnitSystem) -> Element<'a, Message> {
+fn file_list<'a>(
+    preview: &'a TorrentPreview,
+    selected: &'a BTreeSet<usize>,
+    units: UnitSystem,
+) -> Element<'a, Message> {
     let chosen: u64 = preview.files.iter().filter(|f| selected.contains(&f.index)).map(|f| f.size).sum();
     let summary = format!(
         "已勾選 {}／{} 個檔案，共 {}／{}",
@@ -517,8 +546,11 @@ fn file_list<'a>(preview: &'a TorrentPreview, selected: &'a BTreeSet<usize>, uni
     let all = selected.len() == preview.files.len();
     // 一個都沒勾時用錯誤色提醒（「新增」按鈕也會停用）。
     let summary = small(summary).width(Length::Fill);
-    let summary =
-        if selected.is_empty() { summary.style(theme::status_text(StatusGroup::Error)) } else { summary.style(theme::text_secondary) };
+    let summary = if selected.is_empty() {
+        summary.style(theme::status_text(StatusGroup::Error))
+    } else {
+        summary.style(theme::text_secondary)
+    };
     let header = row![
         summary,
         secondary_button("全選", (!all).then_some(Message::AddSelectAll(true))),
@@ -545,7 +577,9 @@ fn file_list<'a>(preview: &'a TorrentPreview, selected: &'a BTreeSet<usize>, uni
                     .size(size::ICON_SMALL)
                     .style(theme::check),
                 container(name).width(Length::Fill),
-                container(small_number(format::format_size(Some(file.size), units))).width(Length::Fixed(96.0)).align_x(Alignment::End),
+                container(small_number(format::format_size(Some(file.size), units)))
+                    .width(Length::Fixed(96.0))
+                    .align_x(Alignment::End),
             ]
             .spacing(size::SPACE_2)
             .align_y(Alignment::Center)
@@ -582,8 +616,9 @@ fn confirm_remove(names: Vec<&str>, delete_files: bool) -> Element<'_, Message> 
         list = list.push(small(format!("還有另外 {} 個", names.len() - SHOWN)).style(theme::text_secondary));
     }
 
-    let mut content: Col<'_, Message> = column![body(question), list, check("同時刪除硬碟上的檔案", delete_files, Message::DialogDeleteFiles)]
-        .spacing(size::SPACE_3);
+    let mut content: Col<'_, Message> =
+        column![body(question), list, check("同時刪除硬碟上的檔案", delete_files, Message::DialogDeleteFiles)]
+            .spacing(size::SPACE_3);
     if delete_files {
         // 破壞性操作：圖示＋文字說明後果（不只靠紅色）。
         content = content.push(
@@ -640,13 +675,17 @@ fn share_line<'a>(form: &'a ShareLimitsForm, kind: ShareLimitKind, lead: Element
         .style(theme::text_field)
         .on_input(move |text| Message::ShareLimitValue(kind, text));
     let unit = if kind == ShareLimitKind::Ratio { "" } else { "分鐘" };
-    let line = row![lead, input, small(unit).style(theme::text_secondary)].spacing(size::SPACE_3).align_y(Alignment::Center);
+    let line =
+        row![lead, input, small(unit).style(theme::text_secondary)].spacing(size::SPACE_3).align_y(Alignment::Center);
     let mut col = column![line].spacing(size::SPACE_1);
     if let Some(error) = form.error(kind) {
         col = col.push(
-            row![icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)), small(error).style(theme::status_text(StatusGroup::Error))]
-                .spacing(size::SPACE_1)
-                .align_y(Alignment::Center),
+            row![
+                icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                small(error).style(theme::status_text(StatusGroup::Error))
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center),
         );
     }
     col.into()
@@ -661,7 +700,12 @@ fn share_kind_label(kind: ShareLimitKind) -> &'static str {
 }
 
 /// 下拉選單；`enabled` 為 false 時改成停用的文字框（iced 的 pick_list 沒有停用狀態）。
-fn choice<'a, T>(options: Vec<T>, selected: T, on_select: impl Fn(T) -> Message + 'a, enabled: bool) -> Element<'a, Message>
+fn choice<'a, T>(
+    options: Vec<T>,
+    selected: T,
+    on_select: impl Fn(T) -> Message + 'a,
+    enabled: bool,
+) -> Element<'a, Message>
 where
     T: ToString + PartialEq + Clone + 'a,
 {
@@ -707,7 +751,13 @@ fn seeding_limits(form: &ShareLimitsForm) -> Element<'_, Message> {
         .width(Length::Fixed(size::SEEDING_LIMIT_LABEL_WIDTH));
         share_line(form, kind, lead.into())
     };
-    let mode = |m: ShareLimitsMode| (if m == ShareLimitsMode::MatchAll { "以上全部" } else { "以上任一項" }, form.mode == m, Message::ShareLimitMode(m));
+    let mode = |m: ShareLimitsMode| {
+        (
+            if m == ShareLimitsMode::MatchAll { "以上全部" } else { "以上任一項" },
+            form.mode == m,
+            Message::ShareLimitMode(m),
+        )
+    };
     column![
         small("做種限制").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
         line("分享率達到", ShareLimitKind::Ratio),
@@ -777,7 +827,11 @@ fn share_limits_dialog<'a>(app: &'a App, ids: &'a [TorrentId], form: &'a ShareLi
     let categories: BTreeSet<&str> = ids.iter().filter_map(|id| app.torrent(id)).map(|t| t.category.as_str()).collect();
     let note_text = match categories.iter().next() {
         Some(category) if categories.len() == 1 => app.category_limits(category).map(|limits| {
-            let source = if category.is_empty() { "設定頁的做種限制".to_string() } else { format!("分類「{category}」的設定") };
+            let source = if category.is_empty() {
+                "設定頁的做種限制".to_string()
+            } else {
+                format!("分類「{category}」的設定")
+            };
             defaults_note(&source, &limits)
         }),
         _ => Some("「預設」使用各 torrent 所在分類的設定；沒有分類的用設定頁的做種限制。".to_string()),
@@ -818,44 +872,69 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
         Element::from(input)
     };
     // 核取方塊：不一致時沒勾、文字後面標「（不一致）」；按下去就是明確的值。
-    let tri = |caption: &'static str, value: Option<bool>, enabled: bool, on: fn(bool) -> T| -> Element<'static, Message> {
-        let text = if value.is_none() { format!("{caption}（不一致）") } else { caption.to_string() };
-        check_box_owned(text, value.unwrap_or(false), enabled.then(|| Box::new(move |b| msg(on(b))) as Box<dyn Fn(bool) -> Message>))
-    };
+    let tri =
+        |caption: &'static str, value: Option<bool>, enabled: bool, on: fn(bool) -> T| -> Element<'static, Message> {
+            let text = if value.is_none() { format!("{caption}（不一致）") } else { caption.to_string() };
+            check_box_owned(
+                text,
+                value.unwrap_or(false),
+                enabled.then(|| Box::new(move |b| msg(on(b))) as Box<dyn Fn(bool) -> Message>),
+            )
+        };
     let mixed = "不一致";
     let mut other = column![
-            section_title("其他"),
-            row![
-                column![
-                    tri("這個 torrent 停用 DHT", v.dht_disabled, !form.has_private, T::DhtDisabled),
-                    tri("這個 torrent 停用 PeX", v.pex_disabled, !form.has_private, T::PexDisabled),
-                    tri("這個 torrent 停用 LSD", v.lsd_disabled, !form.has_private, T::LsdDisabled),
-                ]
-                .spacing(size::SPACE_2)
-                .width(Length::Fill),
-                column![
-                    tri("依順序下載", v.sequential, true, T::Sequential),
-                    tri("先下載第一和最後一塊", v.first_last_piece, true, T::FirstLastPiece),
-                ]
-                .spacing(size::SPACE_2)
-                .width(Length::Fill),
+        section_title("其他"),
+        row![
+            column![
+                tri("這個 torrent 停用 DHT", v.dht_disabled, !form.has_private, T::DhtDisabled),
+                tri("這個 torrent 停用 PeX", v.pex_disabled, !form.has_private, T::PexDisabled),
+                tri("這個 torrent 停用 LSD", v.lsd_disabled, !form.has_private, T::LsdDisabled),
             ]
-            .spacing(size::SPACE_3),
+            .spacing(size::SPACE_2)
+            .width(Length::Fill),
+            column![
+                tri("依順序下載", v.sequential, true, T::Sequential),
+                tri("先下載第一和最後一塊", v.first_last_piece, true, T::FirstLastPiece),
+            ]
+            .spacing(size::SPACE_2)
+            .width(Length::Fill),
         ]
-        .spacing(size::SPACE_2);
+        .spacing(size::SPACE_3),
+    ]
+    .spacing(size::SPACE_2);
     if form.has_private {
         other = other.push(note("選取的有私人 torrent：私人 torrent 本來就不用 DHT、PeX、LSD，不能更改。"));
     }
     let content = column![
         column![
             section_title("儲存位置"),
-            labeled("儲存到", field(if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" }, &v.save_path, true, true, T::SavePath, false)),
+            labeled(
+                "儲存到",
+                field(
+                    if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" },
+                    &v.save_path,
+                    true,
+                    true,
+                    T::SavePath,
+                    false
+                )
+            ),
             tri("未完成的 torrent 放在另一個路徑", v.use_download_path, true, T::UseDownloadPath),
             row![
                 space().width(Length::Fixed(size::SPACE_6)),
                 field("", &v.download_path, v.use_download_path == Some(true), false, T::DownloadPath, false)
             ],
-            labeled("分類", field(if form.category_mixed { "多個分類（留空表示不改）" } else { "不分類" }, &v.category, true, false, T::Category, false)),
+            labeled(
+                "分類",
+                field(
+                    if form.category_mixed { "多個分類（留空表示不改）" } else { "不分類" },
+                    &v.category,
+                    true,
+                    false,
+                    T::Category,
+                    false
+                )
+            ),
         ]
         .spacing(size::SPACE_2),
         column![
@@ -910,13 +989,20 @@ fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a Sha
     .spacing(size::SPACE_2)
     .push(share_limits_rows(form));
     if let Some(limits) = app.category_limits(parent) {
-        let source = if parent.is_empty() { "設定頁的做種限制".to_string() } else { format!("上層分類「{parent}」的設定") };
+        let source = if parent.is_empty() {
+            "設定頁的做種限制".to_string()
+        } else {
+            format!("上層分類「{parent}」的設定")
+        };
         content = content.push(note(defaults_note(&source, &limits)));
     }
     frame_sized(
         if editing { "編輯分類" } else { "新增分類" },
         content.into(),
-        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button(if editing { "儲存" } else { "新增" }, Some(Message::DialogSubmit))],
+        vec![
+            secondary_button("取消", Some(Message::CloseDialog)),
+            primary_button(if editing { "儲存" } else { "新增" }, Some(Message::DialogSubmit)),
+        ],
         size::SHARE_DIALOG_WIDTH,
     )
 }
@@ -948,10 +1034,13 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         };
         pages = pages.push(
             button(
-                row![icon(glyph, size::ICON_SMALL, if selected { IconTone::Accent } else { IconTone::Secondary }), body(page.label())]
-                    .spacing(size::SPACE_2)
-                    .align_y(Alignment::Center)
-                    .height(Length::Fill),
+                row![
+                    icon(glyph, size::ICON_SMALL, if selected { IconTone::Accent } else { IconTone::Secondary }),
+                    body(page.label())
+                ]
+                .spacing(size::SPACE_2)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
             )
             .width(Length::Fill)
             .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
@@ -965,12 +1054,15 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         .height(Length::Fixed(SETTINGS_MAX_HEIGHT));
 
     // 內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
-    let body = scrollable(container(content.spacing(size::SPACE_4)).padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }))
-        .height(Length::Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
-        ))
-        .style(theme::scrollbar);
+    let body = scrollable(
+        container(content.spacing(size::SPACE_4))
+            .padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }),
+    )
+    .height(Length::Fill)
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
+    ))
+    .style(theme::scrollbar);
     frame_sized(
         "設定",
         row![nav, vline(), container(body).width(Length::Fill).height(Length::Fixed(SETTINGS_MAX_HEIGHT))]
@@ -1109,7 +1201,11 @@ fn file_log_section<'a>(app: &'a App, f: &'a crate::app::FileLogForm) -> Element
 }
 
 /// 數字輸入框（設定頁共用的樣式）。
-fn setting_number<'a>(value: &'a str, placeholder: &'a str, on_input: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
+fn setting_number<'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(Message::DialogSubmit)
@@ -1124,8 +1220,12 @@ fn setting_number<'a>(value: &'a str, placeholder: &'a str, on_input: impl Fn(St
 /// 內容配置的說明（qBittorrent 選項裡下拉選單的 tooltip）。
 fn content_layout_hint(layout: ContentLayout) -> &'static str {
     match layout {
-        ContentLayout::Original => "內容配置「原始」：照 torrent 本身的資料夾結構，多個檔案的 torrent 放在以它命名的資料夾裡。",
-        ContentLayout::Subfolder => "內容配置「建立子資料夾」：一定放在自己的資料夾裡；單一檔案的 torrent 用檔名（去掉副檔名）當資料夾名稱。",
+        ContentLayout::Original => {
+            "內容配置「原始」：照 torrent 本身的資料夾結構，多個檔案的 torrent 放在以它命名的資料夾裡。"
+        }
+        ContentLayout::Subfolder => {
+            "內容配置「建立子資料夾」：一定放在自己的資料夾裡；單一檔案的 torrent 用檔名（去掉副檔名）當資料夾名稱。"
+        }
         ContentLayout::NoSubfolder => "內容配置「不建立子資料夾」：檔案直接放在儲存路徑，不建立 torrent 自己的資料夾。",
     }
 }
@@ -1189,14 +1289,20 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
             D::ConfirmMergeTrackers,
         )),
         toggle("加入後刪除 .torrent 檔", deleting, true, D::DeleteTorrentFile),
-        indent(toggle("取消加入的也刪除", f.delete_torrent_file == TorrentFileDelete::Always, deleting, D::DeleteCancelled)),
+        indent(toggle(
+            "取消加入的也刪除",
+            f.delete_torrent_file == TorrentFileDelete::Always,
+            deleting,
+            D::DeleteCancelled
+        )),
     ]
     .spacing(size::SPACE_2);
     if deleting {
         adding = adding.push(
             row![
                 icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
-                small("注意：刪除的 .torrent 檔不會進資源回收筒，無法復原。").style(theme::status_text(StatusGroup::Error)),
+                small("注意：刪除的 .torrent 檔不會進資源回收筒，無法復原。")
+                    .style(theme::status_text(StatusGroup::Error)),
             ]
             .spacing(size::SPACE_1)
             .align_y(Alignment::Center),
@@ -1265,19 +1371,20 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
     let m = &f.mail;
     let on = m.enabled;
     let auth_on = on && m.auth;
-    let field = |placeholder: &'static str, value: &str, mono: bool, secure: bool, on_input: Option<fn(String) -> D>| {
-        let mut input = text_input(placeholder, value)
-            .on_submit(Message::DialogSubmit)
-            .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
-            .size(size::TEXT_BODY)
-            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-            .secure(secure)
-            .style(theme::text_field);
-        if let Some(f) = on_input {
-            input = input.on_input(move |v| msg(f(v)));
-        }
-        Element::from(input)
-    };
+    let field =
+        |placeholder: &'static str, value: &str, mono: bool, secure: bool, on_input: Option<fn(String) -> D>| {
+            let mut input = text_input(placeholder, value)
+                .on_submit(Message::DialogSubmit)
+                .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
+                .size(size::TEXT_BODY)
+                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                .secure(secure)
+                .style(theme::text_field);
+            if let Some(f) = on_input {
+                input = input.on_input(move |v| msg(f(v)));
+            }
+            Element::from(input)
+        };
     let enabled = |active: bool, f: fn(String) -> D| active.then_some(f);
     let toggle = |caption: &'static str, value: bool, active: bool, on_toggle: fn(bool) -> D| {
         check_box(caption, value, active.then(|| Box::new(move |v| msg(on_toggle(v))) as Box<dyn Fn(bool) -> Message>))
@@ -1287,22 +1394,41 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
         section_title("電子郵件通知"),
         toggle("下載完成時寄電子郵件通知", on, true, D::MailEnabled),
         row![
-            container(labeled("寄件人", field("name@example.com", &m.sender, false, false, enabled(on, D::MailSender)))).width(Length::Fill),
-            container(labeled("收件人", field("a@example.com; b@example.com", &m.recipients, false, false, enabled(on, D::MailRecipients))))
-                .width(Length::Fill),
+            container(labeled(
+                "寄件人",
+                field("name@example.com", &m.sender, false, false, enabled(on, D::MailSender))
+            ))
+            .width(Length::Fill),
+            container(labeled(
+                "收件人",
+                field("a@example.com; b@example.com", &m.recipients, false, false, enabled(on, D::MailRecipients))
+            ))
+            .width(Length::Fill),
         ]
         .spacing(size::SPACE_3),
         note("多個收件人：用「;」分開的會各收到一封信，用「,」分開的收到同一封信（彼此看得到地址）。"),
         row![
-            container(labeled("SMTP 伺服器", field("smtp.example.com:465", &m.server, true, false, enabled(on, D::MailServer)))).width(Length::Fill),
-            container(labeled("加密", choice(SmtpEncryption::ALL.to_vec(), m.encryption, |v| msg(D::MailEncryption(v)), on)))
-                .width(Length::Fixed(size::SETTINGS_CHOICE_WIDTH)),
+            container(labeled(
+                "SMTP 伺服器",
+                field("smtp.example.com:465", &m.server, true, false, enabled(on, D::MailServer))
+            ))
+            .width(Length::Fill),
+            container(labeled(
+                "加密",
+                choice(SmtpEncryption::ALL.to_vec(), m.encryption, |v| msg(D::MailEncryption(v)), on)
+            ))
+            .width(Length::Fixed(size::SETTINGS_CHOICE_WIDTH)),
         ]
         .spacing(size::SPACE_3),
         toggle("需要驗證", m.auth, on, D::MailAuth),
         row![
-            container(labeled("使用者名稱", field("", &m.username, false, false, enabled(auth_on, D::MailUsername)))).width(Length::Fill),
-            container(labeled("密碼", field("", &m.password, false, !f.mail_show_password, enabled(auth_on, D::MailPassword)))).width(Length::Fill),
+            container(labeled("使用者名稱", field("", &m.username, false, false, enabled(auth_on, D::MailUsername))))
+                .width(Length::Fill),
+            container(labeled(
+                "密碼",
+                field("", &m.password, false, !f.mail_show_password, enabled(auth_on, D::MailPassword))
+            ))
+            .width(Length::Fill),
         ]
         .spacing(size::SPACE_3),
         toggle("顯示密碼", f.mail_show_password, auth_on, D::MailShowPassword),
@@ -1318,7 +1444,10 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
 /// 欄位有標籤（不只靠 placeholder），有問題時就在那一列底下說明。
 fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Message> {
     use crate::app::DownloadsChange as D;
-    let input = |placeholder: &'static str, value: &str, on_input: Box<dyn Fn(String) -> Message>| -> Element<'static, Message> {
+    let input = |placeholder: &'static str,
+                 value: &str,
+                 on_input: Box<dyn Fn(String) -> Message>|
+     -> Element<'static, Message> {
         text_input(placeholder, value)
             .on_input(on_input)
             .on_submit(Message::DialogSubmit)
@@ -1338,17 +1467,30 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
                     input("/home/使用者/torrents", &f.path, Box::new(move |v| msg(D::WatchPath(i, v)))),
                 ))
                 .width(Length::Fill),
-                column![space().height(Length::Fixed(size::TEXT_SMALL + size::SPACE_1)), icon_button(Icon::Trash, "移除這個資料夾", Some(msg(D::WatchRemove(i))))],
+                column![
+                    space().height(Length::Fixed(size::TEXT_SMALL + size::SPACE_1)),
+                    icon_button(Icon::Trash, "移除這個資料夾", Some(msg(D::WatchRemove(i))))
+                ],
             ]
             .spacing(size::SPACE_2),
             row![
-                container(labeled("儲存到", input("預設儲存路徑", &f.save_path, Box::new(move |v| msg(D::WatchSavePath(i, v))))))
-                    .width(Length::FillPortion(2)),
-                container(labeled("分類", input("不分類", &f.category, Box::new(move |v| msg(D::WatchCategory(i, v))))))
-                    .width(Length::FillPortion(1)),
+                container(labeled(
+                    "儲存到",
+                    input("預設儲存路徑", &f.save_path, Box::new(move |v| msg(D::WatchSavePath(i, v))))
+                ))
+                .width(Length::FillPortion(2)),
+                container(labeled(
+                    "分類",
+                    input("不分類", &f.category, Box::new(move |v| msg(D::WatchCategory(i, v))))
+                ))
+                .width(Length::FillPortion(1)),
             ]
             .spacing(size::SPACE_3),
-            check_box_owned("包含子資料夾".to_string(), f.recursive, Some(Box::new(move |v| msg(D::WatchRecursive(i, v))))),
+            check_box_owned(
+                "包含子資料夾".to_string(),
+                f.recursive,
+                Some(Box::new(move |v| msg(D::WatchRecursive(i, v))))
+            ),
         ]
         .spacing(size::SPACE_2);
         // 剛新增、還沒填的那一列先不提醒。
@@ -1384,17 +1526,18 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         return column![note("目前的引擎不支援速度設定。")];
     };
     let msg = |c: fn(String) -> S| move |v| Message::SettingsSpeed(c(v));
-    let rate_pair = |title: &'static str, down: &'a str, up: &'a str, on_down: fn(String) -> S, on_up: fn(String) -> S| {
-        column![
-            section_title(title),
-            row![
-                labeled("上傳（KiB/s）", setting_number(up, "0", msg(on_up))),
-                labeled("下載（KiB/s）", setting_number(down, "0", msg(on_down))),
+    let rate_pair =
+        |title: &'static str, down: &'a str, up: &'a str, on_down: fn(String) -> S, on_up: fn(String) -> S| {
+            column![
+                section_title(title),
+                row![
+                    labeled("上傳（KiB/s）", setting_number(up, "0", msg(on_up))),
+                    labeled("下載（KiB/s）", setting_number(down, "0", msg(on_down))),
+                ]
+                .spacing(size::SPACE_3),
             ]
-            .spacing(size::SPACE_3),
-        ]
-        .spacing(size::SPACE_2)
-    };
+            .spacing(size::SPACE_2)
+        };
     let time_input = |value: &'a str, on_input: fn(String) -> S| {
         let mut input = text_input("08:00", value)
             .on_submit(Message::DialogSubmit)
@@ -1461,14 +1604,20 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
             "和 peer 連線用的協定",
             column![
                 segment(vec![
-                    (PeerProtocol::TcpOnly.label(), protocol == PeerProtocol::TcpOnly, Message::SettingsPeerProtocol(PeerProtocol::TcpOnly)),
+                    (
+                        PeerProtocol::TcpOnly.label(),
+                        protocol == PeerProtocol::TcpOnly,
+                        Message::SettingsPeerProtocol(PeerProtocol::TcpOnly)
+                    ),
                     (
                         PeerProtocol::TcpAndUtp.label(),
                         protocol == PeerProtocol::TcpAndUtp,
                         Message::SettingsPeerProtocol(PeerProtocol::TcpAndUtp),
                     ),
                 ]),
-                note("目前引擎的 μTP 還是實驗性的，可能讓速率不穩，所以預設只用 TCP。變更後要重新啟動 qbt-rs 才會生效。"),
+                note(
+                    "目前引擎的 μTP 還是實驗性的，可能讓速率不穩，所以預設只用 TCP。變更後要重新啟動 qbt-rs 才會生效。"
+                ),
             ]
             .spacing(size::SPACE_1)
             .into(),
@@ -1509,8 +1658,14 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
         if let Some((conn_global, conn_per)) = &form.connection_limits {
             limits = limits.push(
                 row![
-                    labeled("全部最多連線數", setting_number(conn_global, "-1", |v| Message::SettingsConnectionLimits(false, v))),
-                    labeled("每個 torrent 最多連線數", setting_number(conn_per, "-1", |v| Message::SettingsConnectionLimits(true, v))),
+                    labeled(
+                        "全部最多連線數",
+                        setting_number(conn_global, "-1", |v| Message::SettingsConnectionLimits(false, v))
+                    ),
+                    labeled(
+                        "每個 torrent 最多連線數",
+                        setting_number(conn_per, "-1", |v| Message::SettingsConnectionLimits(true, v))
+                    ),
                 ]
                 .spacing(size::SPACE_3),
             );
@@ -1577,7 +1732,12 @@ fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
         Message::SettingsConnection(C::Proxy(change))
     }
     let on = p.kind != ProxyKind::None;
-    let field = |placeholder: &'static str, value: &str, mono: bool, secure: bool, on_input: Option<fn(String) -> P>, width: Option<f32>| {
+    let field = |placeholder: &'static str,
+                 value: &str,
+                 mono: bool,
+                 secure: bool,
+                 on_input: Option<fn(String) -> P>,
+                 width: Option<f32>| {
         let mut input = text_input(placeholder, value)
             .on_submit(Message::DialogSubmit)
             .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
@@ -1605,15 +1765,29 @@ fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
             segment(ProxyKind::ALL.into_iter().map(|k| (k.label(), p.kind == k, msg(P::Kind(k)))).collect()),
         ),
         row![
-            container(labeled("主機", field("127.0.0.1", &p.host, true, false, enabled(P::Host), None))).width(Length::Fill),
+            container(labeled("主機", field("127.0.0.1", &p.host, true, false, enabled(P::Host), None)))
+                .width(Length::Fill),
             labeled("連接埠", field("8080", &p.port, true, false, enabled(P::Port), Some(size::SHARE_VALUE_WIDTH))),
         ]
         .spacing(size::SPACE_3),
-        toggle("透過 proxy 查詢主機名稱（SOCKS5）", p.hostname_lookup, on && p.kind == ProxyKind::Socks5, P::HostnameLookup),
+        toggle(
+            "透過 proxy 查詢主機名稱（SOCKS5）",
+            p.hostname_lookup,
+            on && p.kind == ProxyKind::Socks5,
+            P::HostnameLookup
+        ),
         toggle("需要驗證", p.auth, on, P::Auth),
         row![
-            container(labeled("使用者名稱", field("", &p.username, false, false, auth_on.then_some(P::Username as fn(String) -> P), None))).width(Length::Fill),
-            container(labeled("密碼", field("", &p.password, false, true, auth_on.then_some(P::Password as fn(String) -> P), None))).width(Length::Fill),
+            container(labeled(
+                "使用者名稱",
+                field("", &p.username, false, false, auth_on.then_some(P::Username as fn(String) -> P), None)
+            ))
+            .width(Length::Fill),
+            container(labeled(
+                "密碼",
+                field("", &p.password, false, true, auth_on.then_some(P::Password as fn(String) -> P), None)
+            ))
+            .width(Length::Fill),
         ]
         .spacing(size::SPACE_3),
         note("注意：密碼以未加密的方式儲存（同 qBittorrent）。"),
@@ -1626,7 +1800,9 @@ fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
     );
     col.push(toggle("用於 RSS", p.rss, on, P::Rss))
         .push(toggle("用於一般用途（搜尋外掛、tracker 清單、GeoIP 資料庫）", p.general, on, P::General))
-        .push(note("DHT 與 UDP tracker 不經過 proxy。BitTorrent 的部分重新啟動 qbt-rs 後生效；RSS 與一般用途馬上生效。"))
+        .push(note(
+            "DHT 與 UDP tracker 不經過 proxy。BitTorrent 的部分重新啟動 qbt-rs 後生效；RSS 與一般用途馬上生效。",
+        ))
         .into()
 }
 
@@ -1732,9 +1908,17 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
         page = page.push(
             column![
                 section_title("自動新增 tracker"),
-                check_box("自動新增這些 tracker 到新的下載", auto.enabled, Some(Box::new(|v| Message::SettingsAutoTrackers(A::Enabled(v))))),
+                check_box(
+                    "自動新增這些 tracker 到新的下載",
+                    auto.enabled,
+                    Some(Box::new(|v| Message::SettingsAutoTrackers(A::Enabled(v))))
+                ),
                 list,
-                check_box("自動從網址下載 tracker 清單，加到新的下載", auto.from_url_enabled, Some(Box::new(|v| Message::SettingsAutoTrackers(A::FromUrl(v))))),
+                check_box(
+                    "自動從網址下載 tracker 清單，加到新的下載",
+                    auto.from_url_enabled,
+                    Some(Box::new(|v| Message::SettingsAutoTrackers(A::FromUrl(v))))
+                ),
                 url,
                 note("一行一個網址。只加到之後新增的 torrent，私人 torrent 不加；網址的清單每 24 小時重新下載一次。"),
             ]
@@ -1758,12 +1942,19 @@ fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
     }
     let mut col = column![
         small("搜尋").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
-        labeled("保留幾筆搜尋紀錄（0 表示不保存）", number_field(&s.history_length, |v| set(SearchSettingChange::HistoryLength(v)))),
-        check("記住開著的搜尋分頁，下次啟動時恢復", s.store_tabs, |v| set(SearchSettingChange::StoreTabs(v))),
+        labeled(
+            "保留幾筆搜尋紀錄（0 表示不保存）",
+            number_field(&s.history_length, |v| set(SearchSettingChange::HistoryLength(v)))
+        ),
+        check("記住開著的搜尋分頁，下次啟動時恢復", s.store_tabs, |v| set(
+            SearchSettingChange::StoreTabs(v)
+        )),
     ]
     .spacing(size::SPACE_2);
     if s.store_tabs {
-        col = col.push(check("連同搜尋結果一起記住", s.store_results, |v| set(SearchSettingChange::StoreResults(v))));
+        col = col.push(check("連同搜尋結果一起記住", s.store_results, |v| {
+            set(SearchSettingChange::StoreResults(v))
+        }));
     }
     // 搜尋外掛的 proxy 同 qBittorrent：用「連線」頁的 proxy（一般用途）。
     col.into()
@@ -1779,20 +1970,26 @@ fn rss_settings(form: &SettingsForm) -> Element<'_, Message> {
         row![
             labeled(
                 "更新間隔（分鐘）",
-                number_field(&rss.refresh_interval, |v| Message::Rss(RssMessage::Setting(RssSettingChange::RefreshInterval(v)))),
+                number_field(&rss.refresh_interval, |v| Message::Rss(RssMessage::Setting(
+                    RssSettingChange::RefreshInterval(v)
+                ))),
             ),
             labeled(
                 "每個 feed 最多保留的文章數",
-                number_field(&rss.max_articles, |v| Message::Rss(RssMessage::Setting(RssSettingChange::MaxArticles(v)))),
+                number_field(&rss.max_articles, |v| Message::Rss(RssMessage::Setting(RssSettingChange::MaxArticles(
+                    v
+                )))),
             ),
         ]
         .spacing(size::SPACE_3),
         check("啟用 RSS torrent 自動下載", rss.auto_download, |v| {
             Message::Rss(RssMessage::Setting(RssSettingChange::AutoDownload(v)))
         }),
-        check("智慧集數篩選：已下載的集數出現 REPACK／PROPER 版本時再下載", rss.download_repacks, |v| {
-            Message::Rss(RssMessage::Setting(RssSettingChange::DownloadRepacks(v)))
-        }),
+        check(
+            "智慧集數篩選：已下載的集數出現 REPACK／PROPER 版本時再下載",
+            rss.download_repacks,
+            |v| { Message::Rss(RssMessage::Setting(RssSettingChange::DownloadRepacks(v))) }
+        ),
     ]
     .spacing(size::SPACE_2)
     .into()
@@ -1830,20 +2027,25 @@ fn confirm_rss_remove<'a>(app: &'a App, path: &'a str) -> Element<'a, Message> {
 
 /// 全部下載完成後的動作，倒數確認（qBittorrent `ShutdownConfirmDialog`）：預設按鈕是「取消」
 /// （Enter 是取消），倒數結束就執行；只有「結束」可以勾「不要再顯示」。
-fn auto_action_confirm(action: crate::power::AutoAction, remaining: u32, dont_show_again: bool) -> Element<'static, Message> {
+fn auto_action_confirm(
+    action: crate::power::AutoAction,
+    remaining: u32,
+    dont_show_again: bool,
+) -> Element<'static, Message> {
     let (title, message, now) = action.confirm_texts();
     let mut content = column![
-        row![
-            icon(Icon::Warning, size::ICON, IconTone::Status(StatusGroup::Stalled)),
-            body(message),
-        ]
-        .spacing(size::SPACE_2)
-        .align_y(Alignment::Center),
+        row![icon(Icon::Warning, size::ICON, IconTone::Status(StatusGroup::Stalled)), body(message),]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center),
         body(format!("{remaining} 秒內可以取消。")),
     ]
     .spacing(size::SPACE_3);
     if action == crate::power::AutoAction::Exit {
-        content = content.push(check_box_owned("不要再顯示（下次直接結束）".to_string(), dont_show_again, Some(Box::new(Message::AutoActionDontShow))));
+        content = content.push(check_box_owned(
+            "不要再顯示（下次直接結束）".to_string(),
+            dont_show_again,
+            Some(Box::new(Message::AutoActionDontShow)),
+        ));
     }
     frame(
         title,
@@ -1859,15 +2061,11 @@ fn auto_action_confirm(action: crate::power::AutoAction, remaining: u32, dont_sh
 fn statistics(app: &App) -> Element<'_, Message> {
     let u = app.settings.units;
     let s = app.backend.statistics();
-    let value = |f: &dyn Fn(&crate::backend::Statistics) -> String| s.as_ref().map(f).unwrap_or_else(|| format::NO_DATA.to_string());
+    let value = |f: &dyn Fn(&crate::backend::Statistics) -> String| {
+        s.as_ref().map(f).unwrap_or_else(|| format::NO_DATA.to_string())
+    };
     let row_of = |name: &'static str, v: String| -> Element<'static, Message> {
-        row![
-            label(name).width(Length::Fill),
-            number(v),
-        ]
-        .spacing(size::SPACE_3)
-        .align_y(Alignment::Center)
-        .into()
+        row![label(name).width(Length::Fill), number(v),].spacing(size::SPACE_3).align_y(Alignment::Center).into()
     };
     let ratio = |s: &crate::backend::Statistics| {
         // 同 qBittorrent：上傳和下載都有資料才算。

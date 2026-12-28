@@ -35,7 +35,8 @@ fn available(path: &Path) -> Option<u64> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut free_to_caller: u64 = 0;
     // SAFETY: wide 以 0 結尾；其他兩個輸出參數可以是 null。
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_to_caller, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_to_caller, std::ptr::null_mut(), std::ptr::null_mut()) };
     (ok != 0).then_some(free_to_caller)
 }
 

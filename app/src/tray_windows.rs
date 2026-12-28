@@ -135,7 +135,8 @@ fn show_menu(hwnd: HWND) {
                     AppendMenuW(menu, flags, id, text.as_ptr());
                 }
                 MenuEntry::Check { label, checked, enabled, .. } => {
-                    let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 } | if *enabled { 0 } else { MF_GRAYED };
+                    let flags =
+                        MF_STRING | if *checked { MF_CHECKED } else { 0 } | if *enabled { 0 } else { MF_GRAYED };
                     let text = wide(label);
                     AppendMenuW(menu, flags, id, text.as_ptr());
                 }
@@ -145,7 +146,15 @@ fn show_menu(hwnd: HWND) {
         GetCursorPos(&mut point);
         // 不先 SetForegroundWindow 的話，點選單外面選單不會關（Shell_NotifyIcon 文件的說明）。
         SetForegroundWindow(hwnd);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, std::ptr::null());
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
         DestroyMenu(menu);
         let chosen = chosen as usize;
         if chosen > 0 {
@@ -184,9 +193,27 @@ fn message_loop(ready: std::sync::mpsc::Sender<Result<isize, String>>) {
     // SAFETY: 標準的 Win32 視窗建立流程；字串在呼叫期間有效。
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
-        let wc = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..Default::default() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null());
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
         if hwnd.is_null() {
             let _ = ready.send(Err("無法建立通知區域的訊息視窗".into()));
             return;
@@ -217,7 +244,8 @@ fn message_loop(ready: std::sync::mpsc::Sender<Result<isize, String>>) {
 pub(super) fn run() -> impl futures::Stream<Item = TrayMessage> {
     use futures::StreamExt;
     let (events, receiver) = futures::channel::mpsc::unbounded();
-    let shared = Arc::new(Shared { state: Mutex::new(TrayState { window_visible: true, ..TrayState::default() }), events });
+    let shared =
+        Arc::new(Shared { state: Mutex::new(TrayState { window_visible: true, ..TrayState::default() }), events });
     let first = if SHARED.set(shared.clone()).is_err() {
         TrayMessage::Unavailable("通知區域圖示已經建立過了".into())
     } else {

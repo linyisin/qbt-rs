@@ -30,8 +30,14 @@ pub enum AutoAction {
 
 impl AutoAction {
     /// 選單的順序同 qBittorrent `menuAutoShutdownOnDownloadsCompletion`。
-    pub const ALL: [AutoAction; 6] =
-        [AutoAction::Disabled, AutoAction::Exit, AutoAction::Suspend, AutoAction::Hibernate, AutoAction::Reboot, AutoAction::Shutdown];
+    pub const ALL: [AutoAction; 6] = [
+        AutoAction::Disabled,
+        AutoAction::Exit,
+        AutoAction::Suspend,
+        AutoAction::Hibernate,
+        AutoAction::Reboot,
+        AutoAction::Shutdown,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -116,10 +122,13 @@ pub fn run(action: AutoAction) -> Result<(), String> {
     let Some((program, args)) = command_for(action, std::env::consts::OS) else {
         return Err(format!("這個系統不支援「{}」", action.label()));
     };
-    crate::log::log_msg(format!("全部下載完成，執行「{}」：{program} {}", action.label(), args.join(" ")), crate::log::MsgType::Info);
+    crate::log::log_msg(
+        format!("全部下載完成，執行「{}」：{program} {}", action.label(), args.join(" ")),
+        crate::log::MsgType::Info,
+    );
     #[cfg(test)]
     {
-        RAN.lock().unwrap_or_else(|p| p.into_inner()).push(action);
+        RAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(action);
         Ok(())
     }
     #[cfg(not(test))]

@@ -160,7 +160,7 @@ static LOGGER: Mutex<Logger> =
     Mutex::new(Logger { messages: VecDeque::new(), peers: VecDeque::new(), next_message: 0, next_peer: 0 });
 
 fn logger() -> std::sync::MutexGuard<'static, Logger> {
-    LOGGER.lock().unwrap_or_else(|p| p.into_inner())
+    LOGGER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now() -> i64 {

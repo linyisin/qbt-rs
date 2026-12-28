@@ -30,8 +30,8 @@
 use std::cmp::Ordering;
 
 use crate::format::{
-    format_connected_total, format_duration, format_eta, format_progress, format_ratio,
-    format_size, format_speed, format_speed_limit, format_timestamp, UnitSystem, INFINITE, NO_DATA,
+    format_connected_total, format_duration, format_eta, format_progress, format_ratio, format_size, format_speed,
+    format_speed_limit, format_timestamp, UnitSystem, INFINITE, NO_DATA,
 };
 
 use super::status_group::status_text;
@@ -134,6 +134,7 @@ impl Column {
     ];
 
     /// 在 `enum Column` 裡的索引。
+    #[cfg(test)]
     pub fn index(self) -> usize {
         self as usize
     }
@@ -298,13 +299,8 @@ impl Column {
                     status_text(t.state).to_string()
                 }
             }
-            Column::Seeds => {
-                format_connected_total(u64::from(t.seeds_connected), t.seeds_total.map(u64::from))
-            }
-            Column::Peers => format_connected_total(
-                u64::from(t.leechers_connected),
-                t.leechers_total.map(u64::from),
-            ),
+            Column::Seeds => format_connected_total(u64::from(t.seeds_connected), t.seeds_total.map(u64::from)),
+            Column::Peers => format_connected_total(u64::from(t.leechers_connected), t.leechers_total.map(u64::from)),
             Column::DlSpeed => format_speed(Some(t.download_rate), units),
             Column::UpSpeed => format_speed(Some(t.upload_rate), units),
             Column::Eta => format_eta(Some(t.eta_secs)),
@@ -395,9 +391,7 @@ impl Column {
             Column::AmountUploadedSession => a.session_uploaded.cmp(&b.session_uploaded),
             Column::Completed => a.completed_size.cmp(&b.completed_size),
             Column::Eta => a.eta_secs.cmp(&b.eta_secs),
-            Column::LastActivity => {
-                valid_first(a.time_since_activity_secs, b.time_since_activity_secs, Ord::cmp)
-            }
+            Column::LastActivity => valid_first(a.time_since_activity_secs, b.time_since_activity_secs, Ord::cmp),
             Column::Reannounce => a.next_announce_secs.cmp(&b.next_announce_secs),
             Column::Size => a.wanted_size.cmp(&b.wanted_size),
             Column::TimeElapsed => a.active_time_secs.cmp(&b.active_time_secs),
@@ -414,9 +408,7 @@ impl Column {
             Column::CreateDate => valid_first(a.created_on, b.created_on, Ord::cmp),
             Column::AddDate => valid_first(a.added_on, b.added_on, Ord::cmp),
             Column::SeedDate => valid_first(a.completed_on, b.completed_on, Ord::cmp),
-            Column::SeenCompleteDate => {
-                valid_first(a.last_seen_complete, b.last_seen_complete, Ord::cmp)
-            }
+            Column::SeenCompleteDate => valid_first(a.last_seen_complete, b.last_seen_complete, Ord::cmp),
 
             Column::DlLimit => a.download_limit.cmp(&b.download_limit),
             Column::DlSpeed => a.download_rate.cmp(&b.download_rate),
@@ -506,12 +498,7 @@ pub struct SortSpec {
 impl Default for SortSpec {
     /// qBittorrent 的預設次排序欄是名稱、遞增。
     fn default() -> Self {
-        SortSpec {
-            column: Column::Name,
-            descending: false,
-            sub_column: Column::Name,
-            sub_descending: false,
-        }
+        SortSpec { column: Column::Name, descending: false, sub_column: Column::Name, sub_descending: false }
     }
 }
 
@@ -522,12 +509,7 @@ impl SortSpec {
         if column == self.column {
             SortSpec { descending: !self.descending, ..self }
         } else {
-            SortSpec {
-                column,
-                descending: false,
-                sub_column: self.column,
-                sub_descending: self.descending,
-            }
+            SortSpec { column, descending: false, sub_column: self.column, sub_descending: self.descending }
         }
     }
 
@@ -545,9 +527,9 @@ impl SortSpec {
         }
     }
 
-    /// 依設定排序（穩定排序）。
+    /// 依設定排序；主、次欄位都相同時依 id 排，所以不論輸入順序（例如 HashMap 的走訪順序），結果都固定。
     pub fn sort(&self, rows: &mut [&TorrentSnapshot]) {
-        rows.sort_by(|a, b| self.ordering(a, b));
+        rows.sort_unstable_by(|a, b| self.ordering(a, b).then_with(|| a.id.cmp(&b.id)));
     }
 }
 
@@ -758,12 +740,8 @@ mod tests {
         c.name = "丙".into();
 
         // 主排序：狀態遞增；次排序：名稱遞減。
-        let spec = SortSpec {
-            column: Column::Status,
-            descending: false,
-            sub_column: Column::Name,
-            sub_descending: true,
-        };
+        let spec =
+            SortSpec { column: Column::Status, descending: false, sub_column: Column::Name, sub_descending: true };
         let mut rows = vec![&a, &b, &c];
         spec.sort(&mut rows);
         let names: Vec<_> = rows.iter().map(|t| t.name.as_str()).collect();
@@ -774,6 +752,19 @@ mod tests {
         let mut rows = vec![&a, &b, &c];
         desc.sort(&mut rows);
         assert_eq!(rows[0].name, "丙");
+    }
+
+    #[test]
+    fn sort_breaks_full_ties_by_id() {
+        let a = snapshot("a", Downloading);
+        let b = snapshot("b", Downloading);
+        let c = snapshot("c", Downloading);
+        let spec = SortSpec { column: Column::Status, descending: true, ..SortSpec::default() };
+        for mut rows in [vec![&c, &a, &b], vec![&b, &c, &a], vec![&a, &b, &c]] {
+            spec.sort(&mut rows);
+            let ids: Vec<_> = rows.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, vec!["a", "b", "c"]);
+        }
     }
 
     #[test]

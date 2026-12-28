@@ -1,6 +1,6 @@
 [Desktop Entry]
 # 照 qBittorrent dist/unix/org.qbittorrent.qBittorrent.desktop 的欄位。
-# Exec 由 install.sh 換成安裝後的完整路徑（登入的桌面環境不一定有 ~/.local/bin 的 PATH）。
+# 這是範本，編進執行檔裡：`qbt-rs --install` 把 Exec 換成安裝後的完整路徑（登入的桌面環境不一定有 ~/.local/bin 的 PATH）。
 Type=Application
 Name=qbt-rs
 GenericName=BitTorrent client

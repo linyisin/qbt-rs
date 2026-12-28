@@ -160,9 +160,9 @@ impl RuleEditor {
     fn select(&mut self, index: Option<usize>, rss: &Rss) {
         self.marked.clear();
         self.selected = index.filter(|i| *i < self.rules.len());
-        let (priority, ignore) = self.current().map_or((String::new(), String::new()), |r| {
-            (r.priority.to_string(), r.ignore_days.to_string())
-        });
+        let (priority, ignore) = self
+            .current()
+            .map_or((String::new(), String::new()), |r| (r.priority.to_string(), r.ignore_days.to_string()));
         self.priority = priority;
         self.ignore_days = ignore;
         self.refresh_preview(rss);
@@ -340,7 +340,8 @@ impl App {
             }
             RuleMessage::InlineValue(text) => {
                 if let Some(editor) = self.rule_editor() {
-                    if let Some(RuleInline::New(v) | RuleInline::Rename(v) | RuleInline::Clone(v)) = &mut editor.inline {
+                    if let Some(RuleInline::New(v) | RuleInline::Rename(v) | RuleInline::Clone(v)) = &mut editor.inline
+                    {
                         *v = text;
                     }
                 }
@@ -354,8 +355,11 @@ impl App {
                 let count = editor_feeds(&self.rss).len();
                 if let Some(editor) = self.rule_editor() {
                     if count > 0 {
-                        editor.feed_cursor =
-                            if forward { (editor.feed_cursor + 1).min(count - 1) } else { editor.feed_cursor.saturating_sub(1) };
+                        editor.feed_cursor = if forward {
+                            (editor.feed_cursor + 1).min(count - 1)
+                        } else {
+                            editor.feed_cursor.saturating_sub(1)
+                        };
                     }
                 }
             }
@@ -365,7 +369,9 @@ impl App {
                 let (focus_feeds, cursor, selected) = (editor.focus_feeds, editor.feed_cursor, editor.selected);
                 let Some(rule) = editor.current() else { return Task::none() };
                 let next = if focus_feeds {
-                    feeds.get(cursor).map(|(_, url)| RuleMessage::ToggleFeed(url.clone(), !rule.feed_urls.contains(url)))
+                    feeds
+                        .get(cursor)
+                        .map(|(_, url)| RuleMessage::ToggleFeed(url.clone(), !rule.feed_urls.contains(url)))
                 } else {
                     selected.map(|i| RuleMessage::ToggleEnabled(i, !rule.enabled))
                 };

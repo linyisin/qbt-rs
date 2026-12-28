@@ -20,7 +20,12 @@ fn msg(m: CreatorMessage) -> Message {
     Message::Creator(m)
 }
 
-fn field<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> CreatorMessage, busy: bool) -> text_input::TextInput<'a, Message> {
+fn field<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: fn(String) -> CreatorMessage,
+    busy: bool,
+) -> text_input::TextInput<'a, Message> {
     let mut input = text_input(placeholder, value)
         .font(theme::FONT_UI)
         .size(size::TEXT_BODY)
@@ -32,7 +37,12 @@ fn field<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) -> Creat
     input
 }
 
-fn area<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: fn(text_editor::Action) -> CreatorMessage, busy: bool) -> Element<'a, Message> {
+fn area<'a>(
+    content: &'a text_editor::Content,
+    placeholder: &'a str,
+    on_action: fn(text_editor::Action) -> CreatorMessage,
+    busy: bool,
+) -> Element<'a, Message> {
     let mut editor = text_editor(content)
         .placeholder(placeholder)
         .font(theme::FONT_MONO)
@@ -48,7 +58,8 @@ fn area<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: 
 
 pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     let busy = form.job.is_some();
-    let format_option = |caption: &'a str, format: TorrentFormat| (caption, form.format == format, msg(CreatorMessage::Format(format)));
+    let format_option =
+        |caption: &'a str, format: TorrentFormat| (caption, form.format == format, msg(CreatorMessage::Format(format)));
     let check = |caption: &'a str, value: bool, on: fn(bool) -> CreatorMessage| -> Element<'a, Message> {
         check_box(caption, value, if busy { None } else { Some(Box::new(move |v| msg(on(v)))) })
     };
@@ -82,15 +93,25 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
         check_box(
             "這個 torrent 不套用分享限制",
             form.ignore_share_limits,
-            if busy || !form.start_seeding { None } else { Some(Box::new(|v| msg(CreatorMessage::IgnoreShareLimits(v)))) },
+            if busy || !form.start_seeding {
+                None
+            } else {
+                Some(Box::new(|v| msg(CreatorMessage::IgnoreShareLimits(v))))
+            },
         ),
     ]
     .spacing(size::SPACE_2);
 
     let fields = column![
         small("欄位").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
-        labeled("Tracker 網址（一行一個；用空行分隔層級）", area(&form.trackers.0, "udp://tracker.example.org:6969/announce", CreatorMessage::Trackers, busy)),
-        labeled("Web seed 網址（一行一個）", area(&form.web_seeds.0, "https://example.org/pub/", CreatorMessage::WebSeeds, busy)),
+        labeled(
+            "Tracker 網址（一行一個；用空行分隔層級）",
+            area(&form.trackers.0, "udp://tracker.example.org:6969/announce", CreatorMessage::Trackers, busy)
+        ),
+        labeled(
+            "Web seed 網址（一行一個）",
+            area(&form.web_seeds.0, "https://example.org/pub/", CreatorMessage::WebSeeds, busy)
+        ),
         labeled("註解", field("", &form.comment, CreatorMessage::Comment, busy).into()),
         labeled("來源（source，部分私人 tracker 需要）", field("", &form.source, CreatorMessage::Source, busy).into()),
     ]
@@ -126,16 +147,22 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     match &form.message {
         Some(Ok(text)) => {
             content = content.push(
-                row![icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)), small(text.clone()).style(theme::status_text(StatusGroup::Seeding))]
-                    .spacing(size::SPACE_1)
-                    .align_y(Alignment::Center),
+                row![
+                    icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)),
+                    small(text.clone()).style(theme::status_text(StatusGroup::Seeding))
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
             );
         }
         Some(Err(text)) => {
             content = content.push(
-                row![icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)), small(text.clone()).style(theme::status_text(StatusGroup::Error))]
-                    .spacing(size::SPACE_1)
-                    .align_y(Alignment::Center),
+                row![
+                    icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                    small(text.clone()).style(theme::status_text(StatusGroup::Error))
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
             );
         }
         None => {}
@@ -150,7 +177,15 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     let buttons = if busy {
         vec![secondary_button("取消製作", Some(msg(CreatorMessage::Cancel)))]
     } else {
-        vec![secondary_button("關閉", Some(Message::CloseDialog)), primary_button("製作 torrent", Some(msg(CreatorMessage::Create)))]
+        vec![
+            secondary_button("關閉", Some(Message::CloseDialog)),
+            primary_button("製作 torrent", Some(msg(CreatorMessage::Create))),
+        ]
     };
-    frame_sized("製作 torrent", container(body).max_height(size::CREATOR_MAX_HEIGHT).into(), buttons, size::CREATOR_WIDTH)
+    frame_sized(
+        "製作 torrent",
+        container(body).max_height(size::CREATOR_MAX_HEIGHT).into(),
+        buttons,
+        size::CREATOR_WIDTH,
+    )
 }

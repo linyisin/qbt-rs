@@ -78,12 +78,11 @@ fn parse_kib(text: &str) -> Result<Option<u64>, BackendError> {
     match text.trim() {
         "" => Ok(None),
         "∞" => Ok(Some(0)),
-        t => t
-            .parse::<u64>()
-            .ok()
-            .and_then(|v| v.checked_mul(1024))
-            .map(Some)
-            .ok_or_else(|| BackendError::new("速率限制必須是整數", "請輸入 0 以上的數字（單位 KiB/s），0 表示不限制")),
+        t => {
+            t.parse::<u64>().ok().and_then(|v| v.checked_mul(1024)).map(Some).ok_or_else(|| {
+                BackendError::new("速率限制必須是整數", "請輸入 0 以上的數字（單位 KiB/s），0 表示不限制")
+            })
+        }
     }
 }
 
@@ -101,7 +100,7 @@ impl App {
         let values = TorrentOptionsValues {
             save_path,
             use_download_path: same(torrents.iter().map(|t| !t.download_path.is_empty())),
-            download_path: download_path.clone().unwrap_or_default(),
+            download_path: download_path.unwrap_or_default(),
             category: category.clone().unwrap_or_default(),
             upload_limit: same(torrents.iter().map(|t| t.upload_limit)).map(kib).unwrap_or_default(),
             download_limit: same(torrents.iter().map(|t| t.download_limit)).map(kib).unwrap_or_default(),
@@ -155,29 +154,44 @@ impl App {
             || cur.use_download_path != init.use_download_path
             || (cur.use_download_path == Some(true) && cur.download_path.trim() != init.download_path.trim());
         if location_changed && cur.save_path.trim().is_empty() {
-            return Err(BackendError::new("沒有填儲存位置", "選取的 torrent 儲存在不同的地方，請填入要儲存到哪個資料夾"));
+            return Err(BackendError::new(
+                "沒有填儲存位置",
+                "選取的 torrent 儲存在不同的地方，請填入要儲存到哪個資料夾",
+            ));
         }
         if location_changed && cur.use_download_path == Some(true) && cur.download_path.trim().is_empty() {
-            return Err(BackendError::new("沒有填未完成的 torrent 的路徑", "請輸入資料夾，或取消勾選「未完成的 torrent 放在另一個路徑」"));
+            return Err(BackendError::new(
+                "沒有填未完成的 torrent 的路徑",
+                "請輸入資料夾，或取消勾選「未完成的 torrent 放在另一個路徑」",
+            ));
         }
 
         if location_changed {
             match cur.use_download_path {
                 Some(use_it) => {
                     let download_path = use_it.then(|| cur.download_path.trim().to_string());
-                    self.backend.execute(Command::SetLocation { ids: ids.clone(), save_path: cur.save_path.clone(), download_path })?;
+                    self.backend.execute(Command::SetLocation {
+                        ids: ids.clone(),
+                        save_path: cur.save_path.clone(),
+                        download_path,
+                    })?;
                 }
                 // 「另一個路徑」不一致又沒動：每個 torrent 保留自己的設定。
                 None => {
                     for id in &ids {
                         let download_path = self.torrent(id).map(|t| t.download_path.clone()).filter(|p| !p.is_empty());
-                        self.backend.execute(Command::SetLocation { ids: vec![id.clone()], save_path: cur.save_path.clone(), download_path })?;
+                        self.backend.execute(Command::SetLocation {
+                            ids: vec![id.clone()],
+                            save_path: cur.save_path.clone(),
+                            download_path,
+                        })?;
                     }
                 }
             }
         }
         if cur.category.trim() != init.category.trim() && !(form.category_mixed && cur.category.trim().is_empty()) {
-            self.backend.execute(Command::SetCategory { ids: ids.clone(), category: cur.category.trim().to_string() })?;
+            self.backend
+                .execute(Command::SetCategory { ids: ids.clone(), category: cur.category.trim().to_string() })?;
         }
         if let Some(limit) = upload {
             self.backend.execute(Command::SetUploadLimit { ids: ids.clone(), limit })?;
@@ -189,13 +203,22 @@ impl App {
             self.backend.execute(Command::SetShareLimits { ids: ids.clone(), limits })?;
         }
         let changed = |c: Option<bool>, i: Option<bool>| (c != i).then_some(c).flatten();
-        let (dht, pex, lsd) =
-            (changed(cur.dht_disabled, init.dht_disabled), changed(cur.pex_disabled, init.pex_disabled), changed(cur.lsd_disabled, init.lsd_disabled));
+        let (dht, pex, lsd) = (
+            changed(cur.dht_disabled, init.dht_disabled),
+            changed(cur.pex_disabled, init.pex_disabled),
+            changed(cur.lsd_disabled, init.lsd_disabled),
+        );
         if dht.is_some() || pex.is_some() || lsd.is_some() {
             // 同 qBittorrent：私人 torrent 不改。
-            let public: Vec<TorrentId> = ids.iter().filter(|id| self.torrent(id).is_some_and(|t| !t.is_private)).cloned().collect();
+            let public: Vec<TorrentId> =
+                ids.iter().filter(|id| self.torrent(id).is_some_and(|t| !t.is_private)).cloned().collect();
             if !public.is_empty() {
-                self.backend.execute(Command::SetPeerDiscovery { ids: public, dht_disabled: dht, pex_disabled: pex, lsd_disabled: lsd })?;
+                self.backend.execute(Command::SetPeerDiscovery {
+                    ids: public,
+                    dht_disabled: dht,
+                    pex_disabled: pex,
+                    lsd_disabled: lsd,
+                })?;
             }
         }
         if let Some(enabled) = changed(cur.sequential, init.sequential) {

@@ -26,7 +26,9 @@ use crate::theme::{self, size, IconTone, Surface};
 
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
-use super::widgets::{body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, tip, vline};
+use super::widgets::{
+    body, ellipsize, heading, icon_button, label, note, primary_button, secondary_button, small, tip, vline,
+};
 
 fn rss(message: RssMessage) -> Message {
     Message::Rss(message)
@@ -51,14 +53,26 @@ pub fn page_tabs(app: &App) -> Element<'_, Message> {
         let selected = app.page == page;
         let tone = if selected { IconTone::Accent } else { IconTone::Secondary };
         let text = if selected { label(caption.clone()).font(theme::FONT_UI_MEDIUM) } else { label(caption.clone()) };
-        let face = button(row![icon(glyph, size::ICON_SMALL, tone), text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center).height(Length::Fill))
-            .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
-            .padding([0.0, size::SPACE_3])
-            .style(theme::tab_button(selected))
-            .on_press(Message::SetPage(page));
+        let face = button(
+            row![icon(glyph, size::ICON_SMALL, tone), text]
+                .spacing(size::SPACE_1 + 2.0)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+        )
+        .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
+        .padding([0.0, size::SPACE_3])
+        .style(theme::tab_button(selected))
+        .on_press(Message::SetPage(page));
         // 選取中的分頁：下方 2px accent 指示線＋Medium 字重＋accent 圖示（同詳細面板的分頁列）。
-        let indicator = container(space()).width(Length::Fill).height(Length::Fixed(size::FOCUS_RING)).style(theme::tab_indicator(selected));
-        tabs = tabs.push(tip(column![face, indicator].width(Length::Shrink), format!("{caption}（{shortcut}）"), tooltip::Position::Bottom));
+        let indicator = container(space())
+            .width(Length::Fill)
+            .height(Length::Fixed(size::FOCUS_RING))
+            .style(theme::tab_indicator(selected));
+        tabs = tabs.push(tip(
+            column![face, indicator].width(Length::Shrink),
+            format!("{caption}（{shortcut}）"),
+            tooltip::Position::Bottom,
+        ));
     }
     container(tabs)
         .width(Length::Fill)
@@ -88,7 +102,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .height(Length::Fill)
                     .style(theme::focus_frame(Surface::List, !app.rss_page.focus_feeds)),
                 vline(),
-                container(article_view(app)).width(Length::Fill).height(Length::Fill).style(theme::surface(Surface::Panel)),
+                container(article_view(app))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::surface(Surface::Panel)),
             ]
             .height(Length::Fill),
         )
@@ -103,7 +120,8 @@ fn disabled_notice(app: &App) -> Element<'_, Message> {
     container(
         row![
             icon(Icon::Info, size::ICON, IconTone::Secondary),
-            body("RSS feed 的定時抓取目前是關閉的，新文章不會自動出現；按「全部更新」可以手動更新一次。").width(Length::Fill),
+            body("RSS feed 的定時抓取目前是關閉的，新文章不會自動出現；按「全部更新」可以手動更新一次。")
+                .width(Length::Fill),
             secondary_button("開啟設定…", Some(Message::OpenDialog(Box::new(app.new_settings_dialog())))),
         ]
         .spacing(size::SPACE_2)
@@ -118,11 +136,15 @@ fn disabled_notice(app: &App) -> Element<'_, Message> {
 fn toolbar(app: &App) -> Element<'_, Message> {
     let has_item = matches!(app.rss_page.selection, RssSelection::Item(_));
     let has_feeds = app.rss.session.feeds().next().is_some();
-    let separator = || container(vline()).height(Length::Fixed(size::TOOLBAR_BUTTON - size::SPACE_2)).padding([0.0, size::SPACE_1]);
+    let separator =
+        || container(vline()).height(Length::Fixed(size::TOOLBAR_BUTTON - size::SPACE_2)).padding([0.0, size::SPACE_1]);
     container(
         row![
             secondary_button("新增訂閱…", Some(rss(RssMessage::NewFeed))),
-            secondary_button("標為已讀", (app.rss.session.unread_count(app.rss_selected_path()) > 0).then(|| rss(RssMessage::MarkRead))),
+            secondary_button(
+                "標為已讀",
+                (app.rss.session.unread_count(app.rss_selected_path()) > 0).then(|| rss(RssMessage::MarkRead))
+            ),
             secondary_button("全部更新", has_feeds.then(|| rss(RssMessage::RefreshAll))),
             separator(),
             icon_button(Icon::Folder, "新增資料夾…", Some(rss(RssMessage::NewFolder))),
@@ -181,7 +203,8 @@ fn feed_entry<'a>(
                 None => icon(glyph, size::ICON_SMALL, tone).into(),
             },
             label(shown.into_owned()).width(Length::Fill),
-            super::widgets::small_number(if count > 0 { count.to_string() } else { String::new() }).style(theme::text_secondary),
+            super::widgets::small_number(if count > 0 { count.to_string() } else { String::new() })
+                .style(theme::text_secondary),
         ]
         .spacing(size::SPACE_2)
         .align_y(Alignment::Center)
@@ -206,7 +229,17 @@ fn feed_list(app: &App) -> Element<'_, Message> {
     let session = &app.rss.session;
     let selection = &app.rss_page.selection;
     let mut list: Column<'_, Message> = column![].spacing(1.0).padding([size::SPACE_1, size::SPACE_1]);
-    list = list.push(feed_entry(Icon::List, IconTone::Secondary, None, "全部", 0, 0, *selection == RssSelection::All, None, rss(RssMessage::Select(RssSelection::All))));
+    list = list.push(feed_entry(
+        Icon::List,
+        IconTone::Secondary,
+        None,
+        "全部",
+        0,
+        0,
+        *selection == RssSelection::All,
+        None,
+        rss(RssMessage::Select(RssSelection::All)),
+    ));
     list = list.push(feed_entry(
         Icon::Inbox,
         IconTone::Secondary,
@@ -227,7 +260,17 @@ fn feed_list(app: &App) -> Element<'_, Message> {
         let count = session.unread_count(&path);
         match node {
             Node::Folder => {
-                list = list.push(feed_entry(Icon::Folder, IconTone::Secondary, None, relative_name(&path), count, depth, selected, None, message));
+                list = list.push(feed_entry(
+                    Icon::Folder,
+                    IconTone::Secondary,
+                    None,
+                    relative_name(&path),
+                    count,
+                    depth,
+                    selected,
+                    None,
+                    message,
+                ));
             }
             Node::Feed(feed) => {
                 let (glyph, tone, hint, site) = if feed.loading {
@@ -238,12 +281,24 @@ fn feed_list(app: &App) -> Element<'_, Message> {
                     (Icon::Rss, IconTone::Secondary, None, app.rss.icons.get(&feed.uid).map(String::as_str))
                 };
                 let hint = hint.map(|h| format!("{}\n{h}", feed.url)).or_else(|| Some(feed.url.clone()));
-                list = list.push(feed_entry(glyph, tone, site, relative_name(&path), count, depth, selected, hint, message));
+                list = list.push(feed_entry(
+                    glyph,
+                    tone,
+                    site,
+                    relative_name(&path),
+                    count,
+                    depth,
+                    selected,
+                    hint,
+                    message,
+                ));
             }
         }
     }
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_FEED_LIST_ID);
-    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssFeed)).style(theme::context_menu).into()
+    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssFeed))
+        .style(theme::context_menu)
+        .into()
 }
 
 // ───────────────────────────── 文章列表 ─────────────────────────────
@@ -276,25 +331,41 @@ fn article_list(app: &App) -> Element<'_, Message> {
         let dot: Element<'_, Message> = if article.read {
             space().width(Length::Fixed(size::UNREAD_DOT)).into()
         } else {
-            container(space()).width(Length::Fixed(size::UNREAD_DOT)).height(Length::Fixed(size::UNREAD_DOT)).style(theme::unread_dot).into()
+            container(space())
+                .width(Length::Fixed(size::UNREAD_DOT))
+                .height(Length::Fixed(size::UNREAD_DOT))
+                .style(theme::unread_dot)
+                .into()
         };
-        let title = if article.read { label(shown.into_owned()) } else { label(shown.into_owned()).font(theme::FONT_UI_MEDIUM) };
-        let face = button(row![dot, title.width(Length::Fill)].spacing(size::SPACE_2).align_y(Alignment::Center).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fixed(size::ROW_HEIGHT))
-            .padding([0.0, size::SPACE_2])
-            .style(theme::sidebar_item(selected))
-            .on_press(rss(RssMessage::SelectArticle(feed.uid.clone(), article.id.clone())));
+        let title = if article.read {
+            label(shown.into_owned())
+        } else {
+            label(shown.into_owned()).font(theme::FONT_UI_MEDIUM)
+        };
+        let face = button(
+            row![dot, title.width(Length::Fill)].spacing(size::SPACE_2).align_y(Alignment::Center).height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(size::ROW_HEIGHT))
+        .padding([0.0, size::SPACE_2])
+        .style(theme::sidebar_item(selected))
+        .on_press(rss(RssMessage::SelectArticle(feed.uid.clone(), article.id.clone())));
         // 雙擊下載（qBittorrent `itemDoubleClicked` → downloadSelectedTorrents）。
         let row = mouse_area(face)
             .on_double_click(rss(RssMessage::DownloadArticle(feed.uid.clone(), article.id.clone())))
             .on_right_press(rss(RssMessage::SelectArticle(feed.uid.clone(), article.id.clone())));
         let state = if article.read { "已讀" } else { "未讀" };
-        let hint = if cut { format!("{}\n{state}・{}", article.title, feed_name(app, &feed.uid)) } else { format!("{state}・{}", feed_name(app, &feed.uid)) };
+        let hint = if cut {
+            format!("{}\n{state}・{}", article.title, feed_name(app, &feed.uid))
+        } else {
+            format!("{state}・{}", feed_name(app, &feed.uid))
+        };
         list = list.push(tip(row, hint, tooltip::Position::Right));
     }
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_ARTICLE_LIST_ID);
-    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssArticle)).style(theme::context_menu).into()
+    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssArticle))
+        .style(theme::context_menu)
+        .into()
 }
 
 fn feed_name(app: &App, uid: &str) -> String {
@@ -312,11 +383,9 @@ fn article_view(app: &App) -> Element<'_, Message> {
             .spacing(size::SPACE_2)
             .into()
     };
-    let mut meta: Column<'_, Message> = column![
-        field("日期", format_timestamp(Some(article.date / 1000))),
-        field("來源", feed_name(app, &feed.uid)),
-    ]
-    .spacing(size::SPACE_1);
+    let mut meta: Column<'_, Message> =
+        column![field("日期", format_timestamp(Some(article.date / 1000))), field("來源", feed_name(app, &feed.uid)),]
+            .spacing(size::SPACE_1);
     if !article.author.is_empty() {
         meta = meta.push(field("作者", article.author.clone()));
     }
@@ -332,19 +401,30 @@ fn article_view(app: &App) -> Element<'_, Message> {
     let id = article.id.clone();
     let can_open = article.link.starts_with("http://") || article.link.starts_with("https://");
     let actions = row![
-        primary_button("下載 torrent", (!article.torrent_url.is_empty()).then(|| rss(RssMessage::DownloadArticle(uid, id)))),
+        primary_button(
+            "下載 torrent",
+            (!article.torrent_url.is_empty()).then(|| rss(RssMessage::DownloadArticle(uid, id)))
+        ),
         secondary_button("開啟新聞網址", can_open.then(|| rss(RssMessage::OpenLink(article.link.clone())))),
     ]
     .spacing(size::SPACE_2);
 
     let text = html::to_text(&article.description);
-    let description: Element<'_, Message> =
-        if text.is_empty() { note("這篇文章沒有內容說明。").into() } else { body(text).wrapping(iced::widget::text::Wrapping::WordOrGlyph).into() };
+    let description: Element<'_, Message> = if text.is_empty() {
+        note("這篇文章沒有內容說明。").into()
+    } else {
+        body(text).wrapping(iced::widget::text::Wrapping::WordOrGlyph).into()
+    };
 
     scrollable(
-        column![heading(article.title.clone()).wrapping(iced::widget::text::Wrapping::WordOrGlyph), meta, actions, description]
-            .spacing(size::SPACE_4)
-            .padding(size::SPACE_4),
+        column![
+            heading(article.title.clone()).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            meta,
+            actions,
+            description
+        ]
+        .spacing(size::SPACE_4)
+        .padding(size::SPACE_4),
     )
     .height(Length::Fill)
     .style(theme::scrollbar)
@@ -353,7 +433,10 @@ fn article_view(app: &App) -> Element<'_, Message> {
 
 /// 沒有資料時的說明：發生什麼事＋可以怎麼做（ui-ux-pro-max「Empty States」）。
 fn empty_state<'a>(title: &'a str, detail: &'a str, action: Option<(&'a str, Message)>) -> Element<'a, Message> {
-    let mut content: Column<'a, Message> = column![row![icon(Icon::Info, size::ICON, IconTone::Secondary), body(title)].spacing(size::SPACE_2).align_y(Alignment::Center)]
+    let mut content: Column<'a, Message> =
+        column![row![icon(Icon::Info, size::ICON, IconTone::Secondary), body(title)]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center)]
         .spacing(size::SPACE_2)
         .align_x(Alignment::Center)
         .max_width(320.0);

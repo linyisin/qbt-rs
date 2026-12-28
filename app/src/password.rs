@@ -38,8 +38,8 @@
 use std::num::NonZeroU32;
 
 use aws_lc_rs::pbkdf2;
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 
 /// qBittorrent `hashIterations`。
 const ITERATIONS: NonZeroU32 = NonZeroU32::new(100_000).unwrap();

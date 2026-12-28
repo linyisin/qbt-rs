@@ -76,7 +76,8 @@ fn optional_bool(value: Option<&Value>) -> Option<bool> {
 
 fn rule_from_json(name: &str, obj: &Map<String, Value>) -> Rule {
     let text = |key: &str| obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-    let int = |key: &str| obj.get(key).and_then(Value::as_i64).unwrap_or(0).clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+    let int =
+        |key: &str| obj.get(key).and_then(Value::as_i64).unwrap_or(0).clamp(i32::MIN.into(), i32::MAX.into()) as i32;
     let mut rule = Rule::new(name);
     rule.enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     rule.priority = int("priority");

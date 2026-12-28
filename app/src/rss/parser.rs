@@ -19,6 +19,7 @@
 // 和原版不同的地方：Qt 的 readElementText() 遇到子元素會報錯並中止整份 feed 的解析，
 // 這裡一律把子元素的文字也收進來（只影響格式本來就有問題的 feed）。不認得的具名實體保留原文。
 
+use quick_xml::encoding::DecodingReader;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
@@ -75,8 +76,13 @@ enum Tok {
 }
 
 struct Xml<'a> {
-    reader: Reader<&'a [u8]>,
+    /// quick-xml 0.43 只讀 UTF-8；`DecodingReader` 依 BOM（UTF-16）或 XML 宣告的 encoding 轉成 UTF-8。
+    reader: Reader<DecodingReader<&'a [u8]>>,
     buf: Vec<u8>,
+    /// 已經讀過第一個事件了嗎。只有第一個事件是 XML 宣告時才換編碼：文件中間再出現一個宣告
+    /// （格式錯誤的 feed）時換編碼，後面的文字會用錯的編碼解成亂碼；`DecodingReader::set_encoding`
+    /// 的文件也說，已經開始解碼宣告之後的內容才換編碼會 panic。
+    started: bool,
     /// 空元素（`<a/>`）在開始標籤之後補一個結束標籤。
     pending_end: bool,
     error: Option<String>,
@@ -84,10 +90,10 @@ struct Xml<'a> {
 
 impl<'a> Xml<'a> {
     fn new(data: &'a [u8]) -> Self {
-        let mut reader = Reader::from_reader(data);
+        let mut reader = Reader::from_reader(DecodingReader::new(data));
         // 結束標籤名稱不對應時不要報錯（很多 feed 都有這種問題，Qt 也是盡量往下讀）。
         reader.config_mut().check_end_names = false;
-        Xml { reader, buf: Vec::new(), pending_end: false, error: None }
+        Xml { reader, buf: Vec::new(), started: false, pending_end: false, error: None }
     }
 
     fn next(&mut self) -> Tok {
@@ -107,14 +113,24 @@ impl<'a> Xml<'a> {
                     return Tok::Eof;
                 }
             };
+            let first = !std::mem::replace(&mut self.started, true);
             let (start, empty) = match event {
                 Event::Start(e) => (Some(e), false),
                 Event::Empty(e) => (Some(e), true),
                 other => {
                     return match other {
                         Event::End(_) => Tok::End,
-                        Event::Text(t) => Tok::Text(t.decode().map(|s| s.into_owned()).unwrap_or_default()),
-                        Event::CData(t) => Tok::Text(t.decode().map(|s| s.into_owned()).unwrap_or_default()),
+                        Event::Text(t) => Tok::Text(t.xml10_content().into_owned()),
+                        Event::CData(t) => Tok::Text(t.xml10_content().into_owned()),
+                        Event::Decl(d) => {
+                            // 不認得的編碼名稱維持 UTF-8（同 0.41 時的行為）。
+                            if first {
+                                if let Some(encoding) = d.encoder() {
+                                    self.reader.get_mut().set_encoding(encoding);
+                                }
+                            }
+                            continue;
+                        }
                         Event::GeneralRef(r) => Tok::Text(resolve_reference(&r)),
                         Event::Eof => Tok::Eof,
                         // 宣告、註解、處理指令、DOCTYPE 都略過。
@@ -124,21 +140,16 @@ impl<'a> Xml<'a> {
             };
             return match start {
                 Some(e) => {
-                    let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                    let name = e.local_name().as_ref().to_string();
                     let attrs = e
                         .attributes()
                         .flatten()
                         .map(|a| {
-                            let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                            let key = a.key.as_ref().to_string();
                             let value = a
-                                .decoded_and_normalized_value_with(
-                                    quick_xml::XmlVersion::Implicit1_0,
-                                    self.reader.decoder(),
-                                    8,
-                                    entities::resolve,
-                                )
-                                .map(|v| v.into_owned())
-                                .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned());
+                                .normalized_value_with(quick_xml::XmlVersion::Implicit1_0, 8, entities::resolve)
+                                .map(std::borrow::Cow::into_owned)
+                                .unwrap_or_else(|_| a.value.to_string());
                             (key, value)
                         })
                         .collect();
@@ -195,7 +206,7 @@ fn resolve_reference(r: &quick_xml::events::BytesRef<'_>) -> String {
     if let Ok(Some(c)) = r.resolve_char_ref() {
         return c.to_string();
     }
-    let name = r.decode().map(|s| s.into_owned()).unwrap_or_default();
+    let name = r.xml10_content().into_owned();
     match name.as_str() {
         "lt" => "<".into(),
         "gt" => ">".into(),
@@ -450,8 +461,10 @@ pub fn parse_date(input: &str, fallback: Option<i64>) -> Option<i64> {
     use std::sync::LazyLock;
 
     static RFC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:([A-Z][a-z]+),\s*)?(\d{1,2})(\s+|-)([^-\s]+)(\s+|-)(\d{2,4})\s+(\d\d):(\d\d)(?::(\d\d))?\s+(\S+)$")
-            .expect("固定的正規表示式")
+        Regex::new(
+            r"^(?:([A-Z][a-z]+),\s*)?(\d{1,2})(\s+|-)([^-\s]+)(\s+|-)(\d{2,4})\s+(\d\d):(\d\d)(?::(\d\d))?\s+(\S+)$",
+        )
+        .expect("固定的正規表示式")
     });
     static ASCTIME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^([A-Z][a-z]+)\s+(\S+)\s+(\d\d)\s+(\d\d):(\d\d):(\d\d)\s+(\d\d\d\d)$").expect("固定的正規表示式")
@@ -465,20 +478,27 @@ pub fn parse_date(input: &str, fallback: Option<i64>) -> Option<i64> {
     }
 
     // (年, 月, 日, 時, 分, 秒, 時區)
-    let (year_str, month_str, day_str, hour_str, min_str, sec_str, zone): (&str, &str, &str, &str, &str, &str, Option<&str>) =
-        if let Some(c) = RFC.captures(s) {
-            // 用 '-' 分隔時，兩個分隔符號都要是 '-'。
-            if (&c[3] == "-") != (&c[5] == "-") {
-                return fallback;
-            }
-            let get = |i| c.get(i).map_or("", |m| m.as_str());
-            (get(6), get(4), get(2), get(7), get(8), get(9), Some(get(10)))
-        } else if let Some(c) = ASCTIME.captures(s) {
-            let get = |i| c.get(i).map_or("", |m| m.as_str());
-            (get(7), get(2), get(3), get(4), get(5), get(6), None)
-        } else {
+    let (year_str, month_str, day_str, hour_str, min_str, sec_str, zone): (
+        &str,
+        &str,
+        &str,
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+    ) = if let Some(c) = RFC.captures(s) {
+        // 用 '-' 分隔時，兩個分隔符號都要是 '-'。
+        if (&c[3] == "-") != (&c[5] == "-") {
             return fallback;
-        };
+        }
+        let get = |i| c.get(i).map_or("", |m| m.as_str());
+        (get(6), get(4), get(2), get(7), get(8), get(9), Some(get(10)))
+    } else if let Some(c) = ASCTIME.captures(s) {
+        let get = |i| c.get(i).map_or("", |m| m.as_str());
+        (get(7), get(2), get(3), get(4), get(5), get(6), None)
+    } else {
+        return fallback;
+    };
     // 上面的 get 借用了 captures；把需要的值先轉成數字。
     let (Ok(day), Ok(mut year), Ok(hour), Ok(minute)) =
         (day_str.parse::<u32>(), year_str.parse::<i32>(), hour_str.parse::<u32>(), min_str.parse::<u32>())
@@ -579,13 +599,25 @@ mod tests {
         assert_eq!(parse_date("Tue, 10 Jun 2003 04:00:00 GMT", None), Some(utc(2003, 6, 10, 4, 0, 0)));
         assert_eq!(parse_date("Sat, 07 Sep 2002 00:00:01 +0800", None), Some(utc(2002, 9, 6, 16, 0, 1)));
         assert_eq!(parse_date("7 Sep 2002 10:30 -0130", None), Some(utc(2002, 9, 7, 12, 0, 0)), "沒有星期、沒有秒");
-        assert_eq!(parse_date("Sunday, 06-Nov-94 08:49:37 GMT", None), Some(utc(1994, 11, 6, 8, 49, 37)), "舊式兩位數年份");
-        assert_eq!(parse_date("Thu, 01 Jan 30 00:00:00 EST", None), Some(utc(2030, 1, 1, 5, 0, 0)), "兩位數年份 < 50 是 20xx");
+        assert_eq!(
+            parse_date("Sunday, 06-Nov-94 08:49:37 GMT", None),
+            Some(utc(1994, 11, 6, 8, 49, 37)),
+            "舊式兩位數年份"
+        );
+        assert_eq!(
+            parse_date("Thu, 01 Jan 30 00:00:00 EST", None),
+            Some(utc(2030, 1, 1, 5, 0, 0)),
+            "兩位數年份 < 50 是 20xx"
+        );
         assert_eq!(parse_date("Sun Nov 06 08:49:37 1994", None), Some(utc(1994, 11, 6, 8, 49, 37)), "asctime 格式");
         assert_eq!(parse_date("Sun Nov  6 08:49:37 1994", Some(NOW)), Some(NOW), "同原版：asctime 的日期要兩位數");
         assert_eq!(parse_date("Wed, 31 Dec 2008 23:59:60 +0000", None), Some(utc(2008, 12, 31, 23, 59, 59)), "閏秒");
         assert_eq!(parse_date("Wed, 31 Dec 2008 12:59:60 +0000", Some(NOW)), Some(NOW), "不在午夜的閏秒");
-        assert_eq!(parse_date("Mon, 01 Jan 2024 00:00:00 XYZ", None), Some(utc(2024, 1, 1, 0, 0, 0)), "不認得的時區視為 0");
+        assert_eq!(
+            parse_date("Mon, 01 Jan 2024 00:00:00 XYZ", None),
+            Some(utc(2024, 1, 1, 0, 0, 0)),
+            "不認得的時區視為 0"
+        );
     }
 
     #[test]
@@ -720,5 +752,28 @@ mod tests {
         doc.extend_from_slice(&[0xA4, 0xA4, 0xA4, 0xE5]); // 「中文」的 Big5 編碼
         doc.extend_from_slice(b"</title></channel></rss>");
         assert_eq!(parse(&doc, "", NOW).title, "中文");
+    }
+
+    #[test]
+    fn utf16_feed_with_bom_is_decoded() {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><rss><channel><title>中文</title></channel></rss>";
+        let mut doc = vec![0xFF, 0xFE];
+        doc.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(parse(&doc, "", NOW).title, "中文");
+    }
+
+    #[test]
+    fn second_declaration_does_not_switch_encoding() {
+        // 文件中間的宣告（格式錯誤）不能換編碼：換了的話後面的文字會變成亂碼（見 `Xml::started`）。
+        let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss><channel><title>中文</title>\
+                   <?xml version=\"1.0\" encoding=\"Big5\"?><item><title>甲</title><guid>1</guid></item>\
+                   </channel></rss>";
+        let result = parse(doc.as_bytes(), "", NOW);
+        assert_eq!(result.title, "中文");
+        assert_eq!(result.articles.len(), 1);
+        assert_eq!(result.articles[0].title, "甲");
+        // 只有宣告而且不認得的編碼：維持 UTF-8。
+        let doc = "<?xml version=\"1.0\" encoding=\"x-unknown\"?><rss><channel><title>中文</title></channel></rss>";
+        assert_eq!(parse(doc.as_bytes(), "", NOW).title, "中文");
     }
 }

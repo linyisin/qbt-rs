@@ -213,9 +213,9 @@ pub fn tracker_tiers(text: &str) -> Vec<Vec<String>> {
 fn total_size(path: &Path) -> u64 {
     match std::fs::metadata(path) {
         Ok(m) if m.is_file() => m.len(),
-        Ok(m) if m.is_dir() => std::fs::read_dir(path)
-            .map(|entries| entries.flatten().map(|e| total_size(&e.path())).sum())
-            .unwrap_or(0),
+        Ok(m) if m.is_dir() => {
+            std::fs::read_dir(path).map(|entries| entries.flatten().map(|e| total_size(&e.path())).sum()).unwrap_or(0)
+        }
         _ => 0,
     }
 }
@@ -394,7 +394,14 @@ impl App {
                     piece_length: form.piece_size.0,
                     private: form.private,
                     trackers: tracker_tiers(&form.trackers.text()),
-                    web_seeds: form.web_seeds.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+                    web_seeds: form
+                        .web_seeds
+                        .text()
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string)
+                        .collect(),
                     comment: Some(form.comment.trim().to_string()).filter(|c| !c.is_empty()),
                     source: Some(form.source.trim().to_string()).filter(|s| !s.is_empty()),
                     created_by: Some(format!("qbt-rs {}", env!("CARGO_PKG_VERSION"))),
@@ -406,7 +413,9 @@ impl App {
                 let format = form.format;
                 return Task::perform(
                     async move {
-                        let task = tokio::task::spawn_blocking(move || create_blocking(&source, &output, &options, &job, format));
+                        let task = tokio::task::spawn_blocking(move || {
+                            create_blocking(&source, &output, &options, &job, format)
+                        });
                         task.await.unwrap_or_else(|_| Err("製作 torrent 時發生內部錯誤，請再試一次".into()))
                     },
                     |result| Message::Creator(CreatorMessage::Done(result)),
@@ -436,7 +445,10 @@ mod tests {
         let tiers = tracker_tiers("http://a/announce\n udp://b:1/announce \n\n\nhttp://c/announce\n");
         assert_eq!(
             tiers,
-            vec![vec!["http://a/announce".to_string(), "udp://b:1/announce".to_string()], vec!["http://c/announce".to_string()]]
+            vec![
+                vec!["http://a/announce".to_string(), "udp://b:1/announce".to_string()],
+                vec!["http://c/announce".to_string()]
+            ]
         );
         assert!(tracker_tiers("\n\n").is_empty());
     }

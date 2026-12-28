@@ -14,7 +14,7 @@ cargo build --release --manifest-path app/Cargo.toml
 
 ## 安裝與開啟方式
 
-已經用 `packaging/linux/install.sh` 裝好（`~/.local/bin/qbt-rs`、應用程式選單、圖示，並設成 .torrent 與磁力連結的預設程式）。這部分會用你平常的資料資料夾（`~/.local/share/qbt-rs`）。
+已經用 `qbt-rs --install` 裝好（`~/.local/bin/qbt-rs`、應用程式選單、圖示，並設成 .torrent 與磁力連結的預設程式）。這部分會用你平常的資料資料夾（`~/.local/share/qbt-rs`）。
 
 - [ ] 應用程式選單（COSMIC 的應用程式庫）找得到「qbt-rs」，圖示是藍底的下載箭頭。
 - [ ] 從選單開啟：工作列上顯示同一個圖示（不是預設的齒輪或空白圖示）。
@@ -23,7 +23,7 @@ cargo build --release --manifest-path app/Cargo.toml
 - [ ] 在檔案管理員雙擊一個 .torrent 檔：qbt-rs 跳出新增對話框（qbt-rs 沒開的話先啟動）。檔名有中文或空白也可以。
 - [ ] 在瀏覽器點一個磁力連結：瀏覽器問要不要用 qbt-rs 開啟，同意後跳出新增對話框。
 - [ ] 介面鎖定時開啟 .torrent：先不顯示對話框，解鎖後才出現。
-- [ ] 終端機執行 `packaging/linux/install.sh --uninstall`，再執行 `packaging/linux/install.sh`：移除後選單裡消失，重新安裝後回來（資料都還在）。
+- [ ] 終端機執行 `qbt-rs --uninstall`，再執行 `target/release/qbt-rs --install`：移除後選單裡消失，重新安裝後回來（資料都還在）。
 
 ---
 

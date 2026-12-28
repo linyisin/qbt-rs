@@ -29,6 +29,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i8)]
 pub enum TorrentState {
+    /// qBittorrent 的狀態之一（還不知道），照原始碼保留；App 推算狀態時不會產生。
+    #[allow(dead_code)]
     Unknown = -1,
 
     ForcedDownloading = 0,
@@ -59,6 +61,7 @@ pub enum TorrentState {
 
 impl TorrentState {
     /// 全部 19 種狀態，依原始碼順序。
+    #[cfg(test)]
     pub const ALL: [TorrentState; 19] = [
         TorrentState::Unknown,
         TorrentState::ForcedDownloading,
@@ -105,10 +108,7 @@ impl TorrentState {
     /// 對應 `TorrentImpl::isUploading()`：做種中（不含已暫停的已完成 torrent）。
     pub fn is_uploading(self) -> bool {
         use TorrentState::*;
-        matches!(
-            self,
-            Uploading | StalledUploading | CheckingUploading | QueuedUploading | ForcedUploading
-        )
+        matches!(self, Uploading | StalledUploading | CheckingUploading | QueuedUploading | ForcedUploading)
     }
 
     /// 對應 `TorrentImpl::isCompleted()`：已下載完成（含暫停）。
@@ -116,12 +116,7 @@ impl TorrentState {
         use TorrentState::*;
         matches!(
             self,
-            Uploading
-                | StalledUploading
-                | CheckingUploading
-                | StoppedUploading
-                | QueuedUploading
-                | ForcedUploading
+            Uploading | StalledUploading | CheckingUploading | StoppedUploading | QueuedUploading | ForcedUploading
         )
     }
 
@@ -143,44 +138,18 @@ impl TorrentState {
 
     /// 對應 `TorrentFilter::Stalled` 的判斷。
     pub fn is_stalled(self) -> bool {
-        matches!(
-            self,
-            TorrentState::StalledUploading | TorrentState::StalledDownloading
-        )
-    }
-
-    /// 狀態本身是「已停止」的兩種。
-    /// 注意：qBittorrent 的 `isStopped()` 是獨立旗標（錯誤狀態的 torrent 也可能是已停止），
-    /// 篩選時要用 [`crate::model::TorrentSnapshot::stopped`]，不要用這個函式。
-    pub fn is_stopped_state(self) -> bool {
-        matches!(
-            self,
-            TorrentState::StoppedDownloading | TorrentState::StoppedUploading
-        )
+        matches!(self, TorrentState::StalledUploading | TorrentState::StalledDownloading)
     }
 
     pub fn is_queued(self) -> bool {
-        matches!(
-            self,
-            TorrentState::QueuedDownloading | TorrentState::QueuedUploading
-        )
+        matches!(self, TorrentState::QueuedDownloading | TorrentState::QueuedUploading)
     }
 
     /// 強制開始（狀態文字前面會加 `[F]`）。
+    #[cfg(test)]
     pub fn is_forced(self) -> bool {
         use TorrentState::*;
-        matches!(
-            self,
-            ForcedDownloading | ForcedDownloadingMetadata | ForcedUploading
-        )
-    }
-
-    /// 還在抓 metadata（磁力連結）。
-    pub fn is_metadata(self) -> bool {
-        matches!(
-            self,
-            TorrentState::DownloadingMetadata | TorrentState::ForcedDownloadingMetadata
-        )
+        matches!(self, ForcedDownloading | ForcedDownloadingMetadata | ForcedUploading)
     }
 }
 
@@ -319,14 +288,7 @@ mod tests {
     fn is_completed_matches_source() {
         assert_eq!(
             states_where(TorrentState::is_completed),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading,
-                StoppedUploading,
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading, StoppedUploading,]
         );
     }
 
@@ -338,10 +300,7 @@ mod tests {
             states_where(TorrentState::is_checking),
             vec![CheckingResumeData, CheckingUploading, CheckingDownloading]
         );
-        assert_eq!(
-            states_where(TorrentState::is_stalled),
-            vec![StalledDownloading, StalledUploading]
-        );
+        assert_eq!(states_where(TorrentState::is_stalled), vec![StalledDownloading, StalledUploading]);
         assert_eq!(
             states_where(TorrentState::is_forced),
             vec![ForcedDownloading, ForcedDownloadingMetadata, ForcedUploading]
@@ -362,26 +321,13 @@ mod tests {
     #[test]
     fn derive_priority_order() {
         // 檢查續傳資料優先於一切。
-        let all = StateInputs {
-            checking_resume_data: true,
-            moving: true,
-            missing_files: true,
-            has_error: true,
-            ..base()
-        };
+        let all =
+            StateInputs { checking_resume_data: true, moving: true, missing_files: true, has_error: true, ..base() };
         assert_eq!(derive_state(&all), CheckingResumeData);
         assert_eq!(derive_state(&StateInputs { checking_resume_data: false, ..all }), Moving);
+        assert_eq!(derive_state(&StateInputs { checking_resume_data: false, moving: false, ..all }), MissingFiles);
         assert_eq!(
-            derive_state(&StateInputs { checking_resume_data: false, moving: false, ..all }),
-            MissingFiles
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                checking_resume_data: false,
-                moving: false,
-                missing_files: false,
-                ..all
-            }),
+            derive_state(&StateInputs { checking_resume_data: false, moving: false, missing_files: false, ..all }),
             Error
         );
     }

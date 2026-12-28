@@ -68,7 +68,8 @@ pub fn parse_ip(text: &str) -> Option<IpAddr> {
     let text = text.trim();
     let parts: Vec<&str> = text.split('.').collect();
     if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
-        let octets: Option<Vec<u8>> = parts.iter().map(|p| p.parse::<u32>().ok().filter(|v| *v <= 255).map(|v| v as u8)).collect();
+        let octets: Option<Vec<u8>> =
+            parts.iter().map(|p| p.parse::<u32>().ok().filter(|v| *v <= 255).map(|v| v as u8)).collect();
         return octets.map(|o| IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], o[3])));
     }
     text.parse().ok()
@@ -95,7 +96,7 @@ pub fn parse_dat(text: &str) -> ParsedFilter {
         let ips = fields.next().unwrap_or_default();
         if let Some(level) = fields.next() {
             // 等級大於 127 的不封鎖（strtol：讀不到數字算 0）。
-            let digits: String = level.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = level.trim().chars().take_while(char::is_ascii_digit).collect();
             if digits.parse::<i64>().unwrap_or(0) > 127 {
                 continue;
             }
@@ -170,7 +171,8 @@ pub fn parse_p2b(bytes: &[u8]) -> ParsedFilter {
             }
             let Some(count) = take_u32(&mut rest) else { return out };
             for _ in 0..count {
-                let (Some(_name), Some(a), Some(b)) = (take_u32(&mut rest), take_u32(&mut rest), take_u32(&mut rest)) else {
+                let (Some(_name), Some(a), Some(b)) = (take_u32(&mut rest), take_u32(&mut rest), take_u32(&mut rest))
+                else {
                     break;
                 };
                 push(&mut out, a, b);
@@ -206,7 +208,11 @@ mod tests {
         let f = parse_dat(text);
         assert_eq!(
             f.ranges,
-            vec![ip("1.9.96.105")..=ip("1.9.96.110"), ip("3.0.0.0")..=ip("3.0.0.9"), ip("2001:db8::1")..=ip("2001:db8::ff")]
+            vec![
+                ip("1.9.96.105")..=ip("1.9.96.110"),
+                ip("3.0.0.0")..=ip("3.0.0.9"),
+                ip("2001:db8::1")..=ip("2001:db8::ff")
+            ]
         );
         assert_eq!(f.errors, 2);
     }

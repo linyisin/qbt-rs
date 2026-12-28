@@ -55,7 +55,13 @@ fn decode_png(bytes: &[u8]) -> Option<Rgba> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
+    // png 的記憶體上限不算輸出緩衝區：標頭寫多大就配多大。favicon 跟 DIB 一樣限制在 256×256，
+    // 先擋掉，才不會被一個宣稱幾萬像素寬的小檔案配出好幾 GB。
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let data = &buf[..info.buffer_size()];
     let pixels: Vec<[u8; 4]> = match info.color_type {
@@ -65,7 +71,11 @@ fn decode_png(bytes: &[u8]) -> Option<Rgba> {
         png::ColorType::Grayscale => data.iter().map(|g| [*g, *g, *g, 255]).collect(),
         png::ColorType::Indexed => return None, // EXPAND 之後不會出現
     };
-    (pixels.len() == (info.width * info.height) as usize).then_some(Rgba { width: info.width, height: info.height, pixels })
+    (pixels.len() == (info.width * info.height) as usize).then_some(Rgba {
+        width: info.width,
+        height: info.height,
+        pixels,
+    })
 }
 
 /// ICO 裡的 BMP（DIB）：BITMAPINFOHEADER 開頭，高度是 XOR＋AND 兩張圖的總高。支援 1／4／8／24／32 位元。
@@ -213,7 +223,8 @@ pub fn to_svg(image: &Rgba) -> String {
             continue;
         }
         let (x, y) = (i as u32 % image.width, i as u32 / image.width);
-        let _ = write!(svg, r##"<rect x="{x}" y="{y}" width="1" height="1" fill="#{:02x}{:02x}{:02x}""##, p[0], p[1], p[2]);
+        let _ =
+            write!(svg, r##"<rect x="{x}" y="{y}" width="1" height="1" fill="#{:02x}{:02x}{:02x}""##, p[0], p[1], p[2]);
         if p[3] < 255 {
             let _ = write!(svg, r#" fill-opacity="{:.3}""#, f32::from(p[3]) / 255.0);
         }
@@ -270,9 +281,39 @@ mod tests {
         ico
     }
 
+    /// PNG 區塊用的 CRC-32（IEEE）。
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for b in bytes {
+            crc ^= u32::from(*b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn png_claiming_huge_size_is_rejected_before_allocating() {
+        // 1×1 的 PNG，把 IHDR 的寬高改成 60000×60000（解出來要 14 GB），CRC 重算，檔案還是幾十 bytes。
+        let mut png = png_bytes(1, 1, [0, 0, 0, 255]);
+        png[16..20].copy_from_slice(&60_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&60_000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(png.len() < 200);
+        assert!(decode(&png).is_none());
+        // 同一個大小但在上限內的照常解。
+        assert!(decode(&png_bytes(256, 256, [1, 1, 1, 255])).is_some());
+        assert!(decode(&png_bytes(257, 1, [1, 1, 1, 255])).is_none());
+    }
+
     #[test]
     fn favicon_url_uses_scheme_and_host() {
-        assert_eq!(favicon_url("https://news.example.org/a/rss.xml?x=1").as_deref(), Some("https://news.example.org/favicon.ico"));
+        assert_eq!(
+            favicon_url("https://news.example.org/a/rss.xml?x=1").as_deref(),
+            Some("https://news.example.org/favicon.ico")
+        );
         assert_eq!(favicon_url("ftp://x/rss"), None);
     }
 

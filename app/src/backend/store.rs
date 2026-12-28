@@ -242,6 +242,7 @@ impl MetadataStore {
     }
 
     /// 只在記憶體裡的資料庫（測試用）。
+    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory().map_err(db_error)?)
     }
@@ -483,7 +484,9 @@ impl MetadataStore {
     /// 新增分類（「父/子」會一併建立父分類，同 qBittorrent）。
     pub fn create_category(&mut self, name: &str) -> Result<()> {
         for category in with_parents(name) {
-            self.conn.execute("INSERT OR IGNORE INTO categories (name) VALUES (?1)", params![category]).map_err(db_error)?;
+            self.conn
+                .execute("INSERT OR IGNORE INTO categories (name) VALUES (?1)", params![category])
+                .map_err(db_error)?;
         }
         Ok(())
     }
@@ -494,9 +497,13 @@ impl MetadataStore {
         let prefix = format!("{name}/%");
         let parent = parent_category(name);
         let tx = self.conn.transaction().map_err(db_error)?;
-        tx.execute("DELETE FROM categories WHERE name = ?1 OR name LIKE ?2", params![name, prefix]).map_err(db_error)?;
-        tx.execute("UPDATE torrents SET category = ?3 WHERE category = ?1 OR category LIKE ?2", params![name, prefix, parent])
+        tx.execute("DELETE FROM categories WHERE name = ?1 OR name LIKE ?2", params![name, prefix])
             .map_err(db_error)?;
+        tx.execute(
+            "UPDATE torrents SET category = ?3 WHERE category = ?1 OR category LIKE ?2",
+            params![name, prefix, parent],
+        )
+        .map_err(db_error)?;
         tx.commit().map_err(db_error)
     }
 
@@ -641,7 +648,10 @@ mod tests {
             },
             last_activity: Some(1_763_000_100),
             move_on_finish: Some("/資料/完成".into()),
-            trackers: Some(vec!["udp://tracker.example.org:6969/announce".into(), "https://t.example.net/announce".into()]),
+            trackers: Some(vec![
+                "udp://tracker.example.org:6969/announce".into(),
+                "https://t.example.net/announce".into(),
+            ]),
             dht_disabled: true,
             pex_disabled: false,
             lsd_disabled: true,
@@ -694,7 +704,11 @@ mod tests {
         assert_eq!(store.load_all().unwrap()[HASH].category, "影片");
         store.save(HASH, &meta()).unwrap();
         store.remove_category("影片").unwrap();
-        assert_eq!(store.categories().unwrap(), vec!["影片短片"], "只刪「影片」與「影片/…」，不刪名稱開頭相同的其他分類");
+        assert_eq!(
+            store.categories().unwrap(),
+            vec!["影片短片"],
+            "只刪「影片」與「影片/…」，不刪名稱開頭相同的其他分類"
+        );
         assert_eq!(store.load_all().unwrap()[HASH].category, "", "沒有父分類：未分類");
     }
 
@@ -766,7 +780,7 @@ mod tests {
         let old = store.load_all().unwrap()[HASH].clone();
         assert_eq!(old.category, "舊分類", "升級不能弄丟原本的資料");
         assert_eq!(old.user_stopped, None, "舊資料還不知道是不是使用者停止的");
-        assert_eq!((old.queue_position, old.forced, old.file_priorities.clone()), (None, false, None));
+        assert_eq!((old.queue_position, old.forced, old.file_priorities), (None, false, None));
         store.save_queue_positions(&[(HASH.to_string(), Some(7))]).unwrap();
         assert_eq!(store.load_all().unwrap()[HASH].queue_position, Some(7));
         let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();

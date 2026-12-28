@@ -150,10 +150,7 @@ impl canvas::Program<Message> for SpeedChart {
             Point::new(x, y)
         };
         if self.samples.len() >= 2 {
-            for (pick, color, dashed) in [
-                (0usize, t.download().icon, false),
-                (1usize, t.upload().icon, true),
-            ] {
+            for (pick, color, dashed) in [(0usize, t.download().icon, false), (1usize, t.upload().icon, true)] {
                 let path = Path::new(|b| {
                     for (i, sample) in self.samples.iter().enumerate() {
                         let value = if pick == 0 { sample.0 } else { sample.1 };

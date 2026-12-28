@@ -49,20 +49,20 @@ cargo run -- --backend mock --mock-count 5000 --theme light   # 介面開發用�
 
 ```
 cargo build --release --manifest-path app/Cargo.toml
-packaging/linux/install.sh               # 安裝，並設成 .torrent 與磁力連結的預設程式
-packaging/linux/install.sh --no-default  # 安裝，但不改預設程式
-packaging/linux/install.sh --uninstall   # 移除（下載的檔案與資料都保留）
+target/release/qbt-rs --install                # 安裝，並設成 .torrent 與磁力連結的預設程式
+target/release/qbt-rs --install --no-default   # 安裝，但不改預設程式
+qbt-rs --uninstall                             # 移除（下載的檔案與資料都保留）
 ```
 
 會裝上：
 
 - `~/.local/bin/qbt-rs`；
 - 應用程式選單項目 `~/.local/share/applications/qbt-rs.desktop`（欄位照 qBittorrent 的 .desktop 檔，`Exec` 用安裝後的完整路徑）；
-- 圖示 `~/.local/share/icons/hicolor/<n>x<n>/apps/qbt-rs.png`（16～256 px，由 `qbt-rs --export-icons` 用和視窗、通知區域同一份程式畫出）。
+- 圖示 `~/.local/share/icons/hicolor/<n>x<n>/apps/qbt-rs.png`（16～256 px，和視窗、通知區域的圖示是同一份程式畫的）。
 
 視窗的 app_id（Wayland）／WM_CLASS（X11）是 `qbt-rs`，和 .desktop 檔同名，工作列才認得出是哪個程式。檔案管理員用 `file://` 網址傳來的檔案會轉成本機路徑（同 qBittorrent）。
 
-更新時重新建置後再執行一次 `install.sh` 就好；qbt-rs 正在執行也可以裝，重新開啟後就是新版。Windows、macOS 還沒有安裝方式。
+安裝的是執行 `--install` 的那個執行檔，裝到哪裡可以用 `PREFIX`、`XDG_DATA_HOME`、`XDG_CONFIG_HOME` 改。預設程式直接寫進 `~/.config/mimeapps.list`（freedesktop 規格），移除時只拿掉 qbt-rs 的項目。更新時重新建置後再執行一次 `target/release/qbt-rs --install` 就好；qbt-rs 正在執行也可以裝，重新開啟後就是新版。Windows、macOS 還沒有安裝方式。
 
 除錯用的啟動參數可以直接截圖檢查畫面，例如
 `cargo run -- --theme dark --select 0 --tab peers --menu view --screenshot out.png`

@@ -108,16 +108,12 @@ pub async fn update(data_dir: PathBuf, current_epoch: Option<u64>) -> Result<Opt
             format!("{url}: {}", response.status()),
         ));
     }
-    if response.content_length().is_some_and(|len| len as usize > MAX_DOWNLOAD_SIZE) {
-        return Err(fail("下載的 IP 地理位置資料庫大小不對，已經略過", url));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| fail("IP 地理位置資料庫下載到一半中斷了，下次啟動時會再試一次", e.to_string()))?;
-    if bytes.len() > MAX_DOWNLOAD_SIZE {
-        return Err(fail("下載的 IP 地理位置資料庫大小不對，已經略過", url));
-    }
+    let bytes = crate::net::read_limited(response, MAX_DOWNLOAD_SIZE).await.map_err(|e| match e {
+        crate::net::ReadError::TooLarge => fail("下載的 IP 地理位置資料庫大小不對，已經略過", url.clone()),
+        crate::net::ReadError::Interrupted(detail) => {
+            fail("IP 地理位置資料庫下載到一半中斷了，下次啟動時會再試一次", detail)
+        }
+    })?;
     // 解壓縮、解析、存檔都是 CPU／磁碟工作，不佔 iced 的執行緒。
     tokio::task::spawn_blocking(move || install(&data_dir, &bytes, current_epoch))
         .await
@@ -221,7 +217,15 @@ mod tests {
         println!("type={} build_epoch={}", db.database_type, db.build_epoch);
         assert_eq!(db.database_type, "DBIP-Country-Lite");
         let look = |ip: &str| db.lookup(ip.parse().unwrap());
-        for ip in ["8.8.8.8", "168.95.1.1", "202.12.27.33", "2001:4860:4860::8888", "1.1.1.1", "192.168.1.1", "::ffff:168.95.1.1"] {
+        for ip in [
+            "8.8.8.8",
+            "168.95.1.1",
+            "202.12.27.33",
+            "2001:4860:4860::8888",
+            "1.1.1.1",
+            "192.168.1.1",
+            "::ffff:168.95.1.1",
+        ] {
             println!("{ip} → {:?} {:?}", look(ip), look(ip).as_deref().and_then(country_name));
         }
         // Google 的公共 DNS 在美國；中華電信 HiNet 的 DNS 在台灣；M 根伺服器（WIDE）在日本。
@@ -266,7 +270,8 @@ mod tests {
                     std::net::Ipv4Addr::from(x as u32).into()
                 } else {
                     // 2000::/3 的全球單播位址。
-                    std::net::Ipv6Addr::from(((x as u128) << 64 | u128::from(x.rotate_left(29))) >> 3 | (1u128 << 125)).into()
+                    std::net::Ipv6Addr::from(((x as u128) << 64 | u128::from(x.rotate_left(29))) >> 3 | (1u128 << 125))
+                        .into()
                 };
                 lines.push_str(&format!("{ip} {}\n", db.lookup(ip).unwrap_or_else(|| "-".into())));
             }

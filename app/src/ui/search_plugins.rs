@@ -34,10 +34,14 @@ pub fn view<'a>(app: &'a App, dialog: &'a PluginDialog) -> Element<'a, Message> 
                 .size(size::ICON)
                 .style(theme::check),
             column![
-                row![label(plugin.full_name.clone()).font(theme::FONT_UI_MEDIUM), small(format!("版本 {}", plugin.version)).style(theme::text_secondary)]
-                    .spacing(size::SPACE_2)
-                    .align_y(Alignment::Center),
-                small(format!("{}・分類：{}", plugin.url, categories_text(&plugin.categories))).style(theme::text_secondary),
+                row![
+                    label(plugin.full_name.clone()).font(theme::FONT_UI_MEDIUM),
+                    small(format!("版本 {}", plugin.version)).style(theme::text_secondary)
+                ]
+                .spacing(size::SPACE_2)
+                .align_y(Alignment::Center),
+                small(format!("{}・分類：{}", plugin.url, categories_text(&plugin.categories)))
+                    .style(theme::text_secondary),
             ]
             .spacing(2.0)
             .width(Length::Fill),
@@ -47,7 +51,8 @@ pub fn view<'a>(app: &'a App, dialog: &'a PluginDialog) -> Element<'a, Message> 
         .align_y(Alignment::Center);
         let state = if plugin.enabled { "已啟用" } else { "已停用" };
         // 鍵盤游標所在的外掛：選取底色＋accent 框。
-        let row = container(line).padding([size::SPACE_1, size::SPACE_1]).style(theme::cursor_row(index == dialog.cursor));
+        let row =
+            container(line).padding([size::SPACE_1, size::SPACE_1]).style(theme::cursor_row(index == dialog.cursor));
         list = list.push(tip(row, format!("勾選表示啟用（目前{state}）"), tooltip::Position::Top));
     }
 
@@ -76,16 +81,22 @@ pub fn view<'a>(app: &'a App, dialog: &'a PluginDialog) -> Element<'a, Message> 
     match &dialog.message {
         Some(Ok(text)) => {
             install = install.push(
-                row![icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)), small(text.clone()).style(theme::status_text(StatusGroup::Seeding))]
-                    .spacing(size::SPACE_1)
-                    .align_y(Alignment::Center),
+                row![
+                    icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)),
+                    small(text.clone()).style(theme::status_text(StatusGroup::Seeding))
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
             );
         }
         Some(Err(text)) => {
             install = install.push(
-                row![icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)), small(text.clone()).style(theme::status_text(StatusGroup::Error))]
-                    .spacing(size::SPACE_1)
-                    .align_y(Alignment::Center),
+                row![
+                    icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                    small(text.clone()).style(theme::status_text(StatusGroup::Error))
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
             );
         }
         None => {}
@@ -115,5 +126,10 @@ pub fn view<'a>(app: &'a App, dialog: &'a PluginDialog) -> Element<'a, Message> 
     ]
     .spacing(size::SPACE_3);
 
-    frame_sized("搜尋外掛", content.into(), vec![primary_button("關閉", Some(Message::CloseDialog))], size::SEARCH_PLUGINS_WIDTH)
+    frame_sized(
+        "搜尋外掛",
+        content.into(),
+        vec![primary_button("關閉", Some(Message::CloseDialog))],
+        size::SEARCH_PLUGINS_WIDTH,
+    )
 }

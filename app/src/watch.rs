@@ -92,10 +92,10 @@ pub fn from_json(text: &str) -> Vec<WatchedFolder> {
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(text) else { return Vec::new() };
     let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(|s| s.as_str()).unwrap_or_default().to_string();
     list.iter()
-        .filter(|v| v.get("path").is_some_and(|p| p.is_string()))
+        .filter(|v| v.get("path").is_some_and(serde_json::Value::is_string))
         .map(|v| WatchedFolder {
             path: text(v, "path"),
-            recursive: v.get("recursive").and_then(|b| b.as_bool()).unwrap_or(false),
+            recursive: v.get("recursive").and_then(serde_json::Value::as_bool).unwrap_or(false),
             save_path: text(v, "save_path"),
             category: text(v, "category"),
         })
@@ -114,20 +114,32 @@ pub fn check(folders: &[WatchedFolder], i: usize) -> Result<(), crate::backend::
     if let Some(f) = folders.get(i) {
         let path = f.path.trim();
         if path.is_empty() {
-            return Err(BackendError::new("有一個監視的資料夾沒有填路徑", "請輸入資料夾的完整路徑，或按「移除」刪掉這一列"));
+            return Err(BackendError::new(
+                "有一個監視的資料夾沒有填路徑",
+                "請輸入資料夾的完整路徑，或按「移除」刪掉這一列",
+            ));
         }
         if !Path::new(path).is_absolute() {
-            return Err(BackendError::new(format!("監視的資料夾「{path}」不是完整路徑"), "請輸入從根目錄開始的路徑，例如 /home/使用者/torrents"));
+            return Err(BackendError::new(
+                format!("監視的資料夾「{path}」不是完整路徑"),
+                "請輸入從根目錄開始的路徑，例如 /home/使用者/torrents",
+            ));
         }
         if folders[..i].iter().any(|g| Path::new(g.path.trim()) == Path::new(path)) {
-            return Err(BackendError::new(format!("資料夾「{path}」重複了"), "同一個資料夾只要監視一次，請刪掉重複的那一列"));
+            return Err(BackendError::new(
+                format!("資料夾「{path}」重複了"),
+                "同一個資料夾只要監視一次，請刪掉重複的那一列",
+            ));
         }
         if !Path::new(path).is_dir() {
             return Err(BackendError::new(format!("找不到資料夾「{path}」"), "請確認路徑正確，或先建立這個資料夾"));
         }
         let save = f.save_path.trim();
         if !save.is_empty() && !Path::new(save).is_absolute() {
-            return Err(BackendError::new(format!("「{path}」的儲存路徑不是完整路徑"), "請輸入從根目錄開始的路徑，或留空使用預設儲存路徑"));
+            return Err(BackendError::new(
+                format!("「{path}」的儲存路徑不是完整路徑"),
+                "請輸入從根目錄開始的路徑，或留空使用預設儲存路徑",
+            ));
         }
     }
     Ok(())
@@ -209,7 +221,11 @@ fn process_folder(
                 Some(text) => {
                     for line in String::from_utf8_lossy(&text).lines().map(str::trim).filter(|l| !l.is_empty()) {
                         if line.to_ascii_lowercase().starts_with("magnet:?") {
-                            found.push(Found::Magnet { link: line.to_string(), save_path: save_path.clone(), category: category.clone() });
+                            found.push(Found::Magnet {
+                                link: line.to_string(),
+                                save_path: save_path.clone(),
+                                category: category.clone(),
+                            });
                         } else {
                             log.push(format!("「{}」裡有一行不是磁力連結：{line}", file.display()));
                         }
@@ -288,13 +304,17 @@ pub(crate) mod tests {
     }
 
     fn folder(path: &Path, recursive: bool) -> WatchedFolder {
-        WatchedFolder { path: path.display().to_string(), recursive, save_path: String::new(), category: "監視".into() }
+        WatchedFolder {
+            path: path.display().to_string(), recursive, save_path: String::new(), category: "監視".into()
+        }
     }
 
     #[test]
     fn json_round_trip() {
         let folders = vec![
-            WatchedFolder { path: "/監視".into(), recursive: true, save_path: "/存放".into(), category: "影片".into() },
+            WatchedFolder {
+                path: "/監視".into(), recursive: true, save_path: "/存放".into(), category: "影片".into()
+            },
             WatchedFolder::new("/另一個"),
         ];
         assert_eq!(from_json(&to_json(&folders)), folders);
@@ -320,7 +340,11 @@ pub(crate) mod tests {
     fn torrents_and_magnets_are_added_and_removed() {
         let dir = temp("basic");
         std::fs::write(dir.0.join("影片.torrent"), torrent_bytes()).unwrap();
-        std::fs::write(dir.0.join("連結.magnet"), "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\n\n不是連結\nMAGNET:?xt=urn:btih:abc\n").unwrap();
+        std::fs::write(
+            dir.0.join("連結.magnet"),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\n\n不是連結\nMAGNET:?xt=urn:btih:abc\n",
+        )
+        .unwrap();
         std::fs::write(dir.0.join("說明.txt"), "略過").unwrap();
         let mut state = WatchState::default();
         let (found, log) = scan(&[folder(&dir.0, false)], "/下載", &mut state);

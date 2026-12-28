@@ -1,31 +1,28 @@
 // qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// 還沒用到的程式碼（2026-11-17 共 21 處）大多是只有單元測試用的輔助函式，或里程碑 5 才會用到的
-// 模型（佇列、強制開始等狀態判斷）。之後逐一改成 `#[cfg(test)]` 或刪掉，再移除這一行。
-#![allow(dead_code)]
-
 mod app;
+mod autorun;
 mod backend;
+mod file_logger;
 mod format;
 mod geoip;
+mod install;
 mod instance;
-mod autorun;
-mod log;
-mod file_logger;
-mod password;
-mod power;
-mod watch;
-mod mail;
 mod ip_filter;
-mod ui_state;
+mod log;
+mod mail;
 mod model;
 mod net;
+mod password;
+mod power;
 mod rss;
 mod search;
 mod theme;
 mod tray;
 mod ui;
+mod ui_state;
+mod watch;
 
 use std::path::PathBuf;
 
@@ -67,7 +64,11 @@ const USAGE: &str = "\
   --settings-page <behavior|downloads|connection|speed|bittorrent|rss|search|advanced>
                           設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
-  --export-icons <資料夾> 把應用程式圖示寫成 PNG（<資料夾>/<n>x<n>/apps/qbt-rs.png，安裝腳本用）後結束
+  --export-icons <資料夾> 把應用程式圖示寫成 PNG（<資料夾>/<n>x<n>/apps/qbt-rs.png）後結束
+  --install [--no-default]
+                          （Linux）把這個執行檔裝到 ~/.local（不需要 sudo），加上應用程式選單項目與圖示，
+                          並設成 .torrent 檔與磁力連結的預設程式（--no-default 不改預設程式）
+  --uninstall             （Linux）移除安裝的檔案（下載的檔案與 qbt-rs 的資料都保留）
   -h, --help              顯示這段說明";
 
 /// 目前選項裡的引擎設定；還沒有就用平台預設值。
@@ -80,8 +81,11 @@ fn engine_config(options: &Options) -> EngineConfig {
 
 /// 解析啟動參數。錯誤訊息寫成「發生什麼事＋怎麼處理」。
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut options =
-        Options { backend: BackendChoice::Librqbit(EngineConfig::platform_default()), tray: true, ..Options::default() };
+    let mut options = Options {
+        backend: BackendChoice::Librqbit(EngineConfig::platform_default()),
+        tray: true,
+        ..Options::default()
+    };
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         if flag == "-h" || flag == "--help" {
@@ -145,7 +149,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     .split_once(['x', 'X'])
                     .and_then(|(w, h)| Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?)))
                     .filter(|(w, h)| *w >= 320.0 && *h >= 240.0);
-                let (w, h) = parsed.ok_or_else(|| format!("視窗大小「{raw}」格式不對，請寫成「寬x高」，例如 1280x800（最小 320x240）"))?;
+                let (w, h) = parsed.ok_or_else(|| {
+                    format!("視窗大小「{raw}」格式不對，請寫成「寬x高」，例如 1280x800（最小 320x240）")
+                })?;
                 options.window_size = Some(Size::new(w, h));
             }
             "--select" => {
@@ -275,11 +281,38 @@ fn export_icons_request(args: &[String]) -> Option<Result<std::path::PathBuf, St
     )
 }
 
+/// `--install`／`--uninstall`：安裝或移除就結束（不開視窗、不啟動引擎）。
+fn run_install(request: Result<install::Action, String>) -> Result<Vec<String>, String> {
+    if !cfg!(target_os = "linux") {
+        return Err("目前只有 Linux 能用 --install／--uninstall；其他系統請直接執行 qbt-rs".to_string());
+    }
+    let action = request?;
+    let paths = install::Paths::from_env(|k| std::env::var(k).ok())?;
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("找不到正在執行的 qbt-rs 在哪裡（{e}），請用完整路徑執行 qbt-rs --install"))?;
+    install::run(action, &paths, &exe)
+}
+
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(request) = install::request(&args) {
+        match run_install(request) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            Err(message) => {
+                eprintln!("qbt-rs 安裝：{message}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(request) = export_icons_request(&args) {
         let result = request.and_then(|dir| {
-            tray::export_icons(&dir).map_err(|e| format!("無法寫入圖示到「{}」（{e}），請確認資料夾有寫入權限", dir.display()))
+            tray::export_icons(&dir)
+                .map_err(|e| format!("無法寫入圖示到「{}」（{e}），請確認資料夾有寫入權限", dir.display()))
         });
         match result {
             Ok(files) => {
@@ -344,7 +377,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Option<Options>, String> {
-        parse_args(args.iter().map(|s| s.to_string()))
+        parse_args(args.iter().map(std::string::ToString::to_string))
     }
 
     #[test]
@@ -360,8 +393,20 @@ mod tests {
     #[test]
     fn parses_every_option() {
         let options = parse(&[
-            "--mock-count", "5000", "--seed", "7", "--theme", "light", "--size", "1440x900", "--select", "3", "--tab",
-            "peers", "--screenshot", "out.png",
+            "--mock-count",
+            "5000",
+            "--seed",
+            "7",
+            "--theme",
+            "light",
+            "--size",
+            "1440x900",
+            "--select",
+            "3",
+            "--tab",
+            "peers",
+            "--screenshot",
+            "out.png",
         ])
         .unwrap()
         .unwrap();
@@ -388,7 +433,7 @@ mod tests {
 
     #[test]
     fn export_icons_option() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let args = |a: &[&str]| a.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
         assert!(export_icons_request(&args(&["a.torrent"])).is_none());
         assert!(export_icons_request(&args(&["--export-icons"])).unwrap().is_err());
         let dir = std::env::temp_dir().join(format!("qbt-icons-{}", std::process::id()));
@@ -406,7 +451,8 @@ mod tests {
 
     #[test]
     fn positional_arguments_are_torrents_to_add() {
-        let options = parse(&["--no-upnp", "a.torrent", "magnet:?xt=urn:btih:abc", "--no-dht", "--no-lsd"]).unwrap().unwrap();
+        let options =
+            parse(&["--no-upnp", "a.torrent", "magnet:?xt=urn:btih:abc", "--no-dht", "--no-lsd"]).unwrap().unwrap();
         assert_eq!(options.add, vec!["a.torrent", "magnet:?xt=urn:btih:abc"]);
         let BackendChoice::Librqbit(config) = options.backend else { panic!("要是 librqbit") };
         assert!(!config.upnp && !config.dht && !config.lsd);
@@ -414,7 +460,8 @@ mod tests {
 
     #[test]
     fn engine_options() {
-        let options = parse(&["--download-dir", "/tmp/dl", "--data-dir", "/tmp/data", "--port", "51413"]).unwrap().unwrap();
+        let options =
+            parse(&["--download-dir", "/tmp/dl", "--data-dir", "/tmp/data", "--port", "51413"]).unwrap().unwrap();
         let BackendChoice::Librqbit(config) = options.backend else { panic!("要是 librqbit") };
         assert_eq!(config.download_dir, PathBuf::from("/tmp/dl"));
         assert_eq!(config.data_dir, PathBuf::from("/tmp/data"));

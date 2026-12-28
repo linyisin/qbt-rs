@@ -215,11 +215,8 @@ impl Rss {
     pub fn due_feeds(&mut self, now: i64) -> Vec<(String, String)> {
         let delay = i64::from(self.settings.fetch_delay_secs) * 1000;
         let mut due = Vec::new();
-        let candidates: Vec<(String, String, i64)> = self
-            .session
-            .feeds()
-            .map(|(_, f)| (f.uid.clone(), f.url.clone(), self.interval_ms(f)))
-            .collect();
+        let candidates: Vec<(String, String, i64)> =
+            self.session.feeds().map(|(_, f)| (f.uid.clone(), f.url.clone(), self.interval_ms(f))).collect();
         for (uid, url, interval) in candidates {
             if self.in_flight.contains(&uid) {
                 continue;
@@ -269,7 +266,10 @@ impl Rss {
             Ok(data) => data,
             Err(error) => {
                 // 同 qBittorrent `Feed::handleDownloadFinished`。
-                crate::log::log_msg(format!("無法下載 RSS feed「{feed_url}」：{}", error.message), crate::log::MsgType::Warning);
+                crate::log::log_msg(
+                    format!("無法下載 RSS feed「{feed_url}」：{}", error.message),
+                    crate::log::MsgType::Warning,
+                );
                 self.session.fail(uid, error.message);
                 return (Vec::new(), None);
             }
@@ -514,7 +514,10 @@ impl Rss {
     pub fn move_to_folder(&mut self, path: &str, folder: &str) -> Result<String, BackendError> {
         let folder = folder.trim().trim_matches(session::SEPARATOR);
         if !folder.is_empty() && !self.session.is_folder(folder) {
-            return Err(BackendError::new(format!("沒有「{folder}」這個資料夾"), "請從清單裡選一個資料夾，或先新增資料夾"));
+            return Err(BackendError::new(
+                format!("沒有「{folder}」這個資料夾"),
+                "請從清單裡選一個資料夾，或先新增資料夾",
+            ));
         }
         let dest = session::join_path(folder, session::relative_name(path));
         self.session.move_item(path, &dest).map_err(|e| BackendError::new(e, "請換一個資料夾"))?;
@@ -524,8 +527,12 @@ impl Rss {
 
     /// 所有資料夾的路徑（依名稱）；根資料夾是空字串。
     pub fn folders(&self) -> Vec<String> {
-        let mut folders: Vec<String> =
-            self.session.items().filter(|(_, n)| matches!(n, session::Node::Folder)).map(|(p, _)| p.to_string()).collect();
+        let mut folders: Vec<String> = self
+            .session
+            .items()
+            .filter(|(_, n)| matches!(n, session::Node::Folder))
+            .map(|(p, _)| p.to_string())
+            .collect();
         folders.retain(|p| !p.is_empty());
         folders.sort();
         folders
@@ -585,7 +592,12 @@ impl Rss {
                     ("Sintel.2010.1080p", "<p>一位少女尋找她的小龍。</p>"),
                 ],
             ),
-            ("播客", "https://podcast.example/feed", "每週科技播客", &[("S03E12 開源授權入門", "本集談 GPL 與 Apache。")]),
+            (
+                "播客",
+                "https://podcast.example/feed",
+                "每週科技播客",
+                &[("S03E12 開源授權入門", "本集談 GPL 與 Apache。")],
+            ),
         ];
         let _ = rss.session.add_folder("影音");
         for (i, (name, url, title, articles)) in samples.iter().enumerate() {
@@ -635,7 +647,9 @@ mod tests {
     fn feed_xml(items: &[(&str, &str)]) -> Vec<u8> {
         let mut s = String::from("<rss><channel><title>番劇</title>");
         for (title, url) in items {
-            s.push_str(&format!("<item><title>{title}</title><link>{url}</link><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>"));
+            s.push_str(&format!(
+                "<item><title>{title}</title><link>{url}</link><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>"
+            ));
         }
         s.push_str("</channel></rss>");
         s.into_bytes()
@@ -680,7 +694,7 @@ mod tests {
 
         // 自動下載關閉：只更新文章。
         let xml = feed_xml(&[("Show S01E01", "magnet:?xt=urn:btih:1"), ("Other", "magnet:?xt=urn:btih:2")]);
-        let (adds, _) = rss.on_fetched(&uid, Ok(xml.clone()), NOW);
+        let (adds, _) = rss.on_fetched(&uid, Ok(xml), NOW);
         assert!(adds.is_empty());
         assert_eq!(rss.session.path_of(&uid), Some("番劇"), "名稱改成標題");
         assert_eq!(rss.unread_count(), 2);
@@ -696,7 +710,8 @@ mod tests {
         // 下載失敗：記下錯誤，下次再試。
         rss.request_refresh("");
         let _ = rss.due_feeds(NOW + 60_000);
-        let (adds, _) = rss.on_fetched(&uid, Err(fetch::FetchError { message: "連不上".into(), detail: String::new() }), NOW);
+        let (adds, _) =
+            rss.on_fetched(&uid, Err(fetch::FetchError { message: "連不上".into(), detail: String::new() }), NOW);
         assert!(adds.is_empty());
         assert_eq!(rss.session.feed(&uid).unwrap().error.as_deref(), Some("連不上"));
     }

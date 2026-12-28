@@ -88,7 +88,7 @@ impl Default for RssSettings {
             max_articles: 50,
             auto_download: false,
             download_repacks: true,
-            smart_filters: DEFAULT_SMART_FILTERS.iter().map(|s| s.to_string()).collect(),
+            smart_filters: DEFAULT_SMART_FILTERS.iter().map(std::string::ToString::to_string).collect(),
         }
     }
 }
