@@ -701,11 +701,9 @@ pub enum Command {
     QueueBottom(Vec<TorrentId>),
     Add(AddRequest),
     RemoveCategory(String),
-    // TODO：側欄標籤的右鍵選單（qBittorrent `TagFilterWidget`：新增標籤、移除標籤）還沒做；
-    // 兩個後端都已經支援，接上選單後拿掉這個 allow。
-    #[allow(dead_code)]
+    /// 只建立標籤，不套用到 torrent（側欄標籤選單的「新增標籤…」）。
     CreateTag(String),
-    #[allow(dead_code)]
+    /// 移除標籤，也從所有 torrent 上拿掉。
     RemoveTag(String),
     /// 全域下載限速（bytes/s）；0 表示不限。
     SetGlobalDownloadLimit(u64),

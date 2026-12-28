@@ -6,6 +6,7 @@
 
 | 名稱 | 做種端 | 下載端 | 加入方式 |
 |---|---|---|---|
+| `only-some-files-lt-to-rqbit` | libtorrent | rqbit | v1 .torrent，只選部分檔案（`-r`）：選的檔案逐 byte 相同、沒選的檔案不存在、有 `.<info hash>.parts` |
 | `v2-lt-to-rqbit` | libtorrent | rqbit | 純 v2 .torrent |
 | `v2-lt-to-rqbit-magnet` | libtorrent | rqbit | 純 v2 磁力連結（`btmh`）：rqbit 用 ut_metadata 取得 metadata（SHA-256 檢查），再用雜湊請求取得 piece layers |
 | `v2-rqbit-to-lt` | rqbit | libtorrent | 純 v2 .torrent |
@@ -71,3 +72,7 @@ cargo build --manifest-path rqbit/Cargo.toml -p rqbit --no-default-features --fe
 - rqbit 當下載端時，純 v2 torrent 每個檔案最後一個區塊的請求長度只到檔案結尾（同 libtorrent 的 `piece_size_for_req`），只有填充的區塊不再請求、直接補 0。
 - 新增 `v2-lt-to-rqbit-magnet`：rqbit 支援純 v2 磁力連結。
 - rqbit 製作的 v1、v2、混合 torrent 也交給 libtorrent 載入並檢查檔案，三種都通過（`cargo test -p librqbit -- --ignored write_torrents_for_interop` 產生 torrent，再用 libtorrent 的 `torrent_info` 加入、等它檢查完成）。
+
+## 2026-12-29 結果（libtorrent 2.1.1）
+
+八個情境全部通過。新增 `only-some-files-lt-to-rqbit`：fork 照 libtorrent 不建立沒選的檔案之後（`storage/filesystem/part_file.rs`），確認只選部分檔案時，選的檔案逐 byte 相同、沒選的檔案不存在，邊界 piece 的資料在 `.<info hash>.parts`。

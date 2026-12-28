@@ -10,6 +10,8 @@
 //   選單項目 $XDG_DATA_HOME/applications/qbt-rs.desktop（XDG_DATA_HOME 預設 ~/.local/share）
 //   圖示     $XDG_DATA_HOME/icons/hicolor/<n>x<n>/apps/qbt-rs.png（16～256 px，由程式自己畫）
 //   預設程式 $XDG_CONFIG_HOME/mimeapps.list（XDG_CONFIG_HOME 預設 ~/.config）
+//   授權文件 $XDG_DATA_HOME/doc/qbt-rs/{LICENSE,NOTICE,THIRD_PARTY_LICENSES.md}（內嵌在執行檔裡，
+//            執行檔不管被複製到哪裡都帶著它們；GPL 與相依套件的授權都要求散布時附上）
 
 use std::{
     io::ErrorKind,
@@ -23,6 +25,12 @@ const DESKTOP: &str = "qbt-rs.desktop";
 const MIME_TYPES: [&str; 2] = ["application/x-bittorrent", "x-scheme-handler/magnet"];
 /// 選單項目的範本：欄位照 qBittorrent 的 .desktop 檔，Exec 在安裝時換成完整路徑。
 const DESKTOP_TEMPLATE: &str = include_str!("../../packaging/linux/qbt-rs.desktop");
+/// 授權文件（檔名、內容）。
+const DOCS: [(&str, &str); 3] = [
+    ("LICENSE", include_str!("../../LICENSE")),
+    ("NOTICE", include_str!("../../NOTICE")),
+    ("THIRD_PARTY_LICENSES.md", include_str!("../../THIRD_PARTY_LICENSES.md")),
+];
 
 /// 安裝要做什麼。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +65,8 @@ pub struct Paths {
     pub app_dir: PathBuf,
     pub icon_dir: PathBuf,
     pub config_dir: PathBuf,
+    /// 授權文件。
+    pub doc_dir: PathBuf,
     /// qbt-rs 的資料（只用在說明文字）。
     pub data_dir: PathBuf,
 }
@@ -73,6 +83,7 @@ impl Paths {
             app_dir: data.join("applications"),
             icon_dir: data.join("icons/hicolor"),
             config_dir: var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+            doc_dir: data.join("doc/qbt-rs"),
             data_dir: data.join("qbt-rs"),
         })
     }
@@ -108,6 +119,11 @@ fn install(paths: &Paths, exe: &Path, set_default: bool) -> Result<Vec<String>, 
     write_file(&desktop, entry.as_bytes())?;
     said.push(format!("選單項目：{}", desktop.display()));
 
+    for (name, text) in DOCS {
+        write_file(&paths.doc_dir.join(name), text.as_bytes())?;
+    }
+    said.push(format!("授權文件：{}", paths.doc_dir.display()));
+
     if set_default {
         let list = paths.config_dir.join("mimeapps.list");
         let old = read_optional(&list)?;
@@ -138,6 +154,11 @@ fn uninstall(paths: &Paths) -> Vec<String> {
     };
     remove(&paths.binary());
     remove(&paths.app_dir.join(DESKTOP));
+    for (name, _) in DOCS {
+        remove(&paths.doc_dir.join(name));
+    }
+    // 資料夾空了才刪（使用者自己放的檔案不動）。
+    let _ = std::fs::remove_dir(&paths.doc_dir);
     if let Ok(sizes) = std::fs::read_dir(&paths.icon_dir) {
         for size in sizes.flatten() {
             let icon = size.path().join("apps").join("qbt-rs.png");
@@ -380,6 +401,7 @@ mod tests {
         assert_eq!(p.app_dir, Path::new("/home/u/.local/share/applications"));
         assert_eq!(p.icon_dir, Path::new("/home/u/.local/share/icons/hicolor"));
         assert_eq!(p.config_dir, Path::new("/home/u/.config"));
+        assert_eq!(p.doc_dir, Path::new("/home/u/.local/share/doc/qbt-rs"));
         let p = Paths::from_env(env(&[
             ("HOME", "/home/u"),
             ("PREFIX", "/opt/q"),
@@ -446,6 +468,7 @@ mod tests {
             app_dir: root.join("share/applications"),
             icon_dir: root.join("share/icons/hicolor"),
             config_dir: root.join("config"),
+            doc_dir: root.join("share/doc/qbt-rs"),
             data_dir: root.join("share/qbt-rs"),
         };
         let exe = root.join("build/qbt-rs");
@@ -473,6 +496,10 @@ mod tests {
             list.contains("text/html=firefox.desktop;") && list.contains("x-scheme-handler/magnet=qbt-rs.desktop;")
         );
         assert!(std::fs::read_dir(&paths.bin_dir).unwrap().count() == 1, "沒有留下暫存檔");
+        let licenses = std::fs::read_to_string(paths.doc_dir.join("THIRD_PARTY_LICENSES.md")).unwrap();
+        assert!(licenses.starts_with("# 第三方授權"));
+        assert!(std::fs::read_to_string(paths.doc_dir.join("LICENSE")).unwrap().contains("GNU GENERAL PUBLIC LICENSE"));
+        assert!(paths.doc_dir.join("NOTICE").exists());
 
         // 更新：換成新的執行檔；不改預設程式。
         std::fs::write(&exe, b"binary v2").unwrap();
@@ -486,6 +513,7 @@ mod tests {
         assert!(!paths.bin_dir.join("qbt-rs").exists());
         assert!(!paths.app_dir.join(DESKTOP).exists());
         assert!(!paths.icon_dir.join("16x16/apps/qbt-rs.png").exists());
+        assert!(!paths.doc_dir.exists(), "授權文件與空的資料夾一起移除");
         assert_eq!(
             std::fs::read_to_string(paths.config_dir.join("mimeapps.list")).unwrap(),
             "[Default Applications]\ntext/html=firefox.desktop;\n",

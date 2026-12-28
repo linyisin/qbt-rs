@@ -22,7 +22,8 @@ use iced::widget::{button, column, container, mouse_area, row, space, Column as 
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
 use crate::app::{
-    Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, ThemePref,
+    Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, TagCommand,
+    ThemePref,
 };
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
@@ -46,6 +47,8 @@ pub enum MenuId {
     RssArticle,
     /// 側欄分類的右鍵選單（`CategoryFilterWidget::showMenu`）。
     Category,
+    /// 側欄標籤的右鍵選單（`TagFilterWidget::showMenu`）。
+    Tag,
     /// 詳細面板「使用者」分頁的右鍵選單（`PeerListWidget::showPeerListMenu`）。
     Peers,
     /// 詳細面板「Tracker」分頁的右鍵選單（`TrackerListWidget::showTrackerListMenu`）。
@@ -68,6 +71,7 @@ impl MenuId {
             MenuId::RssFeed => "rss-feed",
             MenuId::RssArticle => "rss-article",
             MenuId::Category => "category",
+            MenuId::Tag => "tag",
             MenuId::Peers => "peers",
             MenuId::Trackers => "trackers",
             MenuId::Log => "log",
@@ -87,6 +91,7 @@ impl MenuId {
             | MenuId::RssFeed
             | MenuId::RssArticle
             | MenuId::Category
+            | MenuId::Tag
             | MenuId::Peers
             | MenuId::Trackers
             | MenuId::Log => "",
@@ -302,6 +307,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         MenuId::Torrent => torrent_entries(app),
         MenuId::RssFeed => rss_feed_entries(app),
         MenuId::Category => category_entries(app),
+        MenuId::Tag => tag_entries(app),
         MenuId::Peers => peer_entries(app),
         MenuId::Trackers => tracker_entries(app),
         MenuId::Log => log_entries(app),
@@ -357,6 +363,43 @@ fn category_entries(app: &App) -> Vec<Entry> {
             "移除 torrent…",
             "",
             any_visible.then(|| Message::Category(CategoryCommand::RemoveTorrents)),
+        ),
+    ]);
+    list
+}
+
+/// 側欄標籤的右鍵選單，項目與順序同 qBittorrent `TagFilterWidget::showMenu`：選的是真的標籤
+/// （不是「全部」「無標籤」）才有「移除標籤」；最後四項對列表上看得到的 torrent。
+fn tag_entries(app: &App) -> Vec<Entry> {
+    let tag = |c: TagCommand| Some(Message::Tag(c));
+    let real = app.filter.tag.as_deref().is_some_and(|t| !t.is_empty());
+    let any_visible = !app.order.is_empty();
+    let mut list = vec![Entry::with_icon(Icon::Plus, "新增標籤…", "", tag(TagCommand::Add))];
+    if real {
+        list.push(Entry::with_icon(Icon::Close, "移除標籤", "", tag(TagCommand::Remove)));
+    }
+    let has_unused = app.counts.tags.iter().any(|(_, n)| *n == 0);
+    list.extend([
+        Entry::with_icon(
+            Icon::Close,
+            "移除未使用的標籤",
+            "",
+            if has_unused { tag(TagCommand::RemoveUnused) } else { None },
+        ),
+        Entry::Separator,
+        Entry::with_icon(Icon::Play, "開始 torrent", "", any_visible.then(|| Message::Tag(TagCommand::StartTorrents))),
+        Entry::with_icon(
+            Icon::Zap,
+            "強制開始 torrent",
+            "",
+            any_visible.then(|| Message::Tag(TagCommand::ForceStartTorrents)),
+        ),
+        Entry::with_icon(Icon::Pause, "停止 torrent", "", any_visible.then(|| Message::Tag(TagCommand::StopTorrents))),
+        Entry::with_icon(
+            Icon::Trash,
+            "移除 torrent…",
+            "",
+            any_visible.then(|| Message::Tag(TagCommand::RemoveTorrents)),
         ),
     ]);
     list
@@ -683,6 +726,22 @@ fn category_row_bounds(app: &App) -> Rectangle {
         Some("") => 1,
         Some(c) => 2 + app.counts.categories.iter().position(|(name, _)| name == c).unwrap_or(0),
     };
+    sidebar_row_bounds(app, 2, crate::model::StatusFilter::ALL.len() + index)
+}
+
+/// 側欄裡選取的標籤那一列（在狀態、分類兩區下面）。
+fn tag_row_bounds(app: &App) -> Rectangle {
+    let index = match app.filter.tag.as_deref() {
+        None => 0,
+        Some("") => 1,
+        Some(t) => 2 + app.counts.tags.iter().position(|(name, _)| name == t).unwrap_or(0),
+    };
+    let rows_before = crate::model::StatusFilter::ALL.len() + 2 + app.counts.categories.len();
+    sidebar_row_bounds(app, 3, rows_before + index)
+}
+
+/// 側欄第 `rows` 列（從第一區的第一列起算），上面有 `sections` 個區段標題。
+fn sidebar_row_bounds(app: &App, sections: usize, rows: usize) -> Rectangle {
     let mut top = size::MENU_BAR_HEIGHT + 1.0;
     if app.settings.show_toolbar {
         top += size::TOOLBAR_HEIGHT + 1.0;
@@ -693,7 +752,7 @@ fn category_row_bounds(app: &App) -> Rectangle {
     // 區段標題：上下內距＋一行小字（iced 預設行高 1.3），再加列與列之間的 1px。
     let section = size::SPACE_3 + size::TEXT_SMALL * 1.3 + size::SPACE_1 + 1.0;
     let pitch = size::SIDEBAR_ITEM_HEIGHT + 1.0;
-    top += section * 2.0 + (crate::model::StatusFilter::ALL.len() + index) as f32 * pitch;
+    top += section * sections as f32 + rows as f32 * pitch;
     let top = top.min(app.window_size.height - size::SIDEBAR_ITEM_HEIGHT);
     Rectangle { x: 0.0, y: top, width: size::SIDEBAR_WIDTH, height: size::SIDEBAR_ITEM_HEIGHT }
 }
@@ -747,6 +806,8 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
     } else if state.root == MenuId::Category {
         // 鍵盤開啟：放在側欄裡選取的分類那一列下面（側欄沒有記錄捲動位置，用列的順序估計）。
         place_below_row(category_row_bounds(app), panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Tag {
+        place_below_row(tag_row_bounds(app), panel_size(&list), app.window_size)
     } else if state.root == MenuId::Peers {
         // 鍵盤開啟：放在選取的那個使用者下面。詳細面板沒有記錄自己的位置，用列表的位置往下推：
         // 列表底下是水平捲軸與分隔線，再來是分頁列與表頭（使用者表格沒有記錄捲動位置，假設沒有捲動）。

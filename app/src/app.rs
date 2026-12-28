@@ -309,6 +309,8 @@ pub enum PromptKind {
     Rename,
     NewCategory,
     AddTag,
+    /// 側欄標籤選單的「新增標籤…」：只建立標籤，不套用到 torrent（qBittorrent `TagFilterWidget::addTag`）。
+    CreateTag,
     Move,
     DownloadLimit,
     UploadLimit,
@@ -331,7 +333,7 @@ impl PromptKind {
         match self {
             PromptKind::Rename => "重新命名",
             PromptKind::NewCategory => "設定新分類",
-            PromptKind::AddTag => "新增標籤",
+            PromptKind::AddTag | PromptKind::CreateTag => "新增標籤",
             PromptKind::Move => "搬移儲存位置",
             PromptKind::DownloadLimit => "下載速率限制",
             PromptKind::UploadLimit => "上傳速率限制",
@@ -350,6 +352,7 @@ impl PromptKind {
             PromptKind::Rename => "新的名稱",
             PromptKind::NewCategory => "分類名稱，用 / 表示子分類，例如「影片/電影」",
             PromptKind::AddTag => "標籤名稱，多個標籤用逗號分隔",
+            PromptKind::CreateTag => "標籤名稱（不能有逗號）",
             PromptKind::Move => "新的資料夾路徑",
             PromptKind::RssNewFeed => "RSS feed 的網址，例如 https://example.com/rss",
             PromptKind::RssNewFolder => "資料夾名稱",
@@ -1249,6 +1252,19 @@ pub enum Dialog {
     },
 }
 
+/// 側欄標籤的右鍵選單項目（qBittorrent `TagFilterWidget::showMenu`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagCommand {
+    Add,
+    Remove,
+    RemoveUnused,
+    /// 對目前列表上看得到的 torrent。
+    StartTorrents,
+    ForceStartTorrents,
+    StopTorrents,
+    RemoveTorrents,
+}
+
 /// 側欄分類的右鍵選單項目（qBittorrent `CategoryFilterWidget::showMenu`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CategoryCommand {
@@ -1404,6 +1420,8 @@ pub enum Message {
     SettingsConnectionLimits(bool, String),
     /// 側欄分類的右鍵選單（對象是目前選取的分類）。
     Category(CategoryCommand),
+    /// 側欄標籤的右鍵選單（對象是目前選取的標籤）。
+    Tag(TagCommand),
     /// 分類對話框的名稱。
     CategoryName(String),
     /// 分享限制表單（設定頁或「分享限制」對話框，看目前開的是哪一個）。
@@ -1573,6 +1591,8 @@ pub struct App {
     pub peer_list: ListSelection,
     pub tracker_list: ListSelection,
     pub focus: FocusArea,
+    /// 側欄最後點的是哪一區的右鍵選單（分類或標籤）；Menu 鍵開這一份。狀態、Tracker 沒有右鍵選單。
+    sidebar_menu: Option<MenuId>,
     modifiers: Modifiers,
 
     pub scroll: scrollable::AbsoluteOffset,
@@ -1741,6 +1761,7 @@ impl App {
             peer_list: ListSelection::default(),
             tracker_list: ListSelection::default(),
             focus: FocusArea::Table,
+            sidebar_menu: None,
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
             table_viewport_height: None,
@@ -2466,21 +2487,25 @@ impl App {
             Message::StatusFilterSelected(status) => {
                 self.filter.status = status;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = None;
                 return self.filter_changed();
             }
             Message::CategorySelected(category) => {
                 self.filter.category = category;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = Some(MenuId::Category);
                 return self.filter_changed();
             }
             Message::TagSelected(tag) => {
                 self.filter.tag = tag;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = Some(MenuId::Tag);
                 return self.filter_changed();
             }
             Message::TrackerSelected(host) => {
                 self.filter.tracker_host = host;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = None;
                 return self.filter_changed();
             }
             Message::SearchChanged(text) => {
@@ -3008,6 +3033,7 @@ impl App {
                 }
             }
             Message::Category(command) => return self.category_command(command),
+            Message::Tag(command) => return self.tag_command(command),
             Message::CategoryName(text) => {
                 if let Some(Dialog::Category { name, editing: false, .. }) = &mut self.dialog {
                     *name = text;
@@ -3891,10 +3917,12 @@ impl App {
             self.open_menu_with_keyboard(MenuId::Peers);
             return Task::none();
         }
-        // 側欄有焦點、選的是分類：分類的右鍵選單（滑鼠右鍵也是這一份）。
-        if self.focus == FocusArea::Sidebar && self.filter.category.is_some() {
-            self.open_menu_with_keyboard(MenuId::Category);
-            return Task::none();
+        // 側欄有焦點、最後點的是分類或標籤：那一區的右鍵選單（滑鼠右鍵也是這一份）。
+        if self.focus == FocusArea::Sidebar {
+            if let Some(menu) = self.sidebar_menu {
+                self.open_menu_with_keyboard(menu);
+                return Task::none();
+            }
         }
         self.open_torrent_menu();
         Task::none()
@@ -4155,9 +4183,20 @@ impl App {
 
     /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
     fn run(&mut self, command: Command) {
+        self.run_ok(command);
+    }
+
+    /// 同 [`run`](Self::run)，回傳是否成功（失敗時已經回報）。
+    fn run_ok(&mut self, command: Command) -> bool {
         match self.backend.execute(command) {
-            Ok(()) => self.refresh(),
-            Err(error) => self.report(&error),
+            Ok(()) => {
+                self.refresh();
+                true
+            }
+            Err(error) => {
+                self.report(&error);
+                false
+            }
         }
     }
 
@@ -4451,6 +4490,54 @@ impl App {
             CategoryCommand::ForceStartTorrents => self.run(Command::ForceStart(visible)),
             CategoryCommand::StopTorrents => self.run(Command::Stop(visible)),
             CategoryCommand::RemoveTorrents => {
+                if !visible.is_empty() {
+                    return self.open_dialog(Dialog::ConfirmRemove { ids: visible, delete_files: false });
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// 側欄標籤的右鍵選單（qBittorrent `TagFilterWidget`）。「全部」「無標籤」不是真的標籤。
+    pub(crate) fn tag_command(&mut self, command: TagCommand) -> Task<Message> {
+        let current = self.filter.tag.clone().filter(|t| !t.is_empty());
+        let visible = self.order.clone();
+        match command {
+            TagCommand::Add => {
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::CreateTag,
+                    ids: Vec::new(),
+                    value: String::new(),
+                });
+            }
+            TagCommand::Remove => {
+                // qBittorrent 直接移除，不再確認：torrent 不受影響，只是拿掉這個標籤，之後還能再加回來。
+                if let Some(name) = current {
+                    if self.run_ok(Command::RemoveTag(name.clone())) {
+                        self.notice = Some(format!("已移除標籤「{name}」"));
+                    }
+                    self.filter.tag = None;
+                    return self.filter_changed();
+                }
+            }
+            TagCommand::RemoveUnused => {
+                let unused: Vec<String> =
+                    self.counts.tags.iter().filter(|(_, n)| *n == 0).map(|(t, _)| t.clone()).collect();
+                let count = unused.into_iter().filter(|name| self.run_ok(Command::RemoveTag(name.clone()))).count();
+                if count > 0 {
+                    self.notice = Some(format!("已移除 {count} 個未使用的標籤"));
+                }
+            }
+            TagCommand::StartTorrents => {
+                self.run(Command::Start(visible));
+            }
+            TagCommand::ForceStartTorrents => {
+                self.run(Command::ForceStart(visible));
+            }
+            TagCommand::StopTorrents => {
+                self.run(Command::Stop(visible));
+            }
+            TagCommand::RemoveTorrents => {
                 if !visible.is_empty() {
                     return self.open_dialog(Dialog::ConfirmRemove { ids: visible, delete_files: false });
                 }
@@ -5121,6 +5208,19 @@ impl App {
                     return Err(BackendError::new("沒有輸入標籤", "請輸入至少一個標籤名稱"));
                 }
                 self.backend.execute(Command::AddTags { ids, tags })
+            }
+            PromptKind::CreateTag => {
+                // 同 qBittorrent `Tag::isValid`：去掉前後空白、不能是空白、不能有逗號。
+                if value.is_empty() {
+                    return Err(BackendError::new("標籤名稱不能是空白", "請輸入標籤名稱"));
+                }
+                if value.contains([',', '，']) {
+                    return Err(BackendError::new("標籤名稱不能有逗號", "逗號用來分隔多個標籤，請拿掉逗號再試一次"));
+                }
+                if self.tags.iter().any(|t| t == value) {
+                    return Err(BackendError::new("已經有這個標籤", "請換一個名稱"));
+                }
+                self.backend.execute(Command::CreateTag(value.to_string()))
             }
             PromptKind::Move => self.backend.execute(Command::Move { ids, save_path: value.to_string() }),
             PromptKind::ExportTorrent => {
@@ -6510,6 +6610,79 @@ mod tests {
         assert_eq!(
             app.backend.upload_slots(),
             Some(crate::backend::UploadSlots { global: Some(20), per_torrent: None })
+        );
+    }
+
+    #[test]
+    fn tag_menu_follows_qbittorrent() {
+        use crate::ui::menu_bar::{entries, Entry};
+        let mut app = app(60);
+        let actions = |app: &App| -> Vec<(String, bool)> {
+            entries(app, MenuId::Tag)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Entry::Action { title, message, .. } => Some((title.to_string(), message.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let titles = |app: &App| actions(app).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+
+        // 「全部」不是真的標籤：沒有「移除標籤」。
+        let _ = app.update(Message::TagSelected(None));
+        assert_eq!(
+            titles(&app),
+            ["新增標籤…", "移除未使用的標籤", "開始 torrent", "強制開始 torrent", "停止 torrent", "移除 torrent…"]
+        );
+        let tag = app.counts.tags.iter().find(|(_, n)| *n > 0).unwrap().0.clone();
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+        assert!(titles(&app).contains(&"移除標籤".to_string()));
+        // 側欄有焦點、最後點的是標籤：Menu 鍵開標籤的選單；點了分類就開分類的。
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Tag));
+        app.menu = None;
+        let _ = app.update(Message::CategorySelected(None));
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Category));
+        app.menu = None;
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+
+        // 新增標籤：空白、逗號、已經有的名稱都不行，對話框留著。
+        let _ = app.update(Message::Tag(TagCommand::Add));
+        assert!(matches!(&app.dialog, Some(Dialog::Prompt { kind: PromptKind::CreateTag, ids, .. }) if ids.is_empty()));
+        for bad in ["  ", "甲,乙", "甲，乙", tag.as_str()] {
+            let _ = app.update(Message::DialogValue(bad.into()));
+            let _ = app.update(Message::DialogSubmit);
+            assert!(matches!(app.dialog, Some(Dialog::Prompt { .. })), "「{bad}」不能當標籤名稱");
+        }
+        let _ = app.update(Message::DialogValue("  沒用到的標籤 ".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert!(app.tags.contains(&"沒用到的標籤".to_string()), "前後空白會去掉");
+        assert!(app.counts.tags.iter().any(|(t, n)| t == "沒用到的標籤" && *n == 0));
+
+        // 移除標籤：所有 torrent 都拿掉，篩選回到「全部」。
+        let _ = app.update(Message::Tag(TagCommand::Remove));
+        assert!(!app.tags.contains(&tag));
+        assert!(app.torrents.values().all(|t| !t.tags.contains(&tag)));
+        assert_eq!(app.filter.tag, None);
+        assert_eq!(app.notice.as_deref(), Some(format!("已移除標籤「{tag}」").as_str()));
+
+        // 移除未使用的標籤：只有數量是 0 的；沒有未使用的時候選單項目停用。
+        let used: Vec<String> = app.counts.tags.iter().filter(|(_, n)| *n > 0).map(|(t, _)| t.clone()).collect();
+        let _ = app.update(Message::Tag(TagCommand::RemoveUnused));
+        assert!(!app.tags.contains(&"沒用到的標籤".to_string()));
+        assert!(used.iter().all(|t| app.tags.contains(t)));
+        assert!(actions(&app).contains(&("移除未使用的標籤".to_string(), false)));
+
+        // 最後四項對列表上看得到的 torrent：選一個標籤再停止，只停那些。
+        let tag = used[0].clone();
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+        let _ = app.update(Message::Tag(TagCommand::StopTorrents));
+        assert!(app.torrents.values().filter(|t| t.tags.contains(&tag)).all(|t| t.stopped));
+        let _ = app.update(Message::Tag(TagCommand::RemoveTorrents));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::ConfirmRemove { ids, delete_files: false }) if ids.len() == app.order.len())
         );
     }
 

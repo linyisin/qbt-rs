@@ -2107,6 +2107,7 @@ fn about(app: &App) -> Element<'_, Message> {
             note("字型：Noto Sans TC、JetBrains Mono（SIL OFL 1.1）。圖示：Lucide（ISC）。"),
             // 同 qBittorrent 的「關於」：DB-IP 資料庫的授權要求標示出處。
             note("解析 peer 的國家／地區使用 DB-IP 的免費 IP to Country Lite 資料庫（https://db-ip.com/），授權為 CC BY 4.0。"),
+            note("其他第三方套件的授權全文見 THIRD_PARTY_LICENSES.md（用 --install 安裝時放在 ~/.local/share/doc/qbt-rs/）。"),
         ]
         .spacing(size::SPACE_2)
         .into(),

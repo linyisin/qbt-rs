@@ -151,37 +151,51 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .style(theme::context_menu),
     );
 
-    // 標籤
+    // 標籤：右鍵先選取那一項，再開標籤的右鍵選單（同 qBittorrent `TagFilterWidget`）。
     list = list.push(section("標籤"));
-    list = list.push(entry(
-        Icon::Layers,
-        IconTone::Secondary,
-        "全部",
-        counts.total,
-        filter.tag.is_none(),
-        0.0,
+    let mut tags: Column<'_, Message> = column![].spacing(1.0);
+    tags = tags.push(right_click(
+        entry(
+            Icon::Layers,
+            IconTone::Secondary,
+            "全部",
+            counts.total,
+            filter.tag.is_none(),
+            0.0,
+            Message::TagSelected(None),
+        ),
         Message::TagSelected(None),
     ));
-    list = list.push(entry(
-        Icon::Tag,
-        IconTone::Secondary,
-        "無標籤",
-        counts.untagged,
-        filter.tag.as_deref() == Some(""),
-        0.0,
+    tags = tags.push(right_click(
+        entry(
+            Icon::Tag,
+            IconTone::Secondary,
+            "無標籤",
+            counts.untagged,
+            filter.tag.as_deref() == Some(""),
+            0.0,
+            Message::TagSelected(Some(String::new())),
+        ),
         Message::TagSelected(Some(String::new())),
     ));
     for (tag, count) in &counts.tags {
-        list = list.push(entry(
-            Icon::Tag,
-            IconTone::Secondary,
-            tag,
-            *count,
-            filter.tag.as_deref() == Some(tag.as_str()),
-            0.0,
-            Message::TagSelected(Some(tag.clone())),
+        let select = Message::TagSelected(Some(tag.clone()));
+        tags = tags.push(right_click(
+            entry(
+                Icon::Tag,
+                IconTone::Secondary,
+                tag,
+                *count,
+                filter.tag.as_deref() == Some(tag.as_str()),
+                0.0,
+                select.clone(),
+            ),
+            select,
         ));
     }
+    list = list.push(
+        ContextMenu::new(tags, move || super::menu_bar::context_panel_for(app, MenuId::Tag)).style(theme::context_menu),
+    );
 
     // Tracker
     list = list.push(section("Tracker"));
