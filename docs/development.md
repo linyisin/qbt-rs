@@ -57,7 +57,7 @@
 
 需求：
 
-- Rust 1.89 以上（開發時用 1.100.0）。
+- Rust 1.95 以上（開發時用 1.101.0）。`rust-version` 寫在 `app/Cargo.toml`，由 CI 的 MSRV job 檢查。
 - Linux：已在 CachyOS（Wayland、COSMIC）上建置與執行，不需要額外的系統套件。通知區域圖示走 D-Bus（ksni），不需要 GTK。
 - Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載。
 
@@ -212,11 +212,30 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
 3. 改到 fork 的儲存或協定時，跑一次 lt-interop。
 4. 照 [manual-checks.md](manual-checks.md) 做一遍會影響到的部分。
 5. 介面有改動時，用截圖確認深淺兩套主題。
-6. 版本號在 `app/Cargo.toml`。
+6. 版本號在 `app/Cargo.toml`。發佈說明寫在 `docs/releases/v<版本>.md`。
 7. **散布執行檔時的授權義務**：
    - 附上 `LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`（`--install` 會裝到 `~/.local/share/doc/qbt-rs/`；打包成其他格式時要自己放進去）。
    - GPL-3.0 第 6 條：要讓收到執行檔的人取得**對應的完整原始碼**，包括 rqbit fork 那個 commit 的原始碼。最簡單的作法是讓 GitHub 上的 qbt-rs 與 linyisin/rqbit 都公開，並在發佈頁面寫明對應的 commit 或 tag；repo 不公開的話，要另外隨執行檔提供原始碼，或附上提供原始碼的書面承諾。
    - 「關於」對話框要繼續標示 DB-IP 的出處（CC BY 4.0）。
+
+### 發佈流程
+
+```sh
+# 版本號改好、docs/releases/v0.2.0.md 寫好、合併進 main 之後
+git switch main && git pull
+git tag -a v0.2.0 -m "qbt-rs 0.2.0"
+git push origin v0.2.0
+```
+
+push tag 之後，`.github/workflows/release.yml` 會在 Ubuntu 22.04 上：確認版本號與 tag 一致、授權文件是最新的、測試通過，接著建置執行檔，打包執行檔與授權文件，再打包含 rqbit submodule 的完整原始碼，最後建立 GitHub Release 並附上 `SHA256SUMS`。GitHub 自動附的「Source code」壓縮檔不含 submodule，所以另外附上完整原始碼，履行 GPL-3.0 第 6 條。
+
+## CI
+
+`.github/workflows/ci.yml` 在每次 push 到 `main` 與每個 PR 時執行：
+
+- qbt-rs 的 fmt、clippy（`-D warnings`）、test、授權文件檢查；
+- 用 `app/Cargo.toml` 的 `rust-version` 跑 `cargo check`，確認最低版本的宣告是真的；
+- rqbit fork 的 fmt、clippy、test。
 
 ## 提交與 PR
 
