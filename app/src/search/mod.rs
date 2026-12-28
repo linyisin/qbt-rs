@@ -52,7 +52,7 @@ pub struct PythonInfo {
 /// `Python 3.14.10` → (3, 14, 10)。
 pub fn parse_python_version(text: &str) -> Option<(u32, u32, u32)> {
     let version = text.trim().strip_prefix("Python ")?;
-    let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse::<u32>());
+    let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(str::parse::<u32>);
     let major = parts.next()?.ok()?;
     let minor = parts.next()?.ok()?;
     let patch = parts.next().and_then(Result::ok).unwrap_or(0);
@@ -69,7 +69,8 @@ pub fn find_python(custom: &str) -> Option<PythonInfo> {
         let Ok(output) = std::process::Command::new(exe).arg("--version").stdin(Stdio::null()).output() else {
             continue;
         };
-        let text = String::from_utf8_lossy(if output.stdout.is_empty() { &output.stderr } else { &output.stdout }).to_string();
+        let text =
+            String::from_utf8_lossy(if output.stdout.is_empty() { &output.stderr } else { &output.stdout }).to_string();
         if let Some(version) = parse_python_version(&text) {
             return Some(PythonInfo { exe: PathBuf::from(exe), version });
         }
@@ -118,7 +119,8 @@ pub fn version_newer(a: &str, b: &str) -> bool {
 }
 
 /// 外掛的更新來源（同 qBittorrent 的 `m_updateUrl`）。
-pub const UPDATE_URL: &str = "https://raw.githubusercontent.com/qbittorrent/search-plugins/refs/heads/master/nova3/engines/";
+pub const UPDATE_URL: &str =
+    "https://raw.githubusercontent.com/qbittorrent/search-plugins/refs/heads/master/nova3/engines/";
 
 /// 解析 versions.txt（每行「名稱: 版本」，`#` 開頭是註解），回傳比已安裝的新的外掛，以及格式不對的行數
 /// （`SearchPluginManager::versionInfoDownloadFinished`）。
@@ -142,15 +144,30 @@ pub fn parse_versions(text: &str, installed: &[(String, String)]) -> (Vec<(Strin
     (updates, invalid)
 }
 
+/// 外掛與 versions.txt 的大小上限。qBittorrent 沒有設上限；外掛是幾十 KB 的 .py，10 MiB 是防止
+/// 惡意或錯誤的網址把記憶體吃光（本專案自訂的值）。
+pub const MAX_DOWNLOAD_SIZE: usize = 10 * 1024 * 1024;
+
+/// 下載外掛用的 HTTP client：走「一般用途」的 proxy（同 searchpluginmanager.cpp 下載外掛與
+/// versions.txt 時傳的 `useProxyForGeneralPurposes()`），並且有逾時，伺服器不回應時不會一直等。
+pub fn http_client() -> reqwest::Client {
+    crate::net::client(crate::net::Purpose::General, std::time::Duration::from_secs(30))
+}
+
 /// 下載 versions.txt。
 pub async fn fetch_versions() -> Result<String, String> {
-    let response = reqwest::get(format!("{UPDATE_URL}versions.txt"))
+    let response = http_client()
+        .get(format!("{UPDATE_URL}versions.txt"))
+        .send()
         .await
         .map_err(|_| "連不上外掛的更新伺服器，請確認網路連線後再試一次".to_string())?;
     if !response.status().is_success() {
         return Err(format!("更新伺服器暫時無法使用（HTTP {}），請稍後再試", response.status().as_u16()));
     }
-    response.text().await.map_err(|_| "下載更新資訊到一半中斷了，請再試一次".to_string())
+    let bytes = crate::net::read_limited(response, MAX_DOWNLOAD_SIZE)
+        .await
+        .map_err(|_| "下載更新資訊到一半中斷了，請再試一次".to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// 解析 `nova2.py --capabilities` 的 XML。
@@ -165,7 +182,7 @@ pub fn parse_capabilities(xml: &str) -> Vec<(String, String, String, Vec<String>
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let name = e.name().as_ref().to_string();
                 if stack.len() == 1 && stack[0] == "capabilities" {
                     current = Some((name.clone(), String::new(), String::new(), Vec::new()));
                 }
@@ -192,9 +209,9 @@ pub fn parse_capabilities(xml: &str) -> Vec<(String, String, String, Vec<String>
                 text.clear();
             }
             Ok(Event::Empty(_)) if stack.len() == 2 => {} // 例如 <categories />：沒有內容
-            Ok(Event::Text(t)) if stack.len() == 3 => text.push_str(&t.decode().map(|s| s.into_owned()).unwrap_or_default()),
+            Ok(Event::Text(t)) if stack.len() == 3 => text.push_str(&t.xml10_content()),
             Ok(Event::GeneralRef(r)) if stack.len() == 3 => {
-                let name = r.decode().map(|s| s.into_owned()).unwrap_or_default();
+                let name = r.xml10_content();
                 match r.resolve_char_ref() {
                     Ok(Some(c)) => text.push(c),
                     _ => text.push_str(quick_xml::escape::resolve_predefined_entity(&name).unwrap_or("")),
@@ -254,7 +271,7 @@ pub fn parse_result(line: &str) -> Option<SearchResult> {
         seeders: count(parts[3]),
         leechers: count(parts[4]),
         site_url: parts[5].to_string(),
-        desc_link: parts.get(6).map_or(String::new(), |s| s.to_string()),
+        desc_link: parts.get(6).map_or(String::new(), std::string::ToString::to_string),
         pub_date: parts.get(7).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0),
     })
 }
@@ -367,7 +384,8 @@ impl SearchEngine {
             let mut plugins: Vec<PluginInfo> = parse_capabilities(&xml)
                 .into_iter()
                 .map(|(name, full_name, url, categories)| {
-                    let source = std::fs::read_to_string(dir.join("engines").join(format!("{name}.py"))).unwrap_or_default();
+                    let source =
+                        std::fs::read_to_string(dir.join("engines").join(format!("{name}.py"))).unwrap_or_default();
                     PluginInfo {
                         enabled: !disabled.contains(&name),
                         version: plugin_version(&source).unwrap_or_default(),
@@ -451,7 +469,12 @@ impl SearchEngine {
     }
 
     /// 開始搜尋，回傳事件的串流。中途丟掉串流（停止搜尋）會結束 Python 程序。
-    pub fn search(&self, plugins: Vec<String>, category: String, pattern: String) -> impl Stream<Item = SearchEvent> + use<> {
+    pub fn search(
+        &self,
+        plugins: Vec<String>,
+        category: String,
+        pattern: String,
+    ) -> impl Stream<Item = SearchEvent> + use<> {
         let python = self.python.clone();
         let dir = self.dir.clone();
         // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
@@ -463,13 +486,19 @@ impl SearchEngine {
     }
 
     /// 下載不是磁力連結的結果（`SearchDownloadHandler`），回傳下載好的 .torrent 檔路徑。
-    pub fn download_task(&self, plugin: String, url: String) -> impl std::future::Future<Output = Result<String, String>> + use<> {
+    pub fn download_task(
+        &self,
+        plugin: String,
+        url: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + use<> {
         let python = self.python.clone();
         let dir = self.dir.clone();
         // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
         let env = crate::net::current().search_env();
         async move {
-            let (Some(python), Some(dir)) = (python, dir) else { return Err("搜尋引擎還沒準備好".to_string()) };
+            let (Some(python), Some(dir)) = (python, dir) else {
+                return Err("搜尋引擎還沒準備好".to_string());
+            };
             let output = tokio::process::Command::new(&python.exe)
                 .envs(env)
                 .args(PYTHON_FLAGS)
@@ -542,7 +571,11 @@ async fn run_search(
         Ok(())
     } else {
         let last = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        Err(if last.is_empty() { "搜尋外掛發生錯誤".to_string() } else { format!("搜尋外掛發生錯誤：{last}") })
+        Err(if last.is_empty() {
+            "搜尋外掛發生錯誤".to_string()
+        } else {
+            format!("搜尋外掛發生錯誤：{last}")
+        })
     }
 }
 
@@ -606,7 +639,14 @@ mod tests {
         assert!(error.is_none(), "{error:?}");
         engine.readiness().expect("要有可以用的 Python");
         let source = rt.block_on(async {
-            reqwest::get(format!("{UPDATE_URL}torrentscsv.py")).await.unwrap().error_for_status().unwrap().text().await.unwrap()
+            reqwest::get(format!("{UPDATE_URL}torrentscsv.py"))
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
         });
         println!("外掛版本 {:?}", plugin_version(&source));
         assert_eq!(engine.install("torrentscsv.py", &source).unwrap(), "torrentscsv");
@@ -626,7 +666,15 @@ mod tests {
         }
         println!("結束：{finished:?}，{} 筆結果", results.len());
         for r in results.iter().take(5) {
-            println!("  {} | {} B | 種子 {} 下載者 {} | {} | {:?}", r.name, r.size, r.seeders, r.leechers, &r.file_url[..r.file_url.len().min(60)], r.pub_date);
+            println!(
+                "  {} | {} B | 種子 {} 下載者 {} | {} | {:?}",
+                r.name,
+                r.size,
+                r.seeders,
+                r.leechers,
+                &r.file_url[..r.file_url.len().min(60)],
+                r.pub_date
+            );
         }
         assert_eq!(finished, Some(Ok(())));
         assert!(!results.is_empty());
@@ -688,7 +736,10 @@ mod tests {
         let xml = "<capabilities>\n  <demo>\n    <name>Demo &amp; Co</name>\n    <url>https://demo.example</url>\n    <categories>movies tv</categories>\n  </demo>\n  <other>\n    <name>Other</name>\n    <url>https://o</url>\n    <categories />\n  </other>\n</capabilities>";
         let caps = parse_capabilities(xml);
         assert_eq!(caps.len(), 2);
-        assert_eq!(caps[0], ("demo".into(), "Demo & Co".into(), "https://demo.example".into(), vec!["movies".into(), "tv".into()]));
+        assert_eq!(
+            caps[0],
+            ("demo".into(), "Demo & Co".into(), "https://demo.example".into(), vec!["movies".into(), "tv".into()])
+        );
         assert!(caps[1].3.is_empty());
     }
 
@@ -737,7 +788,8 @@ class fake(object):
         assert_eq!(plugin.categories, vec!["movies".to_string()]);
         assert!(engine.install("fake.py", FAKE_PLUGIN).is_err(), "同一個版本不重裝");
 
-        let events: Vec<SearchEvent> = engine.search(vec!["fake".into()], "movies".into(), "大雄 兔".into()).collect().await;
+        let events: Vec<SearchEvent> =
+            engine.search(vec!["fake".into()], "movies".into(), "大雄 兔".into()).collect().await;
         let results: Vec<SearchResult> = events
             .iter()
             .filter_map(|e| match e {

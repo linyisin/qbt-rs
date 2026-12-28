@@ -149,11 +149,11 @@ static CURRENT: RwLock<Option<ProxySettings>> = RwLock::new(None);
 
 /// 換成新的設定（RSS、一般用途馬上生效）。
 pub fn set(settings: ProxySettings) {
-    *CURRENT.write().unwrap_or_else(|p| p.into_inner()) = Some(settings);
+    *CURRENT.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(settings);
 }
 
 pub fn current() -> ProxySettings {
-    CURRENT.read().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default()
+    CURRENT.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default()
 }
 
 /// 下載的用途。
@@ -174,12 +174,13 @@ pub fn client(purpose: Purpose, timeout: Duration) -> reqwest::Client {
         Purpose::General => settings.general_url(),
     };
     let key = (proxy.clone(), timeout.as_secs());
-    if let Some(client) = CLIENTS.read().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+    if let Some(client) =
+        CLIENTS.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&key))
+    {
         return client.clone();
     }
-    let mut builder = reqwest::Client::builder()
-        .user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION")))
-        .timeout(timeout);
+    let mut builder =
+        reqwest::Client::builder().user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION"))).timeout(timeout);
     if let Some(url) = &proxy {
         match reqwest::Proxy::all(url) {
             Ok(p) => builder = builder.proxy(p),
@@ -187,17 +188,82 @@ pub fn client(purpose: Purpose, timeout: Duration) -> reqwest::Client {
         }
     }
     let client = builder.build().unwrap_or_default();
-    CLIENTS.write().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(key, client.clone());
+    CLIENTS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(key, client.clone());
     client
+}
+
+/// 讀回應內容時出的錯。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// 超過上限（不管有沒有 Content-Length）。
+    TooLarge,
+    /// 下載到一半中斷；內容是原始錯誤。
+    Interrupted(String),
+}
+
+/// 一塊一塊讀回應內容，超過 `max` bytes 就停。`Response::bytes()` 要整個收完才知道多大：沒有
+/// Content-Length 的 chunked 回應可以一直送，記憶體會被吃光。
+pub async fn read_limited(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>, ReadError> {
+    if response.content_length().is_some_and(|len| len > max as u64) {
+        return Err(ReadError::TooLarge);
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| ReadError::Interrupted(e.to_string()))? {
+        if out.len() + chunk.len() > max {
+            return Err(ReadError::TooLarge);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// 本機伺服器用 chunked 一直送、不給 Content-Length：讀到上限就停，不會整個收進記憶體。
+    #[tokio::test]
+    async fn read_limited_stops_an_endless_chunked_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if request.starts_with("GET /small ") {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    if socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").await.is_err() {
+                        return;
+                    }
+                    let chunk = format!("{:x}\r\n{}\r\n", 64 * 1024, "x".repeat(64 * 1024));
+                    while socket.write_all(chunk.as_bytes()).await.is_ok() {}
+                });
+            }
+        });
+        let client = reqwest::Client::new();
+        let small = client.get(format!("http://{addr}/small")).send().await.unwrap();
+        assert_eq!(read_limited(small, 1024).await.unwrap(), b"hello");
+        let endless = client.get(format!("http://{addr}/endless")).send().await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), read_limited(endless, 1024 * 1024)).await;
+        assert_eq!(result.expect("要在讀到上限時停下來"), Err(ReadError::TooLarge));
+    }
+
     #[test]
     fn urls_and_purposes() {
-        let mut s = ProxySettings { kind: ProxyKind::Socks5, host: "127.0.0.1".into(), port: 1080, ..Default::default() };
+        let mut s =
+            ProxySettings { kind: ProxyKind::Socks5, host: "127.0.0.1".into(), port: 1080, ..Default::default() };
         assert_eq!(s.url().as_deref(), Some("socks5h://127.0.0.1:1080"), "預設透過 proxy 查詢主機名稱");
         s.hostname_lookup = false;
         assert_eq!(s.url().as_deref(), Some("socks5://127.0.0.1:1080"));

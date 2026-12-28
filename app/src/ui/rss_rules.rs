@@ -82,9 +82,12 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     match &editor.io_message {
         Some(Ok(text)) => {
             io = io.push(
-                row![icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)), small(text.clone()).style(theme::status_text(StatusGroup::Seeding))]
-                    .spacing(size::SPACE_1)
-                    .align_y(Alignment::Center),
+                row![
+                    icon(Icon::CircleCheck, size::ICON_SMALL, IconTone::Status(StatusGroup::Seeding)),
+                    small(text.clone()).style(theme::status_text(StatusGroup::Seeding))
+                ]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center),
             );
         }
         Some(Err(text)) => io = io.push(error_line(text.clone())),
@@ -116,24 +119,22 @@ fn inline_row<'a>(editor: &'a RuleEditor, inline: &'a RuleInline) -> Element<'a,
                 RuleInline::Rename(_) => "規則的新名稱",
                 _ => "複製出來的規則名稱",
             };
-            let mut col = column![
-                row![
-                    small(caption).style(theme::text_secondary),
-                    text_input("", value)
-                        .id(DIALOG_INPUT_ID)
-                        .on_input(|v| msg(RuleMessage::InlineValue(v)))
-                        .on_submit(msg(RuleMessage::InlineSubmit))
-                        .font(theme::FONT_UI)
-                        .size(size::TEXT_BODY)
-                        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-                        .width(Length::Fixed(280.0))
-                        .style(theme::text_field),
-                    primary_button("確定", Some(msg(RuleMessage::InlineSubmit))),
-                    secondary_button("取消", Some(msg(RuleMessage::InlineCancel))),
-                ]
-                .spacing(size::SPACE_2)
-                .align_y(Alignment::Center)
+            let mut col = column![row![
+                small(caption).style(theme::text_secondary),
+                text_input("", value)
+                    .id(DIALOG_INPUT_ID)
+                    .on_input(|v| msg(RuleMessage::InlineValue(v)))
+                    .on_submit(msg(RuleMessage::InlineSubmit))
+                    .font(theme::FONT_UI)
+                    .size(size::TEXT_BODY)
+                    .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                    .width(Length::Fixed(280.0))
+                    .style(theme::text_field),
+                primary_button("確定", Some(msg(RuleMessage::InlineSubmit))),
+                secondary_button("取消", Some(msg(RuleMessage::InlineCancel))),
             ]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center)]
             .spacing(size::SPACE_1);
             if let Some(error) = &editor.inline_error {
                 col = col.push(error_line(error.clone()));
@@ -160,7 +161,11 @@ fn inline_row<'a>(editor: &'a RuleEditor, inline: &'a RuleInline) -> Element<'a,
             .into()
         }
     };
-    container(line).padding([size::SPACE_2, size::SPACE_3]).width(Length::Fill).style(theme::surface(theme::Surface::Panel)).into()
+    container(line)
+        .padding([size::SPACE_2, size::SPACE_3])
+        .width(Length::Fill)
+        .style(theme::surface(theme::Surface::Panel))
+        .into()
 }
 
 /// 欄位下面的錯誤說明：警告圖示＋錯誤色文字（不只靠顏色）。
@@ -195,19 +200,31 @@ fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
         let selected = selection.contains(&index);
         let available = size::RULE_LIST_WIDTH - size::SPACE_2 * 2.0 - 28.0;
         let (shown, cut) = ellipsize(&rule.name, available, size::TEXT_TABLE, false);
-        let name = if rule.enabled { label(shown.into_owned()) } else { label(shown.into_owned()).style(theme::text_secondary) };
+        let name = if rule.enabled {
+            label(shown.into_owned())
+        } else {
+            label(shown.into_owned()).style(theme::text_secondary)
+        };
         let face = button(container(name).center_y(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
             .padding([0.0, size::SPACE_1])
             .style(theme::sidebar_item(selected))
             // Ctrl＋按：加入或移出多選；一般按：只選這一條。
-            .on_press(msg(if app.modifiers().command() { RuleMessage::ToggleMark(index) } else { RuleMessage::Select(index) }));
+            .on_press(msg(if app.modifiers().command() {
+                RuleMessage::ToggleMark(index)
+            } else {
+                RuleMessage::Select(index)
+            }));
         let state = if rule.enabled { "已啟用" } else { "已停用" };
-        let hint = if cut { format!("{}（{state}）", rule.name) } else { format!("勾選表示啟用（目前{state}）") };
+        let hint =
+            if cut { format!("{}（{state}）", rule.name) } else { format!("勾選表示啟用（目前{state}）") };
         list = list.push(
             row![
-                checkbox(rule.enabled).on_toggle(move |v| msg(RuleMessage::ToggleEnabled(index, v))).size(size::ICON).style(theme::check),
+                checkbox(rule.enabled)
+                    .on_toggle(move |v| msg(RuleMessage::ToggleEnabled(index, v)))
+                    .size(size::ICON)
+                    .style(theme::check),
                 tip(face, hint, tooltip::Position::Right),
             ]
             .spacing(size::SPACE_1)
@@ -222,7 +239,13 @@ fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
 
 // ───────────────────────────── 規則內容 ─────────────────────────────
 
-fn field<'a>(value: &'a str, placeholder: &'a str, on_input: fn(String) -> Message, width: Length, mono: bool) -> Element<'a, Message> {
+fn field<'a>(
+    value: &'a str,
+    placeholder: &'a str,
+    on_input: fn(String) -> Message,
+    width: Length,
+    mono: bool,
+) -> Element<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
@@ -269,14 +292,19 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     } else {
         "萬用字元模式：? 代表任一個字元、* 代表任意長度的文字；空白表示「而且」（每個詞都要出現，順序不拘），| 表示「或」。順序重要時用 * 代替空白。"
     };
-    let mut must = column![labeled("必須包含", field(&rule.must_contain, "", |v| msg(RuleMessage::MustContain(v)), Length::Fill, false))]
-        .spacing(size::SPACE_1);
+    let mut must = column![labeled(
+        "必須包含",
+        field(&rule.must_contain, "", |v| msg(RuleMessage::MustContain(v)), Length::Fill, false)
+    )]
+    .spacing(size::SPACE_1);
     if let Err(error) = validate_expression(&rule.must_contain, rule.use_regex) {
         must = must.push(error_line(expression_error(error)));
     }
-    let mut must_not =
-        column![labeled("不能包含", field(&rule.must_not_contain, "", |v| msg(RuleMessage::MustNotContain(v)), Length::Fill, false))]
-            .spacing(size::SPACE_1);
+    let mut must_not = column![labeled(
+        "不能包含",
+        field(&rule.must_not_contain, "", |v| msg(RuleMessage::MustNotContain(v)), Length::Fill, false)
+    )]
+    .spacing(size::SPACE_1);
     if let Err(error) = validate_expression(&rule.must_not_contain, rule.use_regex) {
         must_not = must_not.push(error_line(expression_error(error)));
     }
@@ -288,9 +316,8 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     if !is_valid_episode_filter(&rule.episode_filter) {
         episode = episode.push(error_line("格式不對：季數 x 集數，每段以分號結尾，例如 1x2;8-15;30-;".into()));
     }
-    episode = episode.push(note(
-        "1x2;8-15;5;30-; 表示第一季的第 2、5 集、第 8 到 15 集，以及第 30 集之後（包含之後的季）。",
-    ));
+    episode =
+        episode.push(note("1x2;8-15;5;30-; 表示第一季的第 2、5 集、第 8 到 15 集，以及第 30 集之後（包含之後的季）。"));
 
     let last_match = match rule.last_match {
         Some(ms) => {
@@ -302,7 +329,10 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     let episodes = rule.previously_matched.len();
 
     let numbers = row![
-        labeled("優先度（小的先比對）", field(&editor.priority, "0", |v| msg(RuleMessage::Priority(v)), Length::Fixed(88.0), true)),
+        labeled(
+            "優先度（小的先比對）",
+            field(&editor.priority, "0", |v| msg(RuleMessage::Priority(v)), Length::Fixed(88.0), true)
+        ),
         labeled(
             "符合後幾天內略過（0 表示不略過）",
             field(&editor.ignore_days, "0", |v| msg(RuleMessage::IgnoreDays(v)), Length::Fixed(88.0), true),
@@ -311,7 +341,8 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     .spacing(size::SPACE_4);
     let mut number_errors: Column<'_, Message> = column![];
     if editor.priority.trim().parse::<i32>().map_or(true, |v| !(0..=crate::app::MAX_PRIORITY).contains(&v)) {
-        number_errors = number_errors.push(error_line(format!("優先度請輸入 0 到 {} 的整數", crate::app::MAX_PRIORITY)));
+        number_errors =
+            number_errors.push(error_line(format!("優先度請輸入 0 到 {} 的整數", crate::app::MAX_PRIORITY)));
     }
     let ignore = editor.ignore_days.trim();
     if !ignore.is_empty() && ignore.parse::<i32>().map_or(true, |v| !(0..=MAX_IGNORE_DAYS).contains(&v)) {
@@ -322,7 +353,16 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     let params = column![
         section_title("Torrent 參數"),
         labeled("分類", field(&rule.category, "不設定分類", |v| msg(RuleMessage::Category(v)), Length::Fill, false)),
-        labeled("儲存到", field(&rule.save_path, "空白：使用預設的下載資料夾", |v| msg(RuleMessage::SavePath(v)), Length::Fill, false)),
+        labeled(
+            "儲存到",
+            field(
+                &rule.save_path,
+                "空白：使用預設的下載資料夾",
+                |v| msg(RuleMessage::SavePath(v)),
+                Length::Fill,
+                false
+            )
+        ),
         labeled(
             "加入後",
             segment(vec![
@@ -429,13 +469,17 @@ fn matching(editor: &RuleEditor) -> Element<'_, Message> {
     let available = size::RULE_SIDE_WIDTH - size::SPACE_4 - size::SCROLLBAR;
     for (feed, titles) in &editor.preview {
         list = list.push(
-            row![icon(Icon::Folder, size::ICON_SMALL, IconTone::Secondary), label(feed.clone()).font(theme::FONT_UI_MEDIUM)]
-                .spacing(size::SPACE_1)
-                .align_y(Alignment::Center),
+            row![
+                icon(Icon::Folder, size::ICON_SMALL, IconTone::Secondary),
+                label(feed.clone()).font(theme::FONT_UI_MEDIUM)
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center),
         );
         for title in titles {
             let (shown, cut) = ellipsize(title, available, size::TEXT_TABLE, false);
-            let line = container(small(shown.into_owned())).padding(iced::Padding { left: size::SPACE_4, ..iced::Padding::ZERO });
+            let line = container(small(shown.into_owned()))
+                .padding(iced::Padding { left: size::SPACE_4, ..iced::Padding::ZERO });
             list = list.push(if cut { tip(line, title.clone(), tooltip::Position::Left) } else { line.into() });
         }
     }

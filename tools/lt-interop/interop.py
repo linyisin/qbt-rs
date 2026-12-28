@@ -227,7 +227,50 @@ def scenario_rqbit_seeds_lt_downloads(name, flags, magnet_kind=None):
         p.wait()
 
 
+def scenario_only_some_files(name, flags):
+    """libtorrent seeds, rqbit downloads only dir/b.bin and z.bin (`--filename-re`).
+
+    The selected files must match byte for byte. The others must not exist at all: their
+    bytes in the shared boundary pieces go to the libtorrent-style part file
+    `.<info hash>.parts` instead."""
+    src = os.path.join(WORK, name, "src")
+    out = os.path.join(WORK, name, "rqbit-out")
+    _, files = make_data(src, name)
+    tor = make_torrent(src, name, flags)
+    ses, port = lt_session()
+    atp = lt.add_torrent_params()
+    atp.ti = lt.torrent_info(tor)
+    atp.save_path = src
+    h = ses.add_torrent(atp)
+    log = []
+    if not wait_lt(ses, h, log, lambda s: s.is_seeding, 30):
+        return False, ["libtorrent did not start seeding"] + log[-10:]
+    p = start_rqbit(
+        ["download", "-e", "-o", out, "-r", r"(b|z)\.bin$", "--initial-peers", f"127.0.0.1:{port}", tor],
+        name + "-rqbit-download.log",
+    )
+    try:
+        rc = p.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = "timeout"
+    drain(ses, log)
+    if rc != 0:
+        return False, [f"rqbit exit: {rc}"] + log[-10:]
+    base = find_rqbit_payload(out, name)
+    wanted = {rel: data for rel, data in files.items() if rel in ("dir/b.bin", "z.bin")}
+    bad = compare(base, wanted)
+    for rel in ("a.bin", "dir/c.bin"):
+        if os.path.exists(os.path.join(base, rel)):
+            bad.append(f"unselected file was created: {rel}")
+    parts = [f for f in os.listdir(base) if f.endswith(".parts")]
+    if not parts:
+        bad.append("no .parts file for the boundary pieces")
+    return not bad, bad
+
+
 SCENARIOS = {
+    "only-some-files-lt-to-rqbit": lambda: scenario_only_some_files("ofa", lt.create_torrent.v1_only),
     "v2-lt-to-rqbit": lambda: scenario_lt_seeds_rqbit_downloads(
         "v2a", lt.create_torrent.v2_only
     ),

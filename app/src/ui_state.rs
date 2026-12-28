@@ -107,7 +107,8 @@ impl UiState {
         let flag = |name: &str, default: bool| value[name].as_bool().unwrap_or(default);
         let b = &base.settings;
         let settings = Settings {
-            theme: find(&[ThemePref::System, ThemePref::Light, ThemePref::Dark], value["theme"].as_str()).unwrap_or(b.theme),
+            theme: find(&[ThemePref::System, ThemePref::Light, ThemePref::Dark], value["theme"].as_str())
+                .unwrap_or(b.theme),
             units: find(&[UnitSystem::Binary, UnitSystem::Decimal], value["units"].as_str()).unwrap_or(b.units),
             reduce_motion: flag("reduce_motion", b.reduce_motion),
             show_toolbar: flag("show_toolbar", b.show_toolbar),
@@ -140,7 +141,8 @@ impl UiState {
             sub_descending: sort_value["sub_descending"].as_bool().unwrap_or(base.sort.sub_descending),
         };
         let window = &value["window"];
-        let dimension = |v: &Value, min: f64| v.as_f64().filter(|x| x.is_finite() && *x >= min && *x <= 16384.0).map(|x| x as f32);
+        let dimension =
+            |v: &Value, min: f64| v.as_f64().filter(|x| x.is_finite() && *x >= min && *x <= 16384.0).map(|x| x as f32);
         UiState {
             settings,
             log_enabled: value["log"]["enabled"].as_bool().unwrap_or(base.log_enabled),
@@ -182,7 +184,9 @@ impl UiState {
                         .map(|n| n.trim().chars().take(crate::app::MAX_INSTANCE_NAME).collect())
                         .unwrap_or_else(|| b.instance_name.clone()),
                     confirm_recheck: a["confirm_recheck"].as_bool().unwrap_or(b.confirm_recheck),
-                    confirm_remove_all_tags: a["confirm_remove_all_tags"].as_bool().unwrap_or(b.confirm_remove_all_tags),
+                    confirm_remove_all_tags: a["confirm_remove_all_tags"]
+                        .as_bool()
+                        .unwrap_or(b.confirm_remove_all_tags),
                 }
             },
         }
@@ -220,7 +224,11 @@ mod tests {
             log_types: MsgTypes::default(),
             columns: Column::ALL
                 .iter()
-                .map(|c| ColumnState { column: *c, width: crate::theme::column_width(*c), visible: c.default_visible() })
+                .map(|c| ColumnState {
+                    column: *c,
+                    width: crate::theme::column_width(*c),
+                    visible: c.default_visible(),
+                })
                 .collect(),
             sort: SortSpec { column: Column::QueuePosition, ..SortSpec::default() },
             details_ratio: 0.62,
@@ -245,7 +253,8 @@ mod tests {
         s.log_types.set(crate::log::MsgType::Normal, false);
         s.columns.iter_mut().find(|c| c.column == Column::Size).unwrap().width = 123.0;
         s.columns.iter_mut().find(|c| c.column == Column::SavePath).unwrap().visible = true;
-        s.sort = SortSpec { column: Column::DlSpeed, descending: true, sub_column: Column::Name, sub_descending: false };
+        s.sort =
+            SortSpec { column: Column::DlSpeed, descending: true, sub_column: Column::Name, sub_descending: false };
         s.details_ratio = 0.5;
         s.detail_tab = DetailTab::Peers;
         s.window_size = Size::new(1440.0, 900.0);

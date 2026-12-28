@@ -273,7 +273,9 @@ mod tests {
         assert!(COUNTRIES.windows(2).all(|w| w[0].0 < w[1].0), "要依代碼排序且不重複");
         // 同 qBittorrent 的清單：249 個正式指派的代碼。
         assert_eq!(COUNTRIES.len(), 249);
-        assert!(COUNTRIES.iter().all(|(c, n)| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && !n.is_empty()));
+        assert!(COUNTRIES
+            .iter()
+            .all(|(c, n)| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) && !n.is_empty()));
     }
 
     #[test]

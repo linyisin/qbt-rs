@@ -30,8 +30,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSSquareStatusItemLength,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem,
+    NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
 use objc2_foundation::{NSData, NSSize, NSString};
 
@@ -197,7 +197,12 @@ unsafe extern "C-unwind" fn dock_menu(this: *mut AnyObject, _cmd: Sel, _sender: 
 
 /// `- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag`：
 /// 點 Dock 圖示時顯示主視窗（同原版 `handleDockClicked` → `activationRequested`）。
-unsafe extern "C-unwind" fn dock_clicked(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject, _visible: Bool) -> Bool {
+unsafe extern "C-unwind" fn dock_clicked(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    _sender: *mut AnyObject,
+    _visible: Bool,
+) -> Bool {
     send(TrayEvent::ShowWindow);
     Bool::YES
 }
@@ -237,9 +242,10 @@ fn install_methods(class: &AnyClass) {
             sel!(applicationDockMenu:),
             // SAFETY: 只是把函式指標轉成 objc runtime 的 IMP 型別；呼叫時的簽名和 type encoding 相符。
             unsafe {
-                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut NSMenu, Imp>(
-                    dock_menu,
-                )
+                std::mem::transmute::<
+                    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut NSMenu,
+                    Imp,
+                >(dock_menu)
             },
             type_encoding(&object, &[&object]),
         ),
@@ -257,7 +263,9 @@ fn install_methods(class: &AnyClass) {
             sel!(qbtMenuAction:),
             // SAFETY: 同上。
             unsafe {
-                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSMenuItem), Imp>(menu_action)
+                std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSMenuItem), Imp>(
+                    menu_action,
+                )
             },
             type_encoding(&Encoding::Void, &[&object]),
         ),
@@ -318,7 +326,8 @@ fn setup(ready: std::sync::mpsc::Sender<Result<(), String>>) {
 pub(super) fn run() -> impl futures::Stream<Item = TrayMessage> {
     use futures::StreamExt;
     let (events, receiver) = futures::channel::mpsc::unbounded();
-    let shared = Arc::new(Shared { state: Mutex::new(TrayState { window_visible: true, ..TrayState::default() }), events });
+    let shared =
+        Arc::new(Shared { state: Mutex::new(TrayState { window_visible: true, ..TrayState::default() }), events });
     let first = if SHARED.set(shared.clone()).is_err() {
         futures::future::Either::Left(futures::future::ready(TrayMessage::Unavailable("Dock 選單已經設定過了".into())))
     } else {
@@ -326,10 +335,11 @@ pub(super) fn run() -> impl futures::Stream<Item = TrayMessage> {
         DispatchQueue::main().exec_async(move || setup(ready_tx));
         // 主執行緒忙著跑 iced 的事件迴圈時，setup 會在下一輪執行；在別的執行緒等它完成。
         futures::future::Either::Right(async move {
-            let result = tokio::task::spawn_blocking(move || ready_rx.recv().map_err(|e| e.to_string()).and_then(|r| r))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r);
+            let result =
+                tokio::task::spawn_blocking(move || ready_rx.recv().map_err(|e| e.to_string()).and_then(|r| r))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
             match result {
                 Ok(()) => TrayMessage::Ready(TrayHandle { shared }),
                 Err(e) => TrayMessage::Unavailable(e),

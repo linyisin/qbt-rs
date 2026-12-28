@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, rule, text, tooltip, Rule, Text};
-use iced::{Alignment, Element, Length};
+use iced::{Element, Length};
 
 use crate::app::Message;
 use crate::theme::{self, size, IconTone};
@@ -30,7 +30,11 @@ pub fn small<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
 
 /// 說明文字（12px、次要文字色、會自動換行）：對話框裡較長的說明用。
 pub fn note<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(content).size(size::TEXT_SMALL).font(theme::FONT_UI).wrapping(Wrapping::WordOrGlyph).style(theme::text_secondary)
+    text(content)
+        .size(size::TEXT_SMALL)
+        .font(theme::FONT_UI)
+        .wrapping(Wrapping::WordOrGlyph)
+        .style(theme::text_secondary)
 }
 
 /// 標題（Medium 字重）。
@@ -54,31 +58,23 @@ pub fn tip<'a>(
     hint: impl text::IntoFragment<'a>,
     position: tooltip::Position,
 ) -> Element<'a, Message> {
-    tooltip(
-        content,
-        container(small(hint)).padding([size::SPACE_1, size::SPACE_2]),
-        position,
-    )
-    .gap(size::SPACE_1)
-    .delay(Duration::from_millis(theme::TOOLTIP_DELAY_MS))
-    .style(theme::tooltip)
-    .into()
+    tooltip(content, container(small(hint)).padding([size::SPACE_1, size::SPACE_2]), position)
+        .gap(size::SPACE_1)
+        .delay(Duration::from_millis(theme::TOOLTIP_DELAY_MS))
+        .style(theme::tooltip)
+        .into()
 }
 
 /// 工具列的純圖示按鈕。純圖示按鈕一定要有 tooltip 文字（CLAUDE.md §8）。
 /// `on_press` 為 `None` 時按鈕停用，圖示變成停用色。
 pub fn icon_button<'a>(glyph: Icon, hint: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
     let tone = if on_press.is_some() { IconTone::Primary } else { IconTone::Disabled };
-    let button = button(
-        container(icon(glyph, size::ICON, tone))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(size::TOOLBAR_BUTTON))
-    .height(Length::Fixed(size::TOOLBAR_BUTTON))
-    .padding(0)
-    .style(theme::toolbar_button)
-    .on_press_maybe(on_press);
+    let button = button(container(icon(glyph, size::ICON, tone)).center_x(Length::Fill).center_y(Length::Fill))
+        .width(Length::Fixed(size::TOOLBAR_BUTTON))
+        .height(Length::Fixed(size::TOOLBAR_BUTTON))
+        .padding(0)
+        .style(theme::toolbar_button)
+        .on_press_maybe(on_press);
     tip(button, hint, tooltip::Position::Bottom)
 }
 
@@ -165,13 +161,6 @@ pub fn ellipsize(content: &str, max_px: f32, font_px: f32, mono: bool) -> (Cow<'
     let mut out = content[..end].trim_end().to_string();
     out.push('…');
     (Cow::Owned(out), true)
-}
-
-/// 置中對齊的一列（圖示＋文字）。
-pub fn icon_label<'a>(glyph: Icon, tone: IconTone, content: Text<'a>) -> iced::widget::Row<'a, Message> {
-    iced::widget::row![icon(glyph, size::ICON_SMALL, tone), content]
-        .spacing(size::SPACE_1 + 2.0)
-        .align_y(Alignment::Center)
 }
 
 #[cfg(test)]

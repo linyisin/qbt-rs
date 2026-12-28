@@ -26,10 +26,10 @@ pub mod store;
 
 use std::fmt;
 
-pub use queue::QueueSettings;
 pub use crate::model::share_limits::ShareLimits;
 pub use crate::model::speed_schedule::{ScheduleDays, SpeedSchedule};
 pub use crate::net::{ProxyKind, ProxySettings};
+pub use queue::QueueSettings;
 
 /// 協定加密（MSE/PE），對應 qBittorrent「BitTorrent → 加密模式」，預設同 qBittorrent 的「允許加密」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,8 +105,7 @@ impl PeerProtocol {
 }
 
 use crate::model::{
-    DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
-    WebSeedEntry,
+    DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
 
 /// 後端的版本號：每次資料有變動就遞增。GUI 記住上次看到的版本，
@@ -143,8 +142,6 @@ pub enum MergeTrackers {
     Ask,
     /// 合併（使用者回答「是」）。
     Yes,
-    /// 不合併。
-    No,
 }
 
 /// 手動加入了已經在清單裡的 torrent，等使用者決定要不要合併 tracker。
@@ -310,7 +307,12 @@ pub struct Statistics {
 /// UDP 要有連接埠。回傳正規化後的網址。
 pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
     let text = text.trim();
-    let bad = || BackendError::new(format!("「{text}」不是正確的 tracker 網址"), "請輸入 http://、https:// 或 udp:// 開頭的完整網址，例如 udp://tracker.example.org:6969/announce");
+    let bad = || {
+        BackendError::new(
+            format!("「{text}」不是正確的 tracker 網址"),
+            "請輸入 http://、https:// 或 udp:// 開頭的完整網址，例如 udp://tracker.example.org:6969/announce",
+        )
+    };
     let url = reqwest::Url::parse(text).map_err(|_| bad())?;
     match url.scheme() {
         "http" | "https" if url.host().is_some() => Ok(url.to_string()),
@@ -549,7 +551,8 @@ pub enum StopCondition {
 }
 
 impl StopCondition {
-    pub const ALL: [StopCondition; 3] = [StopCondition::None, StopCondition::MetadataReceived, StopCondition::FilesChecked];
+    pub const ALL: [StopCondition; 3] =
+        [StopCondition::None, StopCondition::MetadataReceived, StopCondition::FilesChecked];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -597,8 +600,12 @@ impl TorrentPreview {
     }
 }
 
+/// 只等它做完、沒有結果的背景工作（`shutdown`、`flush`）。
+pub type DoneFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// `preview` 的結果：GUI 用 `Task::perform` 在背景執行，不會卡住畫面。
-pub type PreviewFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<TorrentPreview, BackendError>> + Send>>;
+pub type PreviewFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<TorrentPreview, BackendError>> + Send>>;
 
 /// GUI 對後端下的指令。
 #[derive(Clone, Debug, PartialEq)]
@@ -607,46 +614,96 @@ pub enum Command {
     Stop(Vec<TorrentId>),
     /// 強制開始（不受佇列限制）。
     ForceStart(Vec<TorrentId>),
-    Remove { ids: Vec<TorrentId>, delete_files: bool },
+    Remove {
+        ids: Vec<TorrentId>,
+        delete_files: bool,
+    },
     /// 強制重新檢查。
     Recheck(Vec<TorrentId>),
     /// 強制重新宣告。
     Reannounce(Vec<TorrentId>),
     /// 新增 HTTP 來源（web seed，BEP 19）；網址要先經過 [`parse_web_seed_url`]。
-    AddWebSeeds { id: TorrentId, urls: Vec<String> },
+    AddWebSeeds {
+        id: TorrentId,
+        urls: Vec<String>,
+    },
     /// 移除 HTTP 來源。
-    RemoveWebSeeds { id: TorrentId, urls: Vec<String> },
-    Rename { id: TorrentId, name: String },
+    RemoveWebSeeds {
+        id: TorrentId,
+        urls: Vec<String>,
+    },
+    Rename {
+        id: TorrentId,
+        name: String,
+    },
     /// 設定分類；空字串表示取消分類。
-    SetCategory { ids: Vec<TorrentId>, category: String },
-    AddTags { ids: Vec<TorrentId>, tags: Vec<String> },
-    RemoveTags { ids: Vec<TorrentId>, tags: Vec<String> },
+    SetCategory {
+        ids: Vec<TorrentId>,
+        category: String,
+    },
+    AddTags {
+        ids: Vec<TorrentId>,
+        tags: Vec<String>,
+    },
+    RemoveTags {
+        ids: Vec<TorrentId>,
+        tags: Vec<String>,
+    },
     /// 搬移儲存位置。
-    Move { ids: Vec<TorrentId>, save_path: String },
+    Move {
+        ids: Vec<TorrentId>,
+        save_path: String,
+    },
     /// 匯出 .torrent 檔到資料夾（qBittorrent `TransferListWidget::exportTorrent`）：檔名是 torrent 名稱，
     /// 已經有同名的檔案就加「 (1)」「 (2)」…；內容是目前的 tracker 與 web seed。
-    ExportTorrents { ids: Vec<TorrentId>, folder: String },
+    ExportTorrents {
+        ids: Vec<TorrentId>,
+        folder: String,
+    },
     /// 個別下載限速（bytes/s）；0 表示不限。
-    SetDownloadLimit { ids: Vec<TorrentId>, limit: u64 },
+    SetDownloadLimit {
+        ids: Vec<TorrentId>,
+        limit: u64,
+    },
     /// 個別上傳限速（bytes/s）；0 表示不限。
-    SetUploadLimit { ids: Vec<TorrentId>, limit: u64 },
+    SetUploadLimit {
+        ids: Vec<TorrentId>,
+        limit: u64,
+    },
     /// 依順序下載（qBittorrent `setSequentialDownload`）。
-    SetSequential { ids: Vec<TorrentId>, enabled: bool },
+    SetSequential {
+        ids: Vec<TorrentId>,
+        enabled: bool,
+    },
     /// 先下載首尾 piece（qBittorrent `setFirstLastPiecePriority`）。
-    SetFirstLastPiece { ids: Vec<TorrentId>, enabled: bool },
+    SetFirstLastPiece {
+        ids: Vec<TorrentId>,
+        enabled: bool,
+    },
     /// 超級做種（qBittorrent `setSuperSeeding`）。
-    SetSuperSeeding { ids: Vec<TorrentId>, enabled: bool },
+    SetSuperSeeding {
+        ids: Vec<TorrentId>,
+        enabled: bool,
+    },
     /// 個別分享限制（qBittorrent `Torrent::setShareLimits`）；「預設」的項目用全域設定。
-    SetShareLimits { ids: Vec<TorrentId>, limits: ShareLimits },
-    SetFilePriority { id: TorrentId, files: Vec<usize>, priority: DownloadPriority },
+    SetShareLimits {
+        ids: Vec<TorrentId>,
+        limits: ShareLimits,
+    },
+    SetFilePriority {
+        id: TorrentId,
+        files: Vec<usize>,
+        priority: DownloadPriority,
+    },
     QueueTop(Vec<TorrentId>),
     QueueUp(Vec<TorrentId>),
     QueueDown(Vec<TorrentId>),
     QueueBottom(Vec<TorrentId>),
     Add(AddRequest),
-    CreateCategory(String),
     RemoveCategory(String),
+    /// 只建立標籤，不套用到 torrent（側欄標籤選單的「新增標籤…」）。
     CreateTag(String),
+    /// 移除標籤，也從所有 torrent 上拿掉。
     RemoveTag(String),
     /// 全域下載限速（bytes/s）；0 表示不限。
     SetGlobalDownloadLimit(u64),
@@ -659,7 +716,10 @@ pub enum Command {
     /// 全域分享限制（qBittorrent「選項 → BitTorrent → 做種限制」）。
     SetGlobalShareLimits(ShareLimits),
     /// 分類的分享限制（qBittorrent「編輯分類」裡的分享限制）；「預設」的項目用父分類或全域的。
-    SetCategoryShareLimits { category: String, limits: ShareLimits },
+    SetCategoryShareLimits {
+        category: String,
+        limits: ShareLimits,
+    },
     /// 連線與 BitTorrent 的設定（下次啟動生效）。
     SetConnectionSettings(ConnectionSettings),
     /// 自動加到新下載的 tracker。
@@ -672,21 +732,46 @@ pub enum Command {
     SetDownloadSettings(DownloadSettings),
     /// 設定儲存位置（qBittorrent「Torrent 選項」的「儲存到」與「未完成的 torrent 放在另一個路徑」）：
     /// 還沒下載完而且有 `download_path` 的放在那裡、完成後搬到 `save_path`；其他的搬到 `save_path`。
-    SetLocation { ids: Vec<TorrentId>, save_path: String, download_path: Option<String> },
+    SetLocation {
+        ids: Vec<TorrentId>,
+        save_path: String,
+        download_path: Option<String>,
+    },
     /// 這些 torrent 停用（`Some(true)`）或恢復（`Some(false)`）DHT／PeX／LSD；`None` 不變。
-    SetPeerDiscovery { ids: Vec<TorrentId>, dht_disabled: Option<bool>, pex_disabled: Option<bool>, lsd_disabled: Option<bool> },
+    SetPeerDiscovery {
+        ids: Vec<TorrentId>,
+        dht_disabled: Option<bool>,
+        pex_disabled: Option<bool>,
+        lsd_disabled: Option<bool>,
+    },
     /// 新增 tracker（qBittorrent「新增 tracker…」）；網址要先經過 [`parse_tracker_url`]。
-    AddTrackers { id: TorrentId, urls: Vec<String> },
+    AddTrackers {
+        id: TorrentId,
+        urls: Vec<String>,
+    },
     /// 編輯 tracker 網址（qBittorrent「編輯 tracker 網址…」）。
-    EditTracker { id: TorrentId, old: String, new: String },
+    EditTracker {
+        id: TorrentId,
+        old: String,
+        new: String,
+    },
     /// 移除 tracker。
-    RemoveTrackers { id: TorrentId, urls: Vec<String> },
+    RemoveTrackers {
+        id: TorrentId,
+        urls: Vec<String>,
+    },
     /// 只對這些 tracker 強制重新宣告（qBittorrent「對選取的 tracker 強制重新宣告」）。
-    ReannounceTrackers { id: TorrentId, urls: Vec<String> },
+    ReannounceTrackers {
+        id: TorrentId,
+        urls: Vec<String>,
+    },
     /// 永久封鎖這些 IP（加到手動封鎖的清單；qBittorrent `Session::banIP`）。
     BanPeers(Vec<String>),
     /// 連線到使用者輸入的 peer（qBittorrent「新增使用者…」，`Torrent::connectPeer`）。
-    AddPeers { id: TorrentId, peers: Vec<std::net::SocketAddr> },
+    AddPeers {
+        id: TorrentId,
+        peers: Vec<std::net::SocketAddr>,
+    },
     /// 連線數上限（qBittorrent「選項 → 連線 → 連線限制」）。
     SetConnectionLimits(ConnectionLimits),
     /// 上傳名額（qBittorrent「選項 → 連線 → 連線限制」）：同時上傳給幾個 peer；`None` 不限制。
@@ -726,10 +811,7 @@ impl BackendError {
 
     /// 這個後端還不支援某項功能。
     pub fn unsupported(feature: &str) -> Self {
-        BackendError::new(
-            format!("目前的引擎還不支援「{feature}」"),
-            "這項功能會在之後的版本提供",
-        )
+        BackendError::new(format!("目前的引擎還不支援「{feature}」"), "這項功能會在之後的版本提供")
     }
 }
 
@@ -860,6 +942,17 @@ pub trait TorrentBackend: Send + Sync {
     /// 程式結束前寫入還沒存的資料（例如統計的歷來量、累計時間）。
     fn save_before_exit(&self) {}
 
+    /// 結束程式：停止引擎（暫停每個 torrent、把下載進度寫進磁碟、通知 tracker），做完才真的結束。
+    /// 之後不再排程（佇列不會把被暫停的 torrent 又開始）。
+    fn shutdown(&self) -> DoneFuture {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// 電腦要關機、睡眠之前：把下載進度寫進磁碟，但不停止任何 torrent。
+    fn flush(&self) -> DoneFuture {
+        Box::pin(std::future::ready(()))
+    }
+
     /// 統計；後端不支援時回傳 `None`。
     fn statistics(&self) -> Option<Statistics> {
         None
@@ -927,15 +1020,23 @@ mod tests {
     fn peer_addresses_like_qbittorrent() {
         assert_eq!(parse_peer_address(" 192.0.2.1:6881 "), Some("192.0.2.1:6881".parse().unwrap()));
         assert_eq!(parse_peer_address("[2001:db8::1]:51413"), Some("[2001:db8::1]:51413".parse().unwrap()));
-        for bad in ["192.0.2.1", "192.0.2.1:0", "192.0.2.1:70000", "2001:db8::1:6881", "[2001:db8::1]", "a.b.c.d:1", "1.2.3.4:5:6", ""] {
+        for bad in [
+            "192.0.2.1",
+            "192.0.2.1:0",
+            "192.0.2.1:70000",
+            "2001:db8::1:6881",
+            "[2001:db8::1]",
+            "a.b.c.d:1",
+            "1.2.3.4:5:6",
+            "",
+        ] {
             assert_eq!(parse_peer_address(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn error_message_says_what_happened_and_what_to_do() {
-        let e = BackendError::new("找不到下載資料夾", "請在設定中重新選擇路徑")
-            .with_detail("os error 3");
+        let e = BackendError::new("找不到下載資料夾", "請在設定中重新選擇路徑").with_detail("os error 3");
         assert_eq!(e.message(), "找不到下載資料夾，請在設定中重新選擇路徑");
         assert_eq!(e.to_string(), e.message());
         assert!(!e.message().contains("os error"), "原始錯誤字串不顯示給使用者");

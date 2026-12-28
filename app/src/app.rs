@@ -27,30 +27,34 @@ mod rss_rules;
 mod search_page;
 mod share_limits_form;
 mod torrent_options;
-pub use share_limits_form::{LimitChoice, ShareLimitKind, ShareLimitsForm};
-pub use share_limits_form::{describe_minutes as share_limits_describe_minutes, describe_ratio as share_limits_describe_ratio};
 pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
-pub use search_page::{JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange};
-pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
-pub use rss_page::unix_ms;
-pub use torrent_options::{TorrentOptionsChange, TorrentOptionsForm};
-pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
-pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
+pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
+pub use rss_page::unix_ms;
+pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
+pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
+pub use search_page::{
+    JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange,
+};
+pub use share_limits_form::{
+    describe_minutes as share_limits_describe_minutes, describe_ratio as share_limits_describe_ratio,
+};
+pub use share_limits_form::{LimitChoice, ShareLimitKind, ShareLimitsForm};
+pub use torrent_options::{TorrentOptionsChange, TorrentOptionsForm};
 
 use crate::backend::engine::{EngineConfig, LibrqbitBackend};
 use crate::backend::mock::MockBackend;
 use crate::backend::{
-    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, IpFilterSettings, ProxyKind,
-    ProxySettings, ConnectionSettings, EncryptionMode, PeerProtocol,
-    ContentLayout, DownloadSettings, QueueSettings, StopCondition, Revision, ScheduleDays, SpeedSettings, TorrentBackend, TorrentFileDelete, TorrentPreview,
-    UploadSlots,
+    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, ConnectionSettings,
+    ContentLayout, DownloadSettings, EncryptionMode, IpFilterSettings, PeerProtocol, ProxyKind, ProxySettings,
+    QueueSettings, Revision, ScheduleDays, SpeedSettings, StopCondition, TorrentBackend, TorrentFileDelete,
+    TorrentPreview, UploadSlots,
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
-    Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup,
-    TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
+    Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup, TorrentDetails,
+    TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
 use crate::theme::{self, size, Tokens};
 use crate::tray::{self, TrayEvent, TrayHandle, TrayMessage, TrayState};
@@ -305,6 +309,8 @@ pub enum PromptKind {
     Rename,
     NewCategory,
     AddTag,
+    /// 側欄標籤選單的「新增標籤…」：只建立標籤，不套用到 torrent（qBittorrent `TagFilterWidget::addTag`）。
+    CreateTag,
     Move,
     DownloadLimit,
     UploadLimit,
@@ -327,7 +333,7 @@ impl PromptKind {
         match self {
             PromptKind::Rename => "重新命名",
             PromptKind::NewCategory => "設定新分類",
-            PromptKind::AddTag => "新增標籤",
+            PromptKind::AddTag | PromptKind::CreateTag => "新增標籤",
             PromptKind::Move => "搬移儲存位置",
             PromptKind::DownloadLimit => "下載速率限制",
             PromptKind::UploadLimit => "上傳速率限制",
@@ -346,12 +352,15 @@ impl PromptKind {
             PromptKind::Rename => "新的名稱",
             PromptKind::NewCategory => "分類名稱，用 / 表示子分類，例如「影片/電影」",
             PromptKind::AddTag => "標籤名稱，多個標籤用逗號分隔",
+            PromptKind::CreateTag => "標籤名稱（不能有逗號）",
             PromptKind::Move => "新的資料夾路徑",
             PromptKind::RssNewFeed => "RSS feed 的網址，例如 https://example.com/rss",
             PromptKind::RssNewFolder => "資料夾名稱",
             PromptKind::RssRename => "新的名稱",
             PromptKind::RssMove => "目的資料夾；子資料夾用反斜線（\\）分隔，留空表示最上層",
-            PromptKind::ExportTorrent => "存放 .torrent 檔的資料夾（完整路徑）；匯出的內容是目前的 tracker，不一定和原本的檔案相同",
+            PromptKind::ExportTorrent => {
+                "存放 .torrent 檔的資料夾（完整路徑）；匯出的內容是目前的 tracker，不一定和原本的檔案相同"
+            }
             _ => "單位是 KiB/s，輸入 0 表示不限制",
         }
     }
@@ -395,7 +404,10 @@ pub enum PreviewState {
     NotLoaded,
     Loading,
     /// 讀到了；`selected` 是勾選的檔案編號。
-    Ready { preview: TorrentPreview, selected: BTreeSet<usize> },
+    Ready {
+        preview: TorrentPreview,
+        selected: BTreeSet<usize>,
+    },
     /// 讀取失敗的說明（「發生什麼事＋怎麼處理」）。
     Failed(String),
 }
@@ -523,7 +535,9 @@ impl SpeedForm {
             }
         };
         let time = |text: &str| {
-            parse_time(text).ok_or_else(|| BackendError::new("排程的時間格式不正確", "請用 24 小時制的「時:分」，例如 08:00 或 22:30"))
+            parse_time(text).ok_or_else(|| {
+                BackendError::new("排程的時間格式不正確", "請用 24 小時制的「時:分」，例如 08:00 或 22:30")
+            })
         };
         Ok(SpeedSettings {
             download: rate(&self.download)?,
@@ -590,7 +604,9 @@ impl DownloadsForm {
             show_add_dialog: d.show_add_dialog,
             delete_torrent_file: d.delete_torrent_file,
             excluded_enabled: d.excluded_enabled,
-            excluded_names: creator::EditorText(iced::widget::text_editor::Content::with_text(&d.excluded_names.join("\n"))),
+            excluded_names: creator::EditorText(iced::widget::text_editor::Content::with_text(
+                &d.excluded_names.join("\n"),
+            )),
             exclude_no_extension: d.exclude_no_extension,
             run_on_added_enabled: d.run_on_added_enabled,
             run_on_added: d.run_on_added.clone(),
@@ -626,7 +642,14 @@ impl DownloadsForm {
             show_add_dialog: self.show_add_dialog,
             delete_torrent_file: self.delete_torrent_file,
             excluded_enabled: self.excluded_enabled,
-            excluded_names: self.excluded_names.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+            excluded_names: self
+                .excluded_names
+                .text()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect(),
             exclude_no_extension: self.exclude_no_extension,
             run_on_added_enabled: self.run_on_added_enabled,
             run_on_added: self.run_on_added.trim().to_string(),
@@ -649,7 +672,9 @@ impl DownloadsForm {
             merge_trackers: self.merge_trackers,
             confirm_merge_trackers: self.confirm_merge_trackers,
             recheck_on_completion: self.recheck_on_completion,
-            torrent_file_size_limit_mib: self.size_limit_mib().unwrap_or(crate::backend::DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB),
+            torrent_file_size_limit_mib: self
+                .size_limit_mib()
+                .unwrap_or(crate::backend::DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB),
         }
     }
 
@@ -748,14 +773,26 @@ impl FileLogForm {
 
     /// 檢查並轉成設定。只檢查用得到的欄位（同 qBittorrent，停用的輸入框不影響）；用不到又填錯的
     /// 數字保留 `saved` 的值。
-    pub fn parse(&self, saved: &crate::file_logger::FileLogSettings) -> Result<crate::file_logger::FileLogSettings, BackendError> {
+    pub fn parse(
+        &self,
+        saved: &crate::file_logger::FileLogSettings,
+    ) -> Result<crate::file_logger::FileLogSettings, BackendError> {
         use crate::file_logger::{MAX_AGE, MAX_MAX_SIZE, MIN_AGE, MIN_MAX_SIZE};
         let path = self.path.trim().to_string();
-        let size = self.max_size.trim().parse::<u64>().ok().map(|k| k.saturating_mul(1024)).filter(|s| (MIN_MAX_SIZE..=MAX_MAX_SIZE).contains(s));
+        let size = self
+            .max_size
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|k| k.saturating_mul(1024))
+            .filter(|s| (MIN_MAX_SIZE..=MAX_MAX_SIZE).contains(s));
         let age = self.age.trim().parse::<u32>().ok().filter(|a| (MIN_AGE..=MAX_AGE).contains(a));
         if self.enabled {
             if path.is_empty() {
-                return Err(BackendError::new("沒有填記錄檔的資料夾", "請輸入資料夾，或取消勾選「把執行紀錄寫進檔案」"));
+                return Err(BackendError::new(
+                    "沒有填記錄檔的資料夾",
+                    "請輸入資料夾，或取消勾選「把執行紀錄寫進檔案」",
+                ));
             }
             if self.backup && size.is_none() {
                 return Err(BackendError::new(
@@ -764,7 +801,10 @@ impl FileLogForm {
                 ));
             }
             if self.delete_old && age.is_none() {
-                return Err(BackendError::new("備份的保留時間不正確", format!("請輸入 {MIN_AGE} 到 {MAX_AGE} 之間的整數")));
+                return Err(BackendError::new(
+                    "備份的保留時間不正確",
+                    format!("請輸入 {MIN_AGE} 到 {MAX_AGE} 之間的整數"),
+                ));
             }
         }
         Ok(crate::file_logger::FileLogSettings {
@@ -854,7 +894,10 @@ impl ProxyForm {
             (_, None) => return Err(BackendError::new("Proxy 的連接埠不正確", "請輸入 1 到 65535 之間的數字")),
         };
         if self.kind != ProxyKind::None && self.host.trim().is_empty() {
-            return Err(BackendError::new("沒有填 proxy 伺服器的主機", "請輸入主機名稱或 IP 位址，或把類型改成「不使用」"));
+            return Err(BackendError::new(
+                "沒有填 proxy 伺服器的主機",
+                "請輸入主機名稱或 IP 位址，或把類型改成「不使用」",
+            ));
         }
         Ok(ProxySettings {
             kind: self.kind,
@@ -1115,20 +1158,43 @@ pub fn parse_limit(text: &str) -> Option<Option<u32>> {
 pub enum Dialog {
     AddLink(AddForm),
     AddFile(AddForm),
-    ConfirmRemove { ids: Vec<TorrentId>, delete_files: bool },
-    Prompt { kind: PromptKind, ids: Vec<TorrentId>, value: String },
+    ConfirmRemove {
+        ids: Vec<TorrentId>,
+        delete_files: bool,
+    },
+    Prompt {
+        kind: PromptKind,
+        ids: Vec<TorrentId>,
+        value: String,
+    },
     /// 刪除 RSS 的 feed 或資料夾前確認。
-    ConfirmRssRemove { path: String },
+    ConfirmRssRemove {
+        path: String,
+    },
     /// 「Torrent 選項」（qBittorrent `TorrentOptionsDialog`）。
     TorrentOptions(Box<TorrentOptionsForm>),
     /// 新增 tracker（qBittorrent `TrackersAdditionDialog`）：一行一個網址，也可以從網址下載清單。
-    AddTrackers { id: TorrentId, text: creator::EditorText, list_url: String, downloading: bool },
+    AddTrackers {
+        id: TorrentId,
+        text: creator::EditorText,
+        list_url: String,
+        downloading: bool,
+    },
     /// 編輯 tracker 網址（qBittorrent `editSelectedTracker`）。
-    EditTracker { id: TorrentId, old: String, value: String },
+    EditTracker {
+        id: TorrentId,
+        old: String,
+        value: String,
+    },
     /// 永久封鎖使用者前確認（qBittorrent `banSelectedPeers`）。
-    ConfirmBanPeers { ips: Vec<String> },
+    ConfirmBanPeers {
+        ips: Vec<String>,
+    },
     /// 新增使用者（qBittorrent `PeersAdditionDialog`）：一行一個「IP:連接埠」。
-    AddPeers { id: TorrentId, text: creator::EditorText },
+    AddPeers {
+        id: TorrentId,
+        text: creator::EditorText,
+    },
     /// RSS 下載器（自動下載規則編輯器）。
     RssDownloader(Box<RuleEditor>),
     /// 搜尋外掛（安裝、啟用、移除）。
@@ -1136,29 +1202,67 @@ pub enum Dialog {
     /// 製作 torrent。
     Creator(Box<CreatorForm>),
     /// RSS「Feed 選項」：網址與更新間隔（秒，0＝預設）。
-    RssFeedOptions { path: String, url: String, interval: String },
+    RssFeedOptions {
+        path: String,
+        url: String,
+        interval: String,
+    },
     Settings(SettingsForm),
     /// 個別 torrent 的分享限制（qBittorrent「Torrent 選項」裡的分享限制）。
-    ShareLimits { ids: Vec<TorrentId>, form: ShareLimitsForm },
+    ShareLimits {
+        ids: Vec<TorrentId>,
+        form: ShareLimitsForm,
+    },
     /// 新增或編輯分類（qBittorrent `TorrentCategoryDialog`）；編輯時名稱不能改。
-    Category { name: String, editing: bool, form: ShareLimitsForm },
+    Category {
+        name: String,
+        editing: bool,
+        form: ShareLimitsForm,
+    },
     About,
     /// 統計（qBittorrent `StatsDialog`）。
     Statistics,
     /// 全部下載完成後的動作，倒數確認（qBittorrent `ShutdownConfirmDialog`）。
-    AutoActionConfirm { action: crate::power::AutoAction, remaining: u32, dont_show_again: bool, preview: bool },
+    AutoActionConfirm {
+        action: crate::power::AutoAction,
+        remaining: u32,
+        dont_show_again: bool,
+        preview: bool,
+    },
     /// 設定介面鎖定密碼（qBittorrent `defineUILockPassword`）；`then_lock`：設好就鎖定（從「鎖定」
     /// 打開、還沒有密碼時）。
-    LockPassword { password: String, then_lock: bool, show: bool },
+    LockPassword {
+        password: String,
+        then_lock: bool,
+        show: bool,
+    },
     /// 確定要清除鎖定密碼嗎（qBittorrent `clearUILockPassword`，預設按鈕是「取消」）。
     ClearLockPassword,
     /// 手動加入的 torrent 已經在清單裡：要不要合併新來源的 tracker（qBittorrent
     /// `GUIAddTorrentManager`「Torrent 已經存在」）。私人 torrent 只告知不能合併。
     MergeTrackers(crate::backend::DuplicateTorrent),
     /// 重新檢查前確認（qBittorrent `TransferListWidget::recheckSelectedTorrents`「Recheck confirmation」）。
-    ConfirmRecheck { ids: Vec<TorrentId> },
+    ConfirmRecheck {
+        ids: Vec<TorrentId>,
+    },
     /// 移除所有標籤前確認（qBittorrent `confirmRemoveAllTagsForSelection`）。
-    ConfirmRemoveAllTags { ids: Vec<TorrentId>, tags: Vec<String> },
+    ConfirmRemoveAllTags {
+        ids: Vec<TorrentId>,
+        tags: Vec<String>,
+    },
+}
+
+/// 側欄標籤的右鍵選單項目（qBittorrent `TagFilterWidget::showMenu`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagCommand {
+    Add,
+    Remove,
+    RemoveUnused,
+    /// 對目前列表上看得到的 torrent。
+    StartTorrents,
+    ForceStartTorrents,
+    StopTorrents,
+    RemoveTorrents,
 }
 
 /// 側欄分類的右鍵選單項目（qBittorrent `CategoryFilterWidget::showMenu`）。
@@ -1259,7 +1363,6 @@ pub enum Message {
     TableScrolled(scrollable::Viewport),
     ColumnResizeStart(Column),
     ToggleColumn(Column),
-    Focus(FocusArea),
 
     Do(Action),
     TabSelected(DetailTab),
@@ -1267,7 +1370,9 @@ pub enum Message {
     FilePriority(usize, DownloadPriority),
 
     OpenDialog(Box<Dialog>),
-    OpenGlobalLimit { upload: bool },
+    OpenGlobalLimit {
+        upload: bool,
+    },
     CloseDialog,
     DialogSource(String),
     DialogSavePath(String),
@@ -1315,6 +1420,8 @@ pub enum Message {
     SettingsConnectionLimits(bool, String),
     /// 側欄分類的右鍵選單（對象是目前選取的分類）。
     Category(CategoryCommand),
+    /// 側欄標籤的右鍵選單（對象是目前選取的標籤）。
+    Tag(TagCommand),
     /// 分類對話框的名稱。
     CategoryName(String),
     /// 分享限制表單（設定頁或「分享限制」對話框，看目前開的是哪一個）。
@@ -1376,6 +1483,10 @@ pub enum Message {
 
     DismissNotice,
     Exit,
+    /// 引擎停止了：真的結束。
+    ExitNow,
+    /// 下載進度寫進磁碟了：執行電腦的動作（關機、睡眠等）。
+    RunAutoAction(crate::power::AutoAction),
     /// 使用者按了視窗的關閉鈕。
     /// 另一份 qbt-rs 送來的命令列參數（空的表示只要叫出視窗）。
     Instance(Vec<String>),
@@ -1480,6 +1591,8 @@ pub struct App {
     pub peer_list: ListSelection,
     pub tracker_list: ListSelection,
     pub focus: FocusArea,
+    /// 側欄最後點的是哪一區的右鍵選單（分類或標籤）；Menu 鍵開這一份。狀態、Tracker 沒有右鍵選單。
+    sidebar_menu: Option<MenuId>,
     modifiers: Modifiers,
 
     pub scroll: scrollable::AbsoluteOffset,
@@ -1520,6 +1633,8 @@ pub struct App {
     pub unlock_show: bool,
     /// 設定密碼的對話框送出後要鎖定（從「鎖定」打開、還沒有密碼時）。
     lock_after_submit: bool,
+    /// 正在結束：引擎停止後才真的結束（`Message::ExitNow`）。
+    exiting: bool,
     /// 這次輪詢剛好全部下載完成（下一次 Tick 處理）。
     all_finished: bool,
     /// 確認對話框出現時原本開著的對話框（取消後放回去）。
@@ -1595,7 +1710,8 @@ impl App {
             BackendChoice::Mock => (crate::search::SearchEngine::new(None).0, None, true),
             BackendChoice::Librqbit(config) => {
                 let (engine, error) = crate::search::SearchEngine::new(Some(&config.data_dir));
-                let widget = std::fs::read_to_string(config.data_dir.join("search_widget.txt")).is_ok_and(|t| t.trim() == "true");
+                let widget = std::fs::read_to_string(config.data_dir.join("search_widget.txt"))
+                    .is_ok_and(|t| t.trim() == "true");
                 (engine, error, widget)
             }
         };
@@ -1610,7 +1726,8 @@ impl App {
         };
 
         let (mut panes, table_pane) = pane_grid::State::new(PaneKind::Table);
-        let details_split = panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details).map(|(_, split)| split);
+        let details_split =
+            panes.split(pane_grid::Axis::Horizontal, table_pane, PaneKind::Details).map(|(_, split)| split);
         if let Some(split) = details_split {
             panes.resize(split, DEFAULT_DETAILS_RATIO);
         }
@@ -1644,6 +1761,7 @@ impl App {
             peer_list: ListSelection::default(),
             tracker_list: ListSelection::default(),
             focus: FocusArea::Table,
+            sidebar_menu: None,
             modifiers: Modifiers::default(),
             scroll: scrollable::AbsoluteOffset::default(),
             table_viewport_height: None,
@@ -1672,6 +1790,7 @@ impl App {
             unlock_error: None,
             unlock_show: false,
             lock_after_submit: false,
+            exiting: false,
             all_finished: false,
             stashed_dialog: None,
             watch_state: Some(Default::default()),
@@ -1831,8 +1950,12 @@ impl App {
                     let _ = app.open_torrent_options(ids);
                     app.dialog.take()
                 }
-                StartDialog::LockPassword => Some(Dialog::LockPassword { password: "密".into(), then_lock: true, show: false }),
-                StartDialog::ConfirmRecheck => Some(Dialog::ConfirmRecheck { ids: app.order.iter().take(3).cloned().collect() }),
+                StartDialog::LockPassword => {
+                    Some(Dialog::LockPassword { password: "密".into(), then_lock: true, show: false })
+                }
+                StartDialog::ConfirmRecheck => {
+                    Some(Dialog::ConfirmRecheck { ids: app.order.iter().take(3).cloned().collect() })
+                }
                 StartDialog::MergeTrackers => Some(Dialog::MergeTrackers(crate::backend::DuplicateTorrent {
                     name: app.order.first().and_then(|id| app.torrent(id)).map(|t| t.name.clone()).unwrap_or_default(),
                     private: false,
@@ -1859,7 +1982,9 @@ impl App {
                 }
                 StartDialog::ShareLimits => {
                     let ids = app.selected_ids();
-                    let form = ShareLimitsForm::from_limits(&ids.first().and_then(|id| app.torrent(id)).map(|t| t.share_limits).unwrap_or_default());
+                    let form = ShareLimitsForm::from_limits(
+                        &ids.first().and_then(|id| app.torrent(id)).map(|t| t.share_limits).unwrap_or_default(),
+                    );
                     (!ids.is_empty()).then_some(Dialog::ShareLimits { ids, form })
                 }
             };
@@ -1881,10 +2006,9 @@ impl App {
             }));
         }
         if app.screenshot.is_some() {
-            tasks.push(Task::perform(
-                async { tokio::time::sleep(Duration::from_millis(2500)).await },
-                |_| Message::TakeScreenshot,
-            ));
+            tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(2500)).await }, |_| {
+                Message::TakeScreenshot
+            }));
         }
         (app, Task::batch(tasks))
     }
@@ -1943,8 +2067,12 @@ impl App {
         let mut added = false;
         for found in result.found {
             let (source, save_path, category, shown) = match found {
-                Found::Torrent { name, data, save_path, category } => (AddSource::Bytes { name: name.clone(), data }, save_path, category, name),
-                Found::Magnet { link, save_path, category } => (AddSource::Url(link.clone()), save_path, category, link),
+                Found::Torrent { name, data, save_path, category } => {
+                    (AddSource::Bytes { name: name.clone(), data }, save_path, category, name)
+                }
+                Found::Magnet { link, save_path, category } => {
+                    (AddSource::Url(link.clone()), save_path, category, link)
+                }
             };
             let request = AddRequest {
                 source,
@@ -2025,12 +2153,18 @@ impl App {
             self.save_ui_state();
             self.backend.save_before_exit();
             crate::file_logger::flush();
-            if let Err(why) = crate::power::run(action) {
-                let text = format!("無法{}：{why}。請手動操作，或確認系統允許這個帳號{}。", action.label(), action.label());
-                crate::log::log_msg(text.clone(), crate::log::MsgType::Critical);
-                self.notice = Some(text);
-                return Task::none();
-            }
+            // 關機時系統會直接結束程式：先把下載進度寫進磁碟（不停止，動作失敗時還能繼續下載）。
+            return Task::perform(self.backend.flush(), move |()| Message::RunAutoAction(action));
+        }
+        self.exit()
+    }
+
+    fn run_auto_action(&mut self, action: crate::power::AutoAction) -> Task<Message> {
+        if let Err(why) = crate::power::run(action) {
+            let text = format!("無法{}：{why}。請手動操作，或確認系統允許這個帳號{}。", action.label(), action.label());
+            crate::log::log_msg(text.clone(), crate::log::MsgType::Critical);
+            self.notice = Some(text);
+            return Task::none();
         }
         self.exit()
     }
@@ -2074,12 +2208,18 @@ impl App {
         Task::batch([self.geoip_after_settings(), lock])
     }
 
-    /// 結束程式前先保存介面設定。
+    /// 結束程式前先保存介面設定，關掉視窗，停止引擎（暫停每個 torrent、把下載進度寫進磁碟），
+    /// 停好才真的結束（`Message::ExitNow`）。
     fn exit(&mut self) -> Task<Message> {
+        if std::mem::replace(&mut self.exiting, true) {
+            return Task::none();
+        }
         self.save_ui_state();
         self.backend.save_before_exit();
         crate::file_logger::flush();
-        iced::exit()
+        self.menu = None;
+        let close = self.window.take().map_or_else(Task::none, window::close);
+        Task::batch([close, Task::perform(self.backend.shutdown(), |()| Message::ExitNow)])
     }
 
     /// 目前要保存的介面狀態。
@@ -2264,10 +2404,6 @@ impl App {
         self.columns.iter().filter(|c| c.visible)
     }
 
-    pub fn table_width(&self) -> f32 {
-        self.visible_columns().map(|c| c.width).sum()
-    }
-
     /// 目前要畫的列範圍（只畫看得見的列，上下各多畫幾列）。
     pub fn visible_rows(&self) -> std::ops::Range<usize> {
         visible_range(self.scroll.y, self.window_size.height, self.order.len())
@@ -2351,21 +2487,25 @@ impl App {
             Message::StatusFilterSelected(status) => {
                 self.filter.status = status;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = None;
                 return self.filter_changed();
             }
             Message::CategorySelected(category) => {
                 self.filter.category = category;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = Some(MenuId::Category);
                 return self.filter_changed();
             }
             Message::TagSelected(tag) => {
                 self.filter.tag = tag;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = Some(MenuId::Tag);
                 return self.filter_changed();
             }
             Message::TrackerSelected(host) => {
                 self.filter.tracker_host = host;
                 self.focus = FocusArea::Sidebar;
+                self.sidebar_menu = None;
                 return self.filter_changed();
             }
             Message::SearchChanged(text) => {
@@ -2424,7 +2564,8 @@ impl App {
                     // 同 qBittorrent：用「一般用途」的 proxy 設定下載。
                     return Task::perform(crate::rss::fetch::fetch_for(crate::net::Purpose::General, url), |r| {
                         Message::AddTrackersDownloaded(
-                            r.map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{}（{}）", e.message, e.detail)),
+                            r.map(|b| String::from_utf8_lossy(&b).into_owned())
+                                .map_err(|e| format!("{}（{}）", e.message, e.detail)),
                         )
                     });
                 }
@@ -2442,7 +2583,9 @@ impl App {
                             current.push_str(list.trim());
                             *text = creator::EditorText(iced::widget::text_editor::Content::with_text(&current));
                         }
-                        Err(why) => self.notice = Some(format!("無法下載 tracker 清單，請確認網址正確、網路連線正常：{why}")),
+                        Err(why) => {
+                            self.notice = Some(format!("無法下載 tracker 清單，請確認網址正確、網路連線正常：{why}"))
+                        }
                     }
                 }
             }
@@ -2500,7 +2643,6 @@ impl App {
                     }
                 }
             }
-            Message::Focus(area) => self.focus = area,
 
             Message::Do(action) => return self.perform(action),
             Message::TabSelected(tab) => {
@@ -2542,8 +2684,13 @@ impl App {
                 }
                 // 取消加入開啟的 .torrent 檔：設定成「取消加入的也刪除」時刪除（qBittorrent `TorrentFileGuard`）。
                 if let Some(Dialog::AddFile(form)) = &self.dialog {
-                    let delete = self.backend.download_settings().is_some_and(|d| d.delete_torrent_file == TorrentFileDelete::Always);
-                    if let Some(file) = form.opened_file.as_ref().filter(|f| delete && **f == form.source && is_torrent_path(f)) {
+                    let delete = self
+                        .backend
+                        .download_settings()
+                        .is_some_and(|d| d.delete_torrent_file == TorrentFileDelete::Always);
+                    if let Some(file) =
+                        form.opened_file.as_ref().filter(|f| delete && **f == form.source && is_torrent_path(f))
+                    {
                         if let Err(e) = std::fs::remove_file(file) {
                             eprintln!("無法刪除取消加入的 .torrent 檔 {file}：{e}");
                         }
@@ -2686,7 +2833,9 @@ impl App {
                 if let Some(Dialog::Settings(form)) = &mut self.dialog {
                     let a = &mut form.advanced;
                     match change {
-                        AdvancedChange::InstanceName(name) => a.instance_name = name.chars().take(MAX_INSTANCE_NAME).collect(),
+                        AdvancedChange::InstanceName(name) => {
+                            a.instance_name = name.chars().take(MAX_INSTANCE_NAME).collect()
+                        }
                         AdvancedChange::ConfirmRecheck(v) => a.confirm_recheck = v,
                         AdvancedChange::ConfirmRemoveAllTags(v) => a.confirm_remove_all_tags = v,
                     }
@@ -2767,11 +2916,13 @@ impl App {
                         DownloadsChange::StopCondition(v) => form.stop_condition = v,
                         DownloadsChange::ShowAddDialog(v) => form.show_add_dialog = v,
                         DownloadsChange::DeleteTorrentFile(v) => {
-                            form.delete_torrent_file = if v { TorrentFileDelete::IfAdded } else { TorrentFileDelete::Never }
+                            form.delete_torrent_file =
+                                if v { TorrentFileDelete::IfAdded } else { TorrentFileDelete::Never }
                         }
                         DownloadsChange::DeleteCancelled(v) => {
                             if form.delete_torrent_file != TorrentFileDelete::Never {
-                                form.delete_torrent_file = if v { TorrentFileDelete::Always } else { TorrentFileDelete::IfAdded };
+                                form.delete_torrent_file =
+                                    if v { TorrentFileDelete::Always } else { TorrentFileDelete::IfAdded };
                             }
                         }
                         DownloadsChange::ExcludedEnabled(v) => form.excluded_enabled = v,
@@ -2882,6 +3033,7 @@ impl App {
                 }
             }
             Message::Category(command) => return self.category_command(command),
+            Message::Tag(command) => return self.tag_command(command),
             Message::CategoryName(text) => {
                 if let Some(Dialog::Category { name, editing: false, .. }) = &mut self.dialog {
                     *name = text;
@@ -2934,12 +3086,20 @@ impl App {
             Message::Lock => {
                 if self.lock_password.is_none() {
                     // 同 qBittorrent：還沒有密碼就先設定，設好再鎖。
-                    return self.open_dialog(Dialog::LockPassword { password: String::new(), then_lock: true, show: false });
+                    return self.open_dialog(Dialog::LockPassword {
+                        password: String::new(),
+                        then_lock: true,
+                        show: false,
+                    });
                 }
                 return self.lock();
             }
             Message::OpenLockPassword => {
-                return self.open_dialog(Dialog::LockPassword { password: String::new(), then_lock: false, show: false });
+                return self.open_dialog(Dialog::LockPassword {
+                    password: String::new(),
+                    then_lock: false,
+                    show: false,
+                });
             }
             Message::LockPasswordInput(text) => {
                 if let Some(Dialog::LockPassword { password, .. }) = &mut self.dialog {
@@ -3047,6 +3207,11 @@ impl App {
 
             Message::DismissNotice => self.notice = None,
             Message::Exit => return self.exit(),
+            Message::ExitNow => {
+                crate::file_logger::flush();
+                return iced::exit();
+            }
+            Message::RunAutoAction(action) => return self.run_auto_action(action),
             Message::WindowCloseRequested(id) => {
                 if self.tray.is_some() && self.settings.close_to_tray {
                     return self.hide_window();
@@ -3176,7 +3341,10 @@ impl App {
     /// Menu 鍵或 Shift+F10 開右鍵選單。
     fn log_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> Option<Task<Message>> {
         match key.as_ref() {
-            Key::Named(named @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown)) => {
+            Key::Named(
+                named
+                @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown),
+            ) => {
                 self.log_page.navigate(named, shift);
                 Some(Task::none())
             }
@@ -3190,7 +3358,9 @@ impl App {
                 self.open_menu_with_keyboard(MenuId::Log);
                 Some(Task::none())
             }
-            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("c") => Some(self.update(Message::Log(LogMessage::Copy))),
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("c") => {
+                Some(self.update(Message::Log(LogMessage::Copy)))
+            }
             _ => None,
         }
     }
@@ -3266,8 +3436,6 @@ impl App {
             .filter(|t| self.filter.matches(t))
             .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
             .collect();
-        // 先依 id 排，確保主、次排序鍵都相同時順序仍然固定（HashMap 的走訪順序不固定）。
-        rows.sort_by(|a, b| a.id.cmp(&b.id));
         self.sort.sort(&mut rows);
         self.order = rows.into_iter().map(|t| t.id.clone()).collect();
     }
@@ -3358,7 +3526,12 @@ impl App {
             }
             TrackerCommand::Edit => {
                 // 同 qBittorrent：多選時編輯最後一個（鍵盤所在的那一個）。
-                let old = self.tracker_list.anchor.clone().filter(|a| selected.contains(a)).or_else(|| selected.last().cloned());
+                let old = self
+                    .tracker_list
+                    .anchor
+                    .clone()
+                    .filter(|a| selected.contains(a))
+                    .or_else(|| selected.last().cloned());
                 if let Some(old) = old {
                     return self.open_dialog(Dialog::EditTracker { id, value: old.clone(), old });
                 }
@@ -3653,14 +3826,19 @@ impl App {
             Key::Named(Named::F10) if shift => return self.open_context_menu(),
             // 同 qBittorrent：使用者分頁有焦點時，Delete 是永久封鎖選取的使用者。
             Key::Named(Named::Delete) if self.peers_focused() => return self.peer_command(PeerCommand::Ban),
-            Key::Named(Named::Delete) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Remove),
+            Key::Named(Named::Delete) if self.trackers_focused() => {
+                return self.tracker_command(TrackerCommand::Remove)
+            }
             Key::Named(Named::Delete) => {
                 return self.perform(if shift { Action::RemoveWithFiles } else { Action::Remove });
             }
             Key::Named(Named::Enter) if self.focus == FocusArea::Table => {
                 return self.perform(Action::ToggleStartStop);
             }
-            Key::Named(named @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown)) => {
+            Key::Named(
+                named
+                @ (Named::ArrowUp | Named::ArrowDown | Named::Home | Named::End | Named::PageUp | Named::PageDown),
+            ) => {
                 return match self.focus {
                     FocusArea::Table => self.navigate_table(named, shift),
                     FocusArea::Sidebar => self.navigate_sidebar(named),
@@ -3685,7 +3863,9 @@ impl App {
                 let c = c.to_lowercase();
                 match (c.as_str(), ctrl, shift, alt) {
                     ("c", true, false, false) if self.peers_focused() => return self.peer_command(PeerCommand::Copy),
-                    ("c", true, false, false) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Copy),
+                    ("c", true, false, false) if self.trackers_focused() => {
+                        return self.tracker_command(TrackerCommand::Copy)
+                    }
                     ("a", true, false, false) => return self.perform(Action::SelectAll),
                     // 同 qBittorrent：Ctrl+I 開啟統計。
                     ("i", true, false, false) => return self.open_dialog(Dialog::Statistics),
@@ -3737,10 +3917,12 @@ impl App {
             self.open_menu_with_keyboard(MenuId::Peers);
             return Task::none();
         }
-        // 側欄有焦點、選的是分類：分類的右鍵選單（滑鼠右鍵也是這一份）。
-        if self.focus == FocusArea::Sidebar && self.filter.category.is_some() {
-            self.open_menu_with_keyboard(MenuId::Category);
-            return Task::none();
+        // 側欄有焦點、最後點的是分類或標籤：那一區的右鍵選單（滑鼠右鍵也是這一份）。
+        if self.focus == FocusArea::Sidebar {
+            if let Some(menu) = self.sidebar_menu {
+                self.open_menu_with_keyboard(menu);
+                return Task::none();
+            }
         }
         self.open_torrent_menu();
         Task::none()
@@ -4001,9 +4183,20 @@ impl App {
 
     /// 執行後端指令；失敗時把「發生什麼事＋怎麼處理」顯示在訊息列。
     fn run(&mut self, command: Command) {
+        self.run_ok(command);
+    }
+
+    /// 同 [`run`](Self::run)，回傳是否成功（失敗時已經回報）。
+    fn run_ok(&mut self, command: Command) -> bool {
         match self.backend.execute(command) {
-            Ok(()) => self.refresh(),
-            Err(error) => self.report(&error),
+            Ok(()) => {
+                self.refresh();
+                true
+            }
+            Err(error) => {
+                self.report(&error);
+                false
+            }
         }
     }
 
@@ -4048,7 +4241,9 @@ impl App {
             }
             Action::Remove => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: false }),
             Action::RemoveWithFiles => return self.open_dialog(Dialog::ConfirmRemove { ids, delete_files: true }),
-            Action::Recheck if self.advanced.confirm_recheck => return self.open_dialog(Dialog::ConfirmRecheck { ids }),
+            Action::Recheck if self.advanced.confirm_recheck => {
+                return self.open_dialog(Dialog::ConfirmRecheck { ids })
+            }
             Action::Recheck => self.run(Command::Recheck(ids)),
             Action::Reannounce => self.run(Command::Reannounce(ids)),
             Action::QueueTop => self.run(Command::QueueTop(ids)),
@@ -4067,7 +4262,11 @@ impl App {
             }
             Action::Rename => {
                 let name = self.torrent(&ids[0]).map(|t| t.name.clone()).unwrap_or_default();
-                return self.open_dialog(Dialog::Prompt { kind: PromptKind::Rename, ids: vec![ids[0].clone()], value: name });
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::Rename,
+                    ids: vec![ids[0].clone()],
+                    value: name,
+                });
             }
             Action::NewCategory => {
                 return self.open_dialog(Dialog::Prompt { kind: PromptKind::NewCategory, ids, value: String::new() });
@@ -4100,11 +4299,19 @@ impl App {
             }
             Action::LimitDownload => {
                 let current = self.torrent(&ids[0]).map(|t| t.download_limit / 1024).unwrap_or(0);
-                return self.open_dialog(Dialog::Prompt { kind: PromptKind::DownloadLimit, ids, value: current.to_string() });
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::DownloadLimit,
+                    ids,
+                    value: current.to_string(),
+                });
             }
             Action::LimitUpload => {
                 let current = self.torrent(&ids[0]).map(|t| t.upload_limit / 1024).unwrap_or(0);
-                return self.open_dialog(Dialog::Prompt { kind: PromptKind::UploadLimit, ids, value: current.to_string() });
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::UploadLimit,
+                    ids,
+                    value: current.to_string(),
+                });
             }
             Action::SetSequential(enabled) => self.run(Command::SetSequential { ids, enabled }),
             Action::SetFirstLastPiece(enabled) => self.run(Command::SetFirstLastPiece { ids, enabled }),
@@ -4134,7 +4341,9 @@ impl App {
                 Err(error) => self.report(&error),
                 Ok(url) => {
                     if let Some(old) = self.web_seed_form.editing.take().filter(|old| old != &url) {
-                        if let Err(error) = self.backend.execute(Command::RemoveWebSeeds { id: id.clone(), urls: vec![old] }) {
+                        if let Err(error) =
+                            self.backend.execute(Command::RemoveWebSeeds { id: id.clone(), urls: vec![old] })
+                        {
                             self.report(&error);
                             return Task::none();
                         }
@@ -4187,7 +4396,10 @@ impl App {
             advanced: self.advanced.clone(),
             share_limits: self.backend.global_share_limits().map(|l| Box::new(ShareLimitsForm::from_limits(&l))),
             upload_slots: self.backend.upload_slots().map(|s| (limit_text(s.global), limit_text(s.per_torrent))),
-            connection_limits: self.backend.connection_limits().map(|l| (limit_text(l.global), limit_text(l.per_torrent))),
+            connection_limits: self
+                .backend
+                .connection_limits()
+                .map(|l| (limit_text(l.global), limit_text(l.per_torrent))),
             ip_filter: self.backend.ip_filter().map(|f| {
                 Box::new(IpFilterForm {
                     enabled: f.enabled,
@@ -4207,16 +4419,18 @@ impl App {
             speed: self.backend.speed_settings().map(|s| Box::new(SpeedForm::from_settings(&s))),
             downloads: self.backend.download_settings().map(|d| Box::new(DownloadsForm::from_settings(&d))),
             file_log: Box::new(FileLogForm::from_settings(&self.file_log)),
-            connection: self.backend.connection_settings().map(|c| Box::new(ConnectionForm {
-                port: c.port.map(|p| p.to_string()).unwrap_or_default(),
-                port_forwarding: c.port_forwarding,
-                dht: c.dht,
-                pex: c.pex,
-                lsd: c.lsd,
-                max_checking: c.max_checking.to_string(),
-                anonymous: c.anonymous,
-                proxy: ProxyForm::from_settings(&c.proxy),
-            })),
+            connection: self.backend.connection_settings().map(|c| {
+                Box::new(ConnectionForm {
+                    port: c.port.map(|p| p.to_string()).unwrap_or_default(),
+                    port_forwarding: c.port_forwarding,
+                    dht: c.dht,
+                    pex: c.pex,
+                    lsd: c.lsd,
+                    max_checking: c.max_checking.to_string(),
+                    anonymous: c.anonymous,
+                    proxy: ProxyForm::from_settings(&c.proxy),
+                })
+            }),
         })
     }
 
@@ -4239,14 +4453,19 @@ impl App {
         match command {
             CategoryCommand::Add | CategoryCommand::AddSubcategory => {
                 // 同 qBittorrent `createCategory`：預先填「父分類/新分類」。
-                let parent = if command == CategoryCommand::AddSubcategory { current.unwrap_or_default() } else { String::new() };
+                let parent = if command == CategoryCommand::AddSubcategory {
+                    current.unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let name = if parent.is_empty() { "新分類".to_string() } else { format!("{parent}/新分類") };
                 let form = ShareLimitsForm::from_limits(&Default::default());
                 return self.open_dialog(Dialog::Category { name, editing: false, form });
             }
             CategoryCommand::Edit => {
                 if let Some(name) = current {
-                    let own = self.backend.category_share_limits().and_then(|m| m.get(&name).copied()).unwrap_or_default();
+                    let own =
+                        self.backend.category_share_limits().and_then(|m| m.get(&name).copied()).unwrap_or_default();
                     let form = ShareLimitsForm::from_limits(&own);
                     return self.open_dialog(Dialog::Category { name, editing: true, form });
                 }
@@ -4261,7 +4480,8 @@ impl App {
             }
             CategoryCommand::RemoveUnused => {
                 // 數量已經包含子分類：是 0 的連子分類都沒有 torrent。
-                let unused: Vec<String> = self.counts.categories.iter().filter(|(_, n)| *n == 0).map(|(c, _)| c.clone()).collect();
+                let unused: Vec<String> =
+                    self.counts.categories.iter().filter(|(_, n)| *n == 0).map(|(c, _)| c.clone()).collect();
                 for name in unused {
                     self.run(Command::RemoveCategory(name));
                 }
@@ -4270,6 +4490,54 @@ impl App {
             CategoryCommand::ForceStartTorrents => self.run(Command::ForceStart(visible)),
             CategoryCommand::StopTorrents => self.run(Command::Stop(visible)),
             CategoryCommand::RemoveTorrents => {
+                if !visible.is_empty() {
+                    return self.open_dialog(Dialog::ConfirmRemove { ids: visible, delete_files: false });
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// 側欄標籤的右鍵選單（qBittorrent `TagFilterWidget`）。「全部」「無標籤」不是真的標籤。
+    pub(crate) fn tag_command(&mut self, command: TagCommand) -> Task<Message> {
+        let current = self.filter.tag.clone().filter(|t| !t.is_empty());
+        let visible = self.order.clone();
+        match command {
+            TagCommand::Add => {
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::CreateTag,
+                    ids: Vec::new(),
+                    value: String::new(),
+                });
+            }
+            TagCommand::Remove => {
+                // qBittorrent 直接移除，不再確認：torrent 不受影響，只是拿掉這個標籤，之後還能再加回來。
+                if let Some(name) = current {
+                    if self.run_ok(Command::RemoveTag(name.clone())) {
+                        self.notice = Some(format!("已移除標籤「{name}」"));
+                    }
+                    self.filter.tag = None;
+                    return self.filter_changed();
+                }
+            }
+            TagCommand::RemoveUnused => {
+                let unused: Vec<String> =
+                    self.counts.tags.iter().filter(|(_, n)| *n == 0).map(|(t, _)| t.clone()).collect();
+                let count = unused.into_iter().filter(|name| self.run_ok(Command::RemoveTag(name.clone()))).count();
+                if count > 0 {
+                    self.notice = Some(format!("已移除 {count} 個未使用的標籤"));
+                }
+            }
+            TagCommand::StartTorrents => {
+                self.run(Command::Start(visible));
+            }
+            TagCommand::ForceStartTorrents => {
+                self.run(Command::ForceStart(visible));
+            }
+            TagCommand::StopTorrents => {
+                self.run(Command::Stop(visible));
+            }
+            TagCommand::RemoveTorrents => {
                 if !visible.is_empty() {
                     return self.open_dialog(Dialog::ConfirmRemove { ids: visible, delete_files: false });
                 }
@@ -4327,7 +4595,11 @@ impl App {
                 continue;
             }
             let request = AddRequest {
-                source: if is_link_source(source) { AddSource::Url(source.to_string()) } else { AddSource::File(source.to_string()) },
+                source: if is_link_source(source) {
+                    AddSource::Url(source.to_string())
+                } else {
+                    AddSource::File(source.to_string())
+                },
                 save_path: String::new(),
                 category: String::new(),
                 tags: Vec::new(),
@@ -4421,7 +4693,8 @@ impl App {
             Dialog::ConfirmRssRemove { path } => self.rss_remove_item(path),
             Dialog::AddTrackers { id, text, .. } => {
                 // 一行一個；空行在 qBittorrent 是分層級，引擎不分層級，這裡略過。
-                let urls: Vec<String> = text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                let urls: Vec<String> =
+                    text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                 if urls.is_empty() {
                     Err(BackendError::new("沒有輸入 tracker", "請一行輸入一個 tracker 網址"))
                 } else {
@@ -4431,9 +4704,11 @@ impl App {
                     }
                 }
             }
-            Dialog::EditTracker { id, old, value } => {
-                self.backend.execute(Command::EditTracker { id: id.clone(), old: old.clone(), new: value.trim().to_string() })
-            }
+            Dialog::EditTracker { id, old, value } => self.backend.execute(Command::EditTracker {
+                id: id.clone(),
+                old: old.clone(),
+                new: value.trim().to_string(),
+            }),
             Dialog::ConfirmRecheck { ids } => self.backend.execute(Command::Recheck(ids.clone())),
             Dialog::ConfirmRemoveAllTags { ids, tags } => {
                 self.backend.execute(Command::RemoveTags { ids: ids.clone(), tags: tags.clone() })
@@ -4448,11 +4723,10 @@ impl App {
                 result
             }
             Dialog::AddPeers { id, text } => {
-                let lines: Vec<String> = text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-                let parsed: Result<Vec<std::net::SocketAddr>, String> = lines
-                    .iter()
-                    .map(|l| crate::backend::parse_peer_address(l).ok_or_else(|| l.clone()))
-                    .collect();
+                let lines: Vec<String> =
+                    text.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                let parsed: Result<Vec<std::net::SocketAddr>, String> =
+                    lines.iter().map(|l| crate::backend::parse_peer_address(l).ok_or_else(|| l.clone())).collect();
                 match parsed {
                     _ if lines.is_empty() => Err(BackendError::new("沒有輸入使用者", "請至少輸入一個「IP:連接埠」")),
                     Err(bad) => Err(BackendError::new(
@@ -4472,7 +4746,9 @@ impl App {
             Dialog::RssFeedOptions { path, url, interval } => {
                 let secs = interval.trim();
                 match if secs.is_empty() { Some(0) } else { secs.parse::<u64>().ok() } {
-                    None => Err(BackendError::new("更新間隔必須是 0 以上的整數", "請輸入秒數；0 表示使用設定裡的預設間隔")),
+                    None => {
+                        Err(BackendError::new("更新間隔必須是 0 以上的整數", "請輸入秒數；0 表示使用設定裡的預設間隔"))
+                    }
                     Some(secs) => {
                         let now = unix_ms();
                         self.rss.set_feed_options(path, url, secs, now).map(|()| {
@@ -4514,7 +4790,10 @@ impl App {
                 });
                 let rss = rss.and_then(|()| form.search.apply()).and_then(|s| self.apply_search_settings(s));
                 let rss = rss.and_then(|()| self.apply_resolve_countries(form.resolve_countries));
-                self.advanced = AdvancedPrefs { instance_name: form.advanced.instance_name.trim().to_string(), ..form.advanced.clone() };
+                self.advanced = AdvancedPrefs {
+                    instance_name: form.advanced.instance_name.trim().to_string(),
+                    ..form.advanced.clone()
+                };
                 let protocol = match form.peer_protocol {
                     Some(protocol) if Some(protocol) != self.backend.peer_protocol() => {
                         self.backend.execute(Command::SetPeerProtocol(protocol))
@@ -4571,10 +4850,18 @@ impl App {
                                     anonymous: c.anonymous,
                                     proxy,
                                 };
-                                if next == saved { Ok(()) } else { self.backend.execute(Command::SetConnectionSettings(next)) }
+                                if next == saved {
+                                    Ok(())
+                                } else {
+                                    self.backend.execute(Command::SetConnectionSettings(next))
+                                }
                             }
-                            (Err(()), _, _) => Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字，或按「隨機」")),
-                            (_, None, _) => Err(BackendError::new("同時檢查的 torrent 數不正確", "請輸入 1 以上的整數")),
+                            (Err(()), _, _) => {
+                                Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字，或按「隨機」"))
+                            }
+                            (_, None, _) => {
+                                Err(BackendError::new("同時檢查的 torrent 數不正確", "請輸入 1 以上的整數"))
+                            }
                         }
                     }
                     _ => Ok(()),
@@ -4596,7 +4883,12 @@ impl App {
                 let trackers = match (&form.auto_trackers, self.backend.auto_trackers()) {
                     (Some(f), Some(saved)) => {
                         let url = f.url.trim().to_string();
-                        let next = AutoTrackers { enabled: f.enabled, list: f.list.text(), from_url_enabled: f.from_url_enabled, url: url.clone() };
+                        let next = AutoTrackers {
+                            enabled: f.enabled,
+                            list: f.list.text(),
+                            from_url_enabled: f.from_url_enabled,
+                            url: url.clone(),
+                        };
                         if f.from_url_enabled && !(url.starts_with("http://") || url.starts_with("https://")) {
                             Err(BackendError::new("tracker 清單的網址不正確", "請輸入 http:// 或 https:// 開頭的網址"))
                         } else if next == saved {
@@ -4609,11 +4901,20 @@ impl App {
                 };
                 let ip_filter = match (&form.ip_filter, self.backend.ip_filter()) {
                     (Some(f), Some(saved)) => {
-                        let banned: Vec<String> =
-                            f.banned.text().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+                        let banned: Vec<String> = f
+                            .banned
+                            .text()
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(str::to_string)
+                            .collect();
                         let next = IpFilterSettings { enabled: f.enabled, path: f.path.trim().to_string(), banned };
                         if next.enabled && next.path.is_empty() {
-                            Err(BackendError::new("沒有填 IP 過濾檔的路徑", "請輸入 .dat、.p2p 或 .p2b 檔的路徑，或取消勾選「啟用 IP 過濾」"))
+                            Err(BackendError::new(
+                                "沒有填 IP 過濾檔的路徑",
+                                "請輸入 .dat、.p2p 或 .p2b 檔的路徑，或取消勾選「啟用 IP 過濾」",
+                            ))
                         } else if next == saved && !next.enabled {
                             Ok(())
                         } else {
@@ -4624,16 +4925,16 @@ impl App {
                     _ => Ok(()),
                 };
                 let downloads = match (&form.downloads, self.backend.download_settings()) {
-                        (Some(f), Some(_)) if f.size_limit_mib().is_none() => Err(BackendError::new(
+                    (Some(f), Some(_)) if f.size_limit_mib().is_none() => Err(BackendError::new(
                         "「.torrent 檔大小上限」的數值不正確",
                         format!("請輸入 1 到 {MAX_TORRENT_FILE_SIZE_LIMIT_MIB} 之間的整數（單位 MiB）"),
                     )),
                     (Some(f), Some(saved)) => {
                         let next = f.to_settings();
                         let bad = next.excluded_enabled.then_some(()).and_then(|()| {
-                            next.excluded_names
-                                .iter()
-                                .find(|w| regex::RegexBuilder::new(&crate::rss::rule::wildcard_to_regex(w)).build().is_err())
+                            next.excluded_names.iter().find(|w| {
+                                regex::RegexBuilder::new(&crate::rss::rule::wildcard_to_regex(w)).build().is_err()
+                            })
                         });
                         match bad {
                             Some(bad) => Err(BackendError::new(
@@ -4653,7 +4954,9 @@ impl App {
                                 } else {
                                     Ok(())
                                 };
-                                watched.and(mail).and_then(|()| self.backend.execute(Command::SetDownloadSettings(next.clone())))
+                                watched
+                                    .and(mail)
+                                    .and_then(|()| self.backend.execute(Command::SetDownloadSettings(next.clone())))
                             }
                         }
                     }
@@ -4661,34 +4964,47 @@ impl App {
                 };
                 let speed = match (&form.speed, self.backend.speed_settings()) {
                     (Some(f), Some(saved)) => f.to_settings().and_then(|next| {
-                        if next == saved { Ok(()) } else { self.backend.execute(Command::SetSpeedSettings(next)) }
+                        if next == saved {
+                            Ok(())
+                        } else {
+                            self.backend.execute(Command::SetSpeedSettings(next))
+                        }
                     }),
                     _ => Ok(()),
                 };
-                file_log.and(rss).and(protocol).and(encryption).and(share).and(slots).and(connection).and(connections).and(downloads).and(speed).and(trackers).and(ip_filter).and_then(|()| match &form.queue {
-                None => Ok(()),
-                Some(queue) => {
-                    let parsed = (
-                        parse_limit(&queue.max_downloads),
-                        parse_limit(&queue.max_uploads),
-                        parse_limit(&queue.max_active),
-                    );
-                    match parsed {
-                        (Some(max_downloads), Some(max_uploads), Some(max_active)) => {
-                            self.backend.execute(Command::SetQueueSettings(QueueSettings {
-                                enabled: queue.enabled,
-                                max_downloads,
-                                max_uploads,
-                                max_active,
-                            }))
+                file_log
+                    .and(rss)
+                    .and(protocol)
+                    .and(encryption)
+                    .and(share)
+                    .and(slots)
+                    .and(connection)
+                    .and(connections)
+                    .and(downloads)
+                    .and(speed)
+                    .and(trackers)
+                    .and(ip_filter)
+                    .and_then(|()| match &form.queue {
+                        None => Ok(()),
+                        Some(queue) => {
+                            let parsed = (
+                                parse_limit(&queue.max_downloads),
+                                parse_limit(&queue.max_uploads),
+                                parse_limit(&queue.max_active),
+                            );
+                            match parsed {
+                                (Some(max_downloads), Some(max_uploads), Some(max_active)) => {
+                                    self.backend.execute(Command::SetQueueSettings(QueueSettings {
+                                        enabled: queue.enabled,
+                                        max_downloads,
+                                        max_uploads,
+                                        max_active,
+                                    }))
+                                }
+                                _ => Err(BackendError::new("佇列上限必須是整數", "請輸入 0 以上的數字，-1 表示不限制")),
+                            }
                         }
-                        _ => Err(BackendError::new(
-                            "佇列上限必須是整數",
-                            "請輸入 0 以上的數字，-1 表示不限制",
-                        )),
-                    }
-                }
-                })
+                    })
             }
             Dialog::Category { name, editing, form } => {
                 let name = name.trim().to_string();
@@ -4821,8 +5137,9 @@ impl App {
         self.resolve_countries = enabled;
         self.geoip_changed = true;
         let Some(dir) = &self.geoip_dir else { return Ok(()) };
-        crate::geoip::save_setting(dir, enabled)
-            .map_err(|e| BackendError::new("無法儲存「解析 peer 的國家」設定", "請確認資料夾可以寫入").with_detail(e.to_string()))
+        crate::geoip::save_setting(dir, enabled).map_err(|e| {
+            BackendError::new("無法儲存「解析 peer 的國家」設定", "請確認資料夾可以寫入").with_detail(e.to_string())
+        })
     }
 
     fn geoip_after_settings(&mut self) -> Task<Message> {
@@ -4855,7 +5172,10 @@ impl App {
     }
 
     fn submit_prompt(&mut self, kind: PromptKind, ids: Vec<TorrentId>, value: &str) -> Result<(), BackendError> {
-        if matches!(kind, PromptKind::RssNewFeed | PromptKind::RssNewFolder | PromptKind::RssRename | PromptKind::RssMove) {
+        if matches!(
+            kind,
+            PromptKind::RssNewFeed | PromptKind::RssNewFolder | PromptKind::RssRename | PromptKind::RssMove
+        ) {
             return self.submit_rss_prompt(kind, value);
         }
         if kind.is_limit() {
@@ -4888,6 +5208,19 @@ impl App {
                     return Err(BackendError::new("沒有輸入標籤", "請輸入至少一個標籤名稱"));
                 }
                 self.backend.execute(Command::AddTags { ids, tags })
+            }
+            PromptKind::CreateTag => {
+                // 同 qBittorrent `Tag::isValid`：去掉前後空白、不能是空白、不能有逗號。
+                if value.is_empty() {
+                    return Err(BackendError::new("標籤名稱不能是空白", "請輸入標籤名稱"));
+                }
+                if value.contains([',', '，']) {
+                    return Err(BackendError::new("標籤名稱不能有逗號", "逗號用來分隔多個標籤，請拿掉逗號再試一次"));
+                }
+                if self.tags.iter().any(|t| t == value) {
+                    return Err(BackendError::new("已經有這個標籤", "請換一個名稱"));
+                }
+                self.backend.execute(Command::CreateTag(value.to_string()))
             }
             PromptKind::Move => self.backend.execute(Command::Move { ids, save_path: value.to_string() }),
             PromptKind::ExportTorrent => {
@@ -5060,10 +5393,7 @@ mod tests {
         let _ = app.update(Message::Rss(RssMessage::ListLocated(true, None)));
         assert_eq!(app.menu.map(|m| m.root), Some(MenuId::RssFeed));
         let list = menu_bar::entries(&app, MenuId::RssFeed);
-        let target = list
-            .iter()
-            .position(|e| matches!(e, menu_bar::Entry::Action { title: "新增訂閱…", .. }))
-            .unwrap();
+        let target = list.iter().position(|e| matches!(e, menu_bar::Entry::Action { title: "新增訂閱…", .. })).unwrap();
         for _ in 0..list.len() {
             if app.menu.unwrap().highlight == Some(target) {
                 break;
@@ -5144,7 +5474,10 @@ mod tests {
         let _ = app.update(rule_msg(RuleMessage::InlineSubmit));
         let clone = editor(&app).current().unwrap().clone();
         assert_eq!(clone.name, "B");
-        assert!(!clone.enabled && clone.previously_matched.is_empty() && clone.last_match.is_none(), "複製的規則停用並清掉紀錄");
+        assert!(
+            !clone.enabled && clone.previously_matched.is_empty() && clone.last_match.is_none(),
+            "複製的規則停用並清掉紀錄"
+        );
 
         let _ = app.update(key(Named::ArrowUp));
         assert_eq!(editor(&app).current().unwrap().name, "A");
@@ -5216,7 +5549,9 @@ mod tests {
         let first = app.search_page.current().unwrap().selected.unwrap();
         let _ = app.update(key(Named::Enter));
         match &app.dialog {
-            Some(Dialog::AddLink(form)) => assert_eq!(form.source, app.search_page.current().unwrap().results[first].file_url),
+            Some(Dialog::AddLink(form)) => {
+                assert_eq!(form.source, app.search_page.current().unwrap().results[first].file_url)
+            }
             other => panic!("應該開啟新增連結對話框，實際是 {other:?}"),
         }
         let _ = app.update(key(Named::Escape));
@@ -5226,7 +5561,7 @@ mod tests {
         assert_eq!(app.search_page.current().unwrap().sort, (SearchColumn::Seeders, false));
         let _ = app.update(search_msg(SearchMessage::NamesOnly(false)));
         let _ = app.update(search_msg(SearchMessage::MinSeeds("500".into())));
-        assert_eq!(app.search_page.current().unwrap().visible(|s| s.to_string()).len(), 2);
+        assert_eq!(app.search_page.current().unwrap().visible(std::string::ToString::to_string).len(), 2);
 
         // Ctrl+W 關閉分頁。
         let _ = app.update(key_with(Key::Character("w".into()), Modifiers::CTRL));
@@ -5344,10 +5679,7 @@ mod tests {
 
         // Shift+F10 也可以；用上下鍵走到「重新命名…」，Enter 開啟對話框。
         let _ = app.update(key_with(Key::Named(Named::F10), Modifiers::SHIFT));
-        let rename = list
-            .iter()
-            .position(|e| matches!(e, menu_bar::Entry::Action { title: "重新命名…", .. }))
-            .unwrap();
+        let rename = list.iter().position(|e| matches!(e, menu_bar::Entry::Action { title: "重新命名…", .. })).unwrap();
         for _ in 0..list.len() {
             if app.menu.unwrap().highlight == Some(rename) {
                 break;
@@ -5444,7 +5776,10 @@ mod tests {
         let _ = app.update(Message::DialogSubmit);
         assert!(app.dialog.is_none());
         let saved = app.backend.queue_settings().unwrap();
-        assert_eq!(saved, QueueSettings { enabled: false, max_downloads: Some(8), max_uploads: Some(3), max_active: None });
+        assert_eq!(
+            saved,
+            QueueSettings { enabled: false, max_downloads: Some(8), max_uploads: Some(3), max_active: None }
+        );
     }
 
     #[test]
@@ -5483,7 +5818,8 @@ mod tests {
             }
             other => panic!("要是新增連結對話框：{other:?}"),
         };
-        let result = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(app.backend.preview(source));
+        let result =
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(app.backend.preview(source));
         let _ = app.update(Message::AddPreviewLoaded(request, result));
         request
     }
@@ -5494,7 +5830,8 @@ mod tests {
         let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
         let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=影集".into()));
         load_preview(&mut app);
-        let Some(Dialog::AddLink(AddForm { preview: PreviewState::Ready { preview, selected }, .. })) = app.dialog.clone()
+        let Some(Dialog::AddLink(AddForm { preview: PreviewState::Ready { preview, selected }, .. })) =
+            app.dialog.clone()
         else {
             panic!("要讀到檔案清單");
         };
@@ -5509,7 +5846,8 @@ mod tests {
         let files = app.backend.files(&added);
         assert_eq!(files.len(), preview.files.len());
         for f in &files {
-            let expected = if f.index == 4 || f.index == 5 { DownloadPriority::Ignored } else { DownloadPriority::Normal };
+            let expected =
+                if f.index == 4 || f.index == 5 { DownloadPriority::Ignored } else { DownloadPriority::Normal };
             assert_eq!(f.priority, expected, "{}", f.path);
         }
     }
@@ -5633,11 +5971,11 @@ mod tests {
         let (a, b, c) = (app.order[2].clone(), app.order[5].clone(), app.order[8].clone());
 
         let _ = app.update(Message::RowPressed(a.clone()));
-        assert_eq!(app.selected_ids(), vec![a.clone()]);
+        assert_eq!(app.selected_ids(), vec![a]);
 
         // Shift：從起點選到這一列。
         app.modifiers = Modifiers::SHIFT;
-        let _ = app.update(Message::RowPressed(b.clone()));
+        let _ = app.update(Message::RowPressed(b));
         assert_eq!(app.selected_ids(), app.order[2..=5].to_vec());
 
         // Ctrl：切換單一列。
@@ -5817,7 +6155,10 @@ mod tests {
         let _ = app.update(Message::TabSelected(DetailTab::Content));
         assert!(!app.detail.files.is_empty());
         let _ = app.update(Message::TabSelected(DetailTab::Peers));
-        assert_eq!(app.detail.peers.len() as u32, app.torrents[&id].seeds_connected + app.torrents[&id].leechers_connected);
+        assert_eq!(
+            app.detail.peers.len() as u32,
+            app.torrents[&id].seeds_connected + app.torrents[&id].leechers_connected
+        );
     }
 
     #[test]
@@ -5957,7 +6298,8 @@ mod tests {
         let mut app = app(3);
         assert!(!app.search_page.jobs.is_empty(), "mock 有範例分頁");
         app.search_data_dir = Some(dir.clone());
-        let settings = crate::search::storage::SearchSettings { store_tabs: true, store_results: true, ..Default::default() };
+        let settings =
+            crate::search::storage::SearchSettings { store_tabs: true, store_results: true, ..Default::default() };
         app.search_history = vec!["ubuntu".into()];
         app.apply_search_settings(settings).unwrap();
         let pattern = app.search_page.jobs[0].pattern.clone();
@@ -6265,7 +6607,83 @@ mod tests {
         let _ = app.update(Message::SettingsUploadSlots(true, "-1".into()));
         let _ = app.update(Message::DialogSubmit);
         assert_eq!(app.backend.global_share_limits().unwrap().seeding_minutes, Limit::Set(90));
-        assert_eq!(app.backend.upload_slots(), Some(crate::backend::UploadSlots { global: Some(20), per_torrent: None }));
+        assert_eq!(
+            app.backend.upload_slots(),
+            Some(crate::backend::UploadSlots { global: Some(20), per_torrent: None })
+        );
+    }
+
+    #[test]
+    fn tag_menu_follows_qbittorrent() {
+        use crate::ui::menu_bar::{entries, Entry};
+        let mut app = app(60);
+        let actions = |app: &App| -> Vec<(String, bool)> {
+            entries(app, MenuId::Tag)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Entry::Action { title, message, .. } => Some((title.to_string(), message.is_some())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let titles = |app: &App| actions(app).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+
+        // 「全部」不是真的標籤：沒有「移除標籤」。
+        let _ = app.update(Message::TagSelected(None));
+        assert_eq!(
+            titles(&app),
+            ["新增標籤…", "移除未使用的標籤", "開始 torrent", "強制開始 torrent", "停止 torrent", "移除 torrent…"]
+        );
+        let tag = app.counts.tags.iter().find(|(_, n)| *n > 0).unwrap().0.clone();
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+        assert!(titles(&app).contains(&"移除標籤".to_string()));
+        // 側欄有焦點、最後點的是標籤：Menu 鍵開標籤的選單；點了分類就開分類的。
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Tag));
+        app.menu = None;
+        let _ = app.update(Message::CategorySelected(None));
+        let _ = app.update(key(Named::ContextMenu));
+        assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Category));
+        app.menu = None;
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+
+        // 新增標籤：空白、逗號、已經有的名稱都不行，對話框留著。
+        let _ = app.update(Message::Tag(TagCommand::Add));
+        assert!(matches!(&app.dialog, Some(Dialog::Prompt { kind: PromptKind::CreateTag, ids, .. }) if ids.is_empty()));
+        for bad in ["  ", "甲,乙", "甲，乙", tag.as_str()] {
+            let _ = app.update(Message::DialogValue(bad.into()));
+            let _ = app.update(Message::DialogSubmit);
+            assert!(matches!(app.dialog, Some(Dialog::Prompt { .. })), "「{bad}」不能當標籤名稱");
+        }
+        let _ = app.update(Message::DialogValue("  沒用到的標籤 ".into()));
+        let _ = app.update(Message::DialogSubmit);
+        assert!(app.dialog.is_none());
+        assert!(app.tags.contains(&"沒用到的標籤".to_string()), "前後空白會去掉");
+        assert!(app.counts.tags.iter().any(|(t, n)| t == "沒用到的標籤" && *n == 0));
+
+        // 移除標籤：所有 torrent 都拿掉，篩選回到「全部」。
+        let _ = app.update(Message::Tag(TagCommand::Remove));
+        assert!(!app.tags.contains(&tag));
+        assert!(app.torrents.values().all(|t| !t.tags.contains(&tag)));
+        assert_eq!(app.filter.tag, None);
+        assert_eq!(app.notice.as_deref(), Some(format!("已移除標籤「{tag}」").as_str()));
+
+        // 移除未使用的標籤：只有數量是 0 的；沒有未使用的時候選單項目停用。
+        let used: Vec<String> = app.counts.tags.iter().filter(|(_, n)| *n > 0).map(|(t, _)| t.clone()).collect();
+        let _ = app.update(Message::Tag(TagCommand::RemoveUnused));
+        assert!(!app.tags.contains(&"沒用到的標籤".to_string()));
+        assert!(used.iter().all(|t| app.tags.contains(t)));
+        assert!(actions(&app).contains(&("移除未使用的標籤".to_string(), false)));
+
+        // 最後四項對列表上看得到的 torrent：選一個標籤再停止，只停那些。
+        let tag = used[0].clone();
+        let _ = app.update(Message::TagSelected(Some(tag.clone())));
+        let _ = app.update(Message::Tag(TagCommand::StopTorrents));
+        assert!(app.torrents.values().filter(|t| t.tags.contains(&tag)).all(|t| t.stopped));
+        let _ = app.update(Message::Tag(TagCommand::RemoveTorrents));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::ConfirmRemove { ids, delete_files: false }) if ids.len() == app.order.len())
+        );
     }
 
     #[test]
@@ -6321,13 +6739,20 @@ mod tests {
         let inside: Vec<_> = app
             .torrents
             .values()
-            .filter(|t| (t.category == "Linux" || t.category.starts_with("Linux/")) && t.share_limits == ShareLimits::default())
+            .filter(|t| {
+                (t.category == "Linux" || t.category.starts_with("Linux/")) && t.share_limits == ShareLimits::default()
+            })
             .collect();
         assert!(!inside.is_empty());
-        assert!(inside.iter().all(|t| t.ratio_limit == Some(5.0)), "{:?}", inside.iter().map(|t| t.ratio_limit).collect::<Vec<_>>());
+        assert!(
+            inside.iter().all(|t| t.ratio_limit == Some(5.0)),
+            "{:?}",
+            inside.iter().map(|t| t.ratio_limit).collect::<Vec<_>>()
+        );
 
         // 移除分類：torrent 改到父分類。
-        let in_child: Vec<TorrentId> = app.torrents.values().filter(|t| t.category == "Linux/桌面版").map(|t| t.id.clone()).collect();
+        let in_child: Vec<TorrentId> =
+            app.torrents.values().filter(|t| t.category == "Linux/桌面版").map(|t| t.id.clone()).collect();
         let _ = app.update(Message::CategorySelected(Some("Linux/桌面版".into())));
         let _ = app.update(Message::Category(CategoryCommand::Remove));
         app.refresh();
@@ -6384,7 +6809,15 @@ mod tests {
         let saved = app.backend.connection_settings().unwrap();
         assert_eq!(
             saved,
-            ConnectionSettings { port: Some(6881), port_forwarding: false, dht: true, pex: false, lsd: true, max_checking: 2, ..ConnectionSettings::default() }
+            ConnectionSettings {
+                port: Some(6881),
+                port_forwarding: false,
+                dht: true,
+                pex: false,
+                lsd: true,
+                max_checking: 2,
+                ..ConnectionSettings::default()
+            }
         );
 
         // Proxy：選了類型就要有主機與正確的連接埠。
@@ -6448,6 +6881,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn exit_stops_the_engine_once() {
+        let mut app = app(5);
+        app.window = Some(window::Id::unique());
+        // 關視窗、在背景停止引擎（停好才送 ExitNow），兩件事。
+        let first = app.exit();
+        assert!(first.units() >= 2, "關閉視窗＋停止引擎");
+        assert!(app.exiting && app.window.is_none());
+        // 視窗關掉的事件、再按一次「結束」：不會再停一次引擎。
+        assert_eq!(app.exit().units(), 0);
+        let _ = app.update(Message::WindowClosed(window::Id::unique()));
+        assert_eq!(app.exit().units(), 0);
+    }
+
     fn app_with_dir(dir: &std::path::Path, theme: Option<ThemePref>) -> App {
         let mut app = app(5);
         app.ui_state_dir = Some(dir.to_path_buf());
@@ -6462,7 +6909,9 @@ mod tests {
         let _ = app.update(key_with(Key::Character("4".into()), Modifiers::ALT));
         assert_eq!(app.page, Page::Transfers);
         let view = menu_bar::entries(&app, MenuId::View);
-        let Some(Entry::Submenu { entries: log_menu, .. }) = view.iter().find(|e| matches!(e, Entry::Submenu { title: "執行紀錄", .. })) else {
+        let Some(Entry::Submenu { entries: log_menu, .. }) =
+            view.iter().find(|e| matches!(e, Entry::Submenu { title: "執行紀錄", .. }))
+        else {
             panic!("檢視選單要有「執行紀錄」")
         };
         assert!(log_menu.iter().skip(2).all(|e| matches!(e, Entry::Action { message: None, .. })));
@@ -6512,7 +6961,9 @@ mod tests {
         let mut app = app(5);
         // 選單：「工具 → 下載完成後」，預設不做任何事。
         let tools = menu_bar::entries(&app, MenuId::Tools);
-        let Some(Entry::Submenu { entries, .. }) = tools.iter().find(|e| matches!(e, Entry::Submenu { title: "下載完成後", .. })) else {
+        let Some(Entry::Submenu { entries, .. }) =
+            tools.iter().find(|e| matches!(e, Entry::Submenu { title: "下載完成後", .. }))
+        else {
             panic!("工具選單要有「下載完成後」")
         };
         assert!(matches!(entries[0], Entry::Action { checked: Some(true), .. }));
@@ -6527,7 +6978,10 @@ mod tests {
         let _ = app.update(Message::OpenDialog(Box::new(Dialog::About)));
         app.all_finished = true;
         let _ = app.auto_action_tick();
-        assert!(matches!(app.dialog, Some(Dialog::AutoActionConfirm { action: AutoAction::Shutdown, remaining: CONFIRM_SECONDS, .. })));
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::AutoActionConfirm { action: AutoAction::Shutdown, remaining: CONFIRM_SECONDS, .. })
+        ));
         let _ = app.update(key(Named::Enter));
         assert!(matches!(app.dialog, Some(Dialog::About)), "Enter 是取消，原本的對話框放回來");
         assert_eq!(app.auto_action, AutoAction::Shutdown, "取消不會改設定");
@@ -6538,6 +6992,8 @@ mod tests {
         for _ in 0..CONFIRM_SECONDS {
             let _ = app.auto_action_tick();
         }
+        // 先在背景把下載進度寫進磁碟（backend.flush），寫完才送這個訊息、真的執行。
+        let _ = app.update(Message::RunAutoAction(AutoAction::Shutdown));
         assert!(RAN.lock().unwrap().contains(&AutoAction::Shutdown));
         assert_eq!(app.auto_action, AutoAction::Disabled, "電腦的動作做完一次就關掉");
         assert!(app.dialog.is_none());
@@ -6556,7 +7012,12 @@ mod tests {
 
         // 預覽（--dialog auto-confirm，截圖用）：不倒數，按「立即關機」也只是關掉對話框。
         let ran = RAN.lock().unwrap().len();
-        app.dialog = Some(Dialog::AutoActionConfirm { action: AutoAction::Shutdown, remaining: CONFIRM_SECONDS, dont_show_again: false, preview: true });
+        app.dialog = Some(Dialog::AutoActionConfirm {
+            action: AutoAction::Shutdown,
+            remaining: CONFIRM_SECONDS,
+            dont_show_again: false,
+            preview: true,
+        });
         for _ in 0..CONFIRM_SECONDS + 2 {
             let _ = app.auto_action_tick();
         }
@@ -6569,7 +7030,9 @@ mod tests {
     #[test]
     fn statistics_dialog() {
         let mut app = app(5);
-        assert!(menu_bar::entries(&app, MenuId::View).iter().any(|e| matches!(e, Entry::Action { title: "統計…", message: Some(_), .. })));
+        assert!(menu_bar::entries(&app, MenuId::View)
+            .iter()
+            .any(|e| matches!(e, Entry::Action { title: "統計…", message: Some(_), .. })));
         let _ = app.update(key_with(Key::Character("i".into()), Modifiers::CTRL));
         assert!(matches!(app.dialog, Some(Dialog::Statistics)));
         let s = app.backend.statistics().unwrap();
@@ -6581,7 +7044,8 @@ mod tests {
     #[test]
     fn torrent_options_dialog_applies_only_changes() {
         let mut app = app(10);
-        let ids: Vec<TorrentId> = app.order.iter().filter(|id| !app.torrents[*id].is_private).take(2).cloned().collect();
+        let ids: Vec<TorrentId> =
+            app.order.iter().filter(|id| !app.torrents[*id].is_private).take(2).cloned().collect();
         // 兩個不同的上傳限制、一個有依順序下載：這兩欄不一致。
         app.backend.execute(Command::SetUploadLimit { ids: vec![ids[0].clone()], limit: 100 * 1024 }).unwrap();
         app.backend.execute(Command::SetSequential { ids: vec![ids[0].clone()], enabled: true }).unwrap();
@@ -6643,14 +7107,18 @@ mod tests {
             .unwrap();
         // 連結：照設定的預設值。
         let Dialog::AddLink(form) = app.new_add_dialog(true) else { panic!() };
-        assert_eq!((form.content_layout, form.stop_condition, form.start), (ContentLayout::Subfolder, StopCondition::MetadataReceived, true));
+        assert_eq!(
+            (form.content_layout, form.stop_condition, form.start),
+            (ContentLayout::Subfolder, StopCondition::MetadataReceived, true)
+        );
         // .torrent 檔已經有 metadata：沒有「收到 metadata 時」，改成加入後不要開始（同 qBittorrent）。
         let Dialog::AddFile(form) = app.new_add_dialog(false) else { panic!() };
         assert_eq!((form.stop_condition, form.start), (StopCondition::None, false));
 
         // 送出：不開始時停止條件不算。
         let _ = app.update(Message::OpenDialog(Box::new(app.new_add_dialog(true))));
-        let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()));
+        let _ =
+            app.update(Message::DialogSource("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()));
         let _ = app.update(Message::DialogContentLayout(ContentLayout::NoSubfolder));
         let _ = app.update(Message::DialogStopCondition(StopCondition::FilesChecked));
         let _ = app.update(Message::DialogStart(false));
@@ -6670,7 +7138,7 @@ mod tests {
             .find(|id| app.torrents[*id].trackers.len() >= 2 && !app.torrents[*id].stopped)
             .cloned()
             .expect("假資料裡要有兩個以上 tracker 的執行中 torrent");
-        let _ = app.update(Message::RowPressed(id.clone()));
+        let _ = app.update(Message::RowPressed(id));
         let _ = app.update(Message::TabSelected(DetailTab::Trackers));
         let titles = |app: &App| -> Vec<&'static str> {
             menu_bar::entries(app, MenuId::Trackers)
@@ -6735,7 +7203,9 @@ mod tests {
 
         // 下載清單：結果接在後面。
         let _ = app.update(Message::Trackers(TrackerCommand::Add));
-        let _ = app.update(Message::AddTrackersDownloaded(Ok("udp://x.example.org:1/announce\nudp://y.example.org:2/announce".into())));
+        let _ = app.update(Message::AddTrackersDownloaded(Ok(
+            "udp://x.example.org:1/announce\nudp://y.example.org:2/announce".into(),
+        )));
         let Some(Dialog::AddTrackers { text, downloading, .. }) = &app.dialog else { panic!() };
         assert!(!downloading);
         assert_eq!(text.text().lines().filter(|l| !l.is_empty()).count(), 2);
@@ -6756,7 +7226,11 @@ mod tests {
             .iter()
             .find(|id| {
                 let t = &app.torrents[*id];
-                t.seeds_connected + t.leechers_connected >= 3 && !t.is_private && !t.stopped && !t.state.is_checking() && !t.state.is_queued()
+                t.seeds_connected + t.leechers_connected >= 3
+                    && !t.is_private
+                    && !t.stopped
+                    && !t.state.is_checking()
+                    && !t.state.is_queued()
             })
             .cloned()
             .expect("假資料裡要有連線中的 torrent");
@@ -6765,7 +7239,8 @@ mod tests {
         let keys: Vec<String> = app.detail.peers.iter().map(PeerInfo::address).collect();
         assert!(keys.len() >= 3);
         let entries = |app: &App| menu_bar::entries(app, MenuId::Peers);
-        let enabled = |list: &[Entry]| list.iter().filter(|e| matches!(e, Entry::Action { message: Some(_), .. })).count();
+        let enabled =
+            |list: &[Entry]| list.iter().filter(|e| matches!(e, Entry::Action { message: Some(_), .. })).count();
         assert_eq!(enabled(&entries(&app)), 1, "沒有選取：只能新增使用者");
 
         // 滑鼠：點一個、Ctrl 加一個、Shift 範圍。
@@ -6796,8 +7271,13 @@ mod tests {
         let _ = app.update(key(Named::Escape));
 
         // Delete：確認後永久封鎖（加到手動封鎖的清單，列表裡不再出現）。
-        let ips: Vec<String> =
-            app.detail.peers.iter().filter(|p| app.peer_list.selected.contains(&p.address())).map(|p| p.ip.clone()).collect();
+        let ips: Vec<String> = app
+            .detail
+            .peers
+            .iter()
+            .filter(|p| app.peer_list.selected.contains(&p.address()))
+            .map(|p| p.ip.clone())
+            .collect();
         let _ = app.update(key(Named::Delete));
         assert!(matches!(&app.dialog, Some(Dialog::ConfirmBanPeers { ips: shown }) if *shown == ips));
         let _ = app.update(Message::DialogSubmit);
@@ -6816,7 +7296,9 @@ mod tests {
         let _ = app.update(Message::DialogSubmit);
         assert!(matches!(app.dialog, Some(Dialog::AddPeers { .. })), "有錯誤：不送出");
         if let Some(Dialog::AddPeers { text, .. }) = &mut app.dialog {
-            *text = creator::EditorText(iced::widget::text_editor::Content::with_text("192.0.2.9:6881\n\n[2001:db8::9]:6881"));
+            *text = creator::EditorText(iced::widget::text_editor::Content::with_text(
+                "192.0.2.9:6881\n\n[2001:db8::9]:6881",
+            ));
         }
         let _ = app.update(Message::DialogSubmit);
         assert!(app.dialog.is_none());
@@ -6900,9 +7382,12 @@ mod tests {
         set(&mut app, DownloadsChange::ConfirmMergeTrackers(false));
         set(&mut app, DownloadsChange::SavePath(" /資料/完成 ".into()));
         set(&mut app, DownloadsChange::ExcludedEnabled(true));
-        set(&mut app, DownloadsChange::ExcludedNames(iced::widget::text_editor::Action::Edit(
-            iced::widget::text_editor::Edit::Paste(Arc::new("*.nfo\n\n[壞掉".into())),
-        )));
+        set(
+            &mut app,
+            DownloadsChange::ExcludedNames(iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Paste(Arc::new("*.nfo\n\n[壞掉".into())),
+            )),
+        );
         let _ = app.update(Message::DialogSubmit);
         assert!(app.dialog.is_some(), "萬用字元樣式錯誤：不送出");
         let Some(Dialog::Settings(form)) = &mut app.dialog else { panic!() };
@@ -6940,7 +7425,7 @@ mod tests {
         assert!(app.locked);
         let secret = app.lock_password.clone().expect("存了雜湊");
         assert!(!secret.contains("開門123"), "不存明文");
-        assert_eq!((app.ui_state().lock_password, app.ui_state().locked), (Some(secret.clone()), true), "存進 ui.json");
+        assert_eq!((app.ui_state().lock_password, app.ui_state().locked), (Some(secret), true), "存進 ui.json");
 
         // 鎖住：快捷鍵、通知區域選單都不作用。
         let _ = app.update(key_with(Key::Character("i".into()), ctrl));
@@ -6983,8 +7468,13 @@ mod tests {
         let _ = app.update(Message::OpenClearLockPassword);
         let _ = app.update(Message::ClearLockPassword);
         assert!(app.dialog.is_none() && app.lock_password.is_none());
-        assert!(menu_bar::entries(&app, MenuId::View).iter().any(|e| matches!(e, Entry::Submenu { title: "鎖定密碼", entries }
-            if entries.iter().any(|e| matches!(e, Entry::Action { title: "清除密碼…", message: None, .. })))), "沒有密碼時「清除」停用");
+        assert!(
+            menu_bar::entries(&app, MenuId::View)
+                .iter()
+                .any(|e| matches!(e, Entry::Submenu { title: "鎖定密碼", entries }
+            if entries.iter().any(|e| matches!(e, Entry::Action { title: "清除密碼…", message: None, .. })))),
+            "沒有密碼時「清除」停用"
+        );
     }
 
     #[test]
@@ -7033,7 +7523,8 @@ mod tests {
         let _ = app.update(Message::SettingsPage(SettingsPage::Advanced));
         let _ = app.update(Message::SettingsAdvanced(AdvancedChange::ConfirmRecheck(false)));
         let _ = app.update(Message::SettingsAdvanced(AdvancedChange::ConfirmRemoveAllTags(false)));
-        let _ = app.update(Message::SettingsAdvanced(AdvancedChange::InstanceName(format!("  公司{}  ", "長".repeat(100)))));
+        let _ = app
+            .update(Message::SettingsAdvanced(AdvancedChange::InstanceName(format!("  公司{}  ", "長".repeat(100)))));
         let _ = app.update(Message::SettingsDownloads(DownloadsChange::RecheckOnCompletion(true)));
         let _ = app.update(Message::SettingsDownloads(DownloadsChange::SizeLimit("0".into())));
         let _ = app.update(Message::DialogSubmit);
@@ -7045,7 +7536,11 @@ mod tests {
         assert!(d.recheck_on_completion);
         assert_eq!(d.torrent_file_size_limit_mib, 5);
         assert!(!app.advanced.confirm_recheck && !app.advanced.confirm_remove_all_tags);
-        assert_eq!(app.advanced.instance_name.chars().count(), MAX_INSTANCE_NAME - 2, "前面的空白算在上限裡，送出時去掉");
+        assert_eq!(
+            app.advanced.instance_name.chars().count(),
+            MAX_INSTANCE_NAME - 2,
+            "前面的空白算在上限裡，送出時去掉"
+        );
         assert!(app.title(window).contains(" - 公司長"), "{}", app.title(window));
         assert_eq!(app.ui_state().advanced, app.advanced, "存進 ui.json");
 
@@ -7111,7 +7606,7 @@ mod tests {
         let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
         set(&mut app, FileLogChange::Enabled(true));
         set(&mut app, FileLogChange::Backup(false));
-        set(&mut app, FileLogChange::MaxSize("".into()));
+        set(&mut app, FileLogChange::MaxSize(String::new()));
         let _ = app.update(Message::DialogSubmit);
         assert!(app.dialog.is_none());
         assert_eq!(app.file_log, crate::file_logger::FileLogSettings { backup: false, ..expected });
@@ -7188,10 +7683,18 @@ mod tests {
         assert!(app.dialog.is_none(), "{:?}", app.notice);
         let saved = app.backend.download_settings().unwrap().watched_folders;
         assert_eq!(saved.len(), 1);
-        assert_eq!((saved[0].path.as_str(), saved[0].recursive), (dir.display().to_string().as_str(), true), "去掉前後空白");
+        assert_eq!(
+            (saved[0].path.as_str(), saved[0].recursive),
+            (dir.display().to_string().as_str(), true),
+            "去掉前後空白"
+        );
 
         std::fs::write(dir.join("子資料夾").join("影片.torrent"), crate::watch::tests::torrent_bytes()).unwrap();
-        std::fs::write(dir.join("連結.magnet"), "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=磁力\n").unwrap();
+        std::fs::write(
+            dir.join("連結.magnet"),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=磁力\n",
+        )
+        .unwrap();
         let before: Vec<TorrentId> = app.order.clone();
         // 10 秒才檢查一次。
         for _ in 0..9 {
@@ -7205,7 +7708,8 @@ mod tests {
         let (found, log) = crate::watch::scan(&saved, "/下載", &mut state);
         app.watch_scanned(crate::watch::ScanResult { state, found, log });
         assert!(app.watch_state.is_some());
-        let added: Vec<&TorrentSnapshot> = app.order.iter().filter(|id| !before.contains(id)).map(|id| &app.torrents[id]).collect();
+        let added: Vec<&TorrentSnapshot> =
+            app.order.iter().filter(|id| !before.contains(id)).map(|id| &app.torrents[id]).collect();
         assert_eq!(added.len(), 2);
         assert!(added.iter().all(|t| t.category == "監視"));
         assert!(added.iter().any(|t| t.name == "影片"));
@@ -7258,7 +7762,10 @@ mod tests {
         let file = dir.join("取消.torrent");
         std::fs::write(&file, b"d4:infoe").unwrap();
         let mut app = app(3);
-        app.queued_adds.extend([file.display().to_string(), "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()]);
+        app.queued_adds.extend([
+            file.display().to_string(),
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
+        ]);
         let _ = app.next_queued_add();
         let Some(Dialog::AddFile(form)) = &app.dialog else { panic!("第一個是檔案") };
         assert_eq!(form.opened_file.as_deref(), Some(file.to_str().unwrap()));
@@ -7272,7 +7779,10 @@ mod tests {
         // 「取消加入的也刪除」：取消就刪除開啟的 .torrent 檔。
         let d = app.backend.download_settings().unwrap();
         app.backend
-            .execute(Command::SetDownloadSettings(DownloadSettings { delete_torrent_file: TorrentFileDelete::Always, ..d }))
+            .execute(Command::SetDownloadSettings(DownloadSettings {
+                delete_torrent_file: TorrentFileDelete::Always,
+                ..d
+            }))
             .unwrap();
         app.queued_adds.push_back(file.display().to_string());
         let _ = app.next_queued_add();

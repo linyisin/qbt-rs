@@ -1,0 +1,103 @@
+# 使用說明
+
+這份說明介紹 qbt-rs 怎麼安裝、怎麼啟動、命令列選項，以及資料存放的位置。介面的操作和 qBittorrent 相同；qbt-rs 和 qBittorrent 不同的地方見 [README](../README.md#和-qbittorrent-的差異)。
+
+## 安裝（Linux）
+
+qbt-rs 裝在自己的家目錄裡，不需要 sudo。先從原始碼建置（見 [development.md](development.md#建置)）：
+
+```sh
+cargo build --release
+target/release/qbt-rs --install                # 安裝，並設成 .torrent 檔與磁力連結的預設程式
+target/release/qbt-rs --install --no-default   # 安裝，但不改預設程式
+```
+
+安裝的檔案：
+
+| 檔案 | 位置 |
+|---|---|
+| 執行檔 | `~/.local/bin/qbt-rs` |
+| 應用程式選單項目 | `~/.local/share/applications/qbt-rs.desktop`（欄位照 qBittorrent 的 .desktop 檔，`Exec` 是安裝後的完整路徑） |
+| 圖示 | `~/.local/share/icons/hicolor/<n>x<n>/apps/qbt-rs.png`（16～256 px） |
+| 授權文件 | `~/.local/share/doc/qbt-rs/`（`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES.md`） |
+| 預設程式 | `~/.config/mimeapps.list`（照 freedesktop 規格寫入，移除時只拿掉 qbt-rs 的項目） |
+
+- 安裝位置可以用 `PREFIX`（預設 `~/.local`）、`XDG_DATA_HOME`、`XDG_CONFIG_HOME` 改。
+- 安裝的是執行 `--install` 的那一個執行檔，所以不一定要在專案資料夾裡執行。
+- 視窗的 app_id（Wayland）／WM_CLASS（X11）是 `qbt-rs`，和 .desktop 檔同名，工作列才認得出是哪個程式。
+- `~/.local/bin` 不在 `PATH` 裡時，安裝程式會提醒；從應用程式選單開啟不受影響。
+
+**更新**：重新建置後再執行一次 `target/release/qbt-rs --install`。qbt-rs 正在執行時也可以安裝，重新開啟後就是新版。
+
+**移除**：`qbt-rs --uninstall`。下載的檔案與 qbt-rs 的資料（見下方「資料存放位置」）都會保留，不需要的話請自己刪除。
+
+Windows、macOS 目前沒有安裝方式，要直接執行建置出來的執行檔。
+
+## 啟動
+
+```sh
+qbt-rs                                 # 開啟主視窗
+qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittorrent）
+```
+
+- 同一個資料夾只會有一份 qbt-rs 在執行（同 qBittorrent）。已經有一份在執行時，再開一次會把命令列上的 .torrent 檔與磁力連結交給它；沒有參數的話就把它的視窗叫出來，然後結束。檔案管理員用 `file://` 網址傳來的檔案會轉成本機路徑。
+- 用不同的 `--data-dir` 可以同時開兩份。
+- 通知區域（系統匣）會顯示圖示。關閉視窗時縮到通知區域，繼續在背景下載（同 qBittorrent 的預設）；要結束請用「檔案 → 結束」或通知區域選單的「結束」。
+- 結束時會等引擎把續傳資料寫完，請不要直接強制結束程式，否則最近下載的部分可能要重新檢查。
+
+## 預設值
+
+| 項目 | 預設 | 怎麼改 |
+|---|---|---|
+| 下載資料夾 | 系統的「下載」資料夾（Linux 讀 XDG user-dirs） | `--download-dir`，或「設定 → 下載 → 預設儲存路徑」 |
+| 監聽埠 | 第一次執行時隨機挑一個並記住；被占用時換一個再試（最多 5 次） | `--port`，或「設定 → 連線」。指定的埠被占用時不換，直接說明原因 |
+| UPnP／NAT-PMP、DHT、LSD | 開啟 | `--no-upnp`、`--no-dht`、`--no-lsd`，或「設定 → 連線」「設定 → BitTorrent」 |
+| 和 peer 連線用的協定 | 只用 TCP（μTP 還在實驗階段，和 qBittorrent 的預設不同） | 「設定 → 連線」改成「TCP 和 μTP」，重新啟動後生效 |
+| 協定加密（MSE/PE） | 允許加密（同 qBittorrent） | 「設定 → BitTorrent → 協定加密」，重新啟動後生效 |
+| 通知區域圖示 | 顯示 | `--no-tray`：不顯示圖示，關閉視窗就結束 |
+
+## 命令列選項
+
+`qbt-rs --help` 會列出全部選項。
+
+| 選項 | 說明 |
+|---|---|
+| `--download-dir <資料夾>` | 預設下載資料夾（設定頁改過預設儲存路徑之後，以設定為準） |
+| `--data-dir <資料夾>` | qbt-rs 的資料庫與續傳狀態放在哪裡 |
+| `--port <埠>` | 監聽外來連線的埠 |
+| `--no-upnp`、`--no-dht`、`--no-lsd` | 這次執行不用 UPnP、DHT、區域網路使用者探索（優先於設定） |
+| `--no-tray` | 不在通知區域顯示圖示 |
+| `--theme <system\|light\|dark>` | 主題（預設用上次的設定，第一次是跟隨系統） |
+| `--size <寬x高>` | 視窗大小，例如 `1280x800` |
+| `--install [--no-default]`、`--uninstall` | （Linux）安裝、移除，見上方 |
+| `--export-icons <資料夾>` | 把應用程式圖示寫成 PNG 後結束（打包用） |
+| `-h`、`--help` | 顯示說明 |
+
+開發與截圖用的選項（`--backend mock`、`--seed`、`--screenshot` 等）見 [development.md](development.md#截圖與除錯用的啟動參數)。
+
+## 資料存放位置
+
+| 平台 | 位置 |
+|---|---|
+| Linux | `~/.local/share/qbt-rs`（`XDG_DATA_HOME`） |
+| Windows | `%APPDATA%\qbt-rs` |
+| macOS | `~/Library/Application Support/qbt-rs` |
+
+裡面的內容：
+
+| 檔案或資料夾 | 內容 |
+|---|---|
+| `qbt-rs.sqlite` | 分類、標籤、新增／完成時間、累計傳輸量、各種設定 |
+| `session/` | librqbit 的續傳狀態（每個 torrent 的 .torrent 與已驗證的分塊） |
+| `dht.json` | DHT 的路由表 |
+| `ui.json` | 介面設定與版面（主題、欄寬、視窗大小等） |
+| `logs/` | 記錄檔（「設定 → 行為 → 記錄檔」） |
+| `GeoDB/` | IP 地理位置資料庫（開啟「解析 peer 的國家／地區」才會下載） |
+| `nova3/`、`SearchUI/` | 搜尋引擎的腳本、外掛與搜尋紀錄 |
+| RSS 相關 | feed、文章、自動下載規則與網站圖示 |
+
+下載資料夾裡，只選部分檔案的 torrent 會多一個隱藏檔 `.<info hash>.parts`：沒選的檔案不會建立，但它們和選了的檔案共用的 piece 資料存在這裡（格式同 libtorrent 的 part file）。之後勾選那些檔案時，資料會搬進檔案裡。
+
+## 搜尋引擎
+
+搜尋功能和 qBittorrent 一樣，使用 qBittorrent 的 nova3 Python 腳本與搜尋外掛，所以需要系統上有 Python 3.13 以上（同 qBittorrent）。可以在「設定 → 進階 → Python 執行檔路徑」指定 Python。外掛要另外安裝：「工具 → 搜尋外掛…」的「安裝新的外掛」可以輸入外掛的網址或本機檔案（qBittorrent 的非官方外掛清單：https://github.com/qbittorrent/search-plugins/wiki/Unofficial-search-plugins）。

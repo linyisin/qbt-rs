@@ -70,14 +70,13 @@ impl StatusGroup {
             StoppedDownloading | Unknown => StatusGroup::Paused,
             StoppedUploading => StatusGroup::Completed,
             QueuedDownloading | QueuedUploading => StatusGroup::Queued,
-            CheckingDownloading | CheckingUploading | CheckingResumeData | Moving => {
-                StatusGroup::Checking
-            }
+            CheckingDownloading | CheckingUploading | CheckingResumeData | Moving => StatusGroup::Checking,
             Error | MissingFiles => StatusGroup::Error,
         }
     }
 
     /// 語意色 token 名稱。
+    #[cfg(test)]
     pub fn token(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "status.downloading",
@@ -104,7 +103,8 @@ impl StatusGroup {
         }
     }
 
-    /// 群組名稱（圖例、側欄用）。
+    /// 群組名稱。
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "下載中",

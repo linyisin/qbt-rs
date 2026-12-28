@@ -17,8 +17,7 @@
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry};
 use iced::widget::{
-    button, column, container, pick_list, progress_bar, row, scrollable, space, text_input, tooltip, Column as Col,
-    Row,
+    button, column, container, pick_list, progress_bar, row, scrollable, space, text_input, tooltip, Column as Col, Row,
 };
 use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
@@ -67,11 +66,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
         let selected = app.active_tab == tab;
         let (glyph, shortcut) = tab_meta(tab);
         let tone = if selected { IconTone::Accent } else { IconTone::Secondary };
-        let caption = if selected {
-            label(tab.label()).font(theme::FONT_UI_MEDIUM)
-        } else {
-            label(tab.label())
-        };
+        let caption = if selected { label(tab.label()).font(theme::FONT_UI_MEDIUM) } else { label(tab.label()) };
         let face = button(
             row![icon(glyph, size::ICON_SMALL, tone), caption]
                 .spacing(size::SPACE_1 + 2.0)
@@ -127,8 +122,11 @@ fn bar() -> scrollable::Scrollbar {
 
 /// 一個「名稱：值」欄位。數字用等寬字型。
 fn field<'a>(name: &'a str, value: String, numeric: bool) -> Element<'a, Message> {
-    let value: Element<'a, Message> =
-        if numeric { number(value).into() } else { label(value).wrapping(iced::widget::text::Wrapping::WordOrGlyph).into() };
+    let value: Element<'a, Message> = if numeric {
+        number(value).into()
+    } else {
+        label(value).wrapping(iced::widget::text::Wrapping::WordOrGlyph).into()
+    };
     row![
         container(small(name).style(theme::text_secondary)).width(Length::Fixed(FIELD_LABEL_WIDTH)),
         container(value).width(Length::Fill),
@@ -190,11 +188,8 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
     ]
     .spacing(size::SPACE_2)
     .align_y(Alignment::Center);
-    let availability_line = field(
-        "可得性",
-        t.availability.map(|a| format!("{a:.3}")).unwrap_or_else(|| format::NO_DATA.to_string()),
-        true,
-    );
+    let availability_line =
+        field("可得性", t.availability.map(|a| format!("{a:.3}")).unwrap_or_else(|| format::NO_DATA.to_string()), true);
 
     // 平均速率＝總量 ÷ 啟用時間（同 propertieswidget.cpp）。
     let average = |total: u64| {
@@ -212,9 +207,8 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         },
         None => format::NO_DATA.to_string(),
     };
-    let peers_line = |connected: u32, total: Option<u32>| {
-        format::format_connected_total(connected as u64, total.map(u64::from))
-    };
+    let peers_line =
+        |connected: u32, total: Option<u32>| format::format_connected_total(connected as u64, total.map(u64::from));
 
     let transfer = grid(vec![
         field("啟用時間", active, true),
@@ -222,12 +216,18 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         field("連線數", connections, true),
         field(
             "已下載",
-            with_note(format::format_size(Some(t.total_downloaded), u), format!("本次 {}", format::format_size(Some(t.session_downloaded), u))),
+            with_note(
+                format::format_size(Some(t.total_downloaded), u),
+                format!("本次 {}", format::format_size(Some(t.session_downloaded), u)),
+            ),
             true,
         ),
         field(
             "已上傳",
-            with_note(format::format_size(Some(t.total_uploaded), u), format!("本次 {}", format::format_size(Some(t.session_uploaded), u))),
+            with_note(
+                format::format_size(Some(t.total_uploaded), u),
+                format!("本次 {}", format::format_size(Some(t.session_uploaded), u)),
+            ),
             true,
         ),
         field("種子", peers_line(t.seeds_connected, t.seeds_total), true),
@@ -246,18 +246,19 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         field("上傳限制", format::format_speed_limit(t.upload_limit, u), true),
         field("浪費", format::format_size(details.map(|d| d.wasted), u), true),
         field("分享率", format::format_ratio(Some(t.ratio)), true),
-        field("下次宣告", format::format_duration(details.map(|d| d.reannounce_in_secs).unwrap_or(t.next_announce_secs)), true),
+        field(
+            "下次宣告",
+            format::format_duration(details.map(|d| d.reannounce_in_secs).unwrap_or(t.next_announce_secs)),
+            true,
+        ),
         field("最後完整出現", format::format_timestamp(t.last_seen_complete), true),
         field("人氣", format!("{:.2}", t.popularity), true),
     ]);
 
     let pieces_text = match details {
-        Some(d) if d.piece_count > 0 => format!(
-            "{} × {}（已有 {}）",
-            d.piece_count,
-            format::format_size(Some(d.piece_length), u),
-            d.pieces_have
-        ),
+        Some(d) if d.piece_count > 0 => {
+            format!("{} × {}（已有 {}）", d.piece_count, format::format_size(Some(d.piece_length), u), d.pieces_have)
+        }
         _ => format::NO_DATA.to_string(),
     };
     let text_or_none = |s: &str| if s.is_empty() { format::NO_DATA.to_string() } else { s.to_string() };
@@ -266,11 +267,25 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         grid(vec![
             field("總大小", format::format_size(t.has_metadata.then_some(t.total_size), u), true),
             field("分塊", pieces_text, true),
-            field("建立者", details.map(|d| text_or_none(&d.created_by)).unwrap_or_else(|| format::NO_DATA.to_string()), false),
+            field(
+                "建立者",
+                details.map(|d| text_or_none(&d.created_by)).unwrap_or_else(|| format::NO_DATA.to_string()),
+                false
+            ),
             field("新增於", format::format_timestamp(t.added_on), true),
             field("完成於", format::format_timestamp(t.completed_on), true),
             field("建立於", format::format_timestamp(t.created_on), true),
-            field("私有", if !t.has_metadata { format::NO_DATA.to_string() } else if t.is_private { "是".into() } else { "否".into() }, false),
+            field(
+                "私有",
+                if !t.has_metadata {
+                    format::NO_DATA.to_string()
+                } else if t.is_private {
+                    "是".into()
+                } else {
+                    "否".into()
+                },
+                false
+            ),
         ]),
         field("資訊雜湊值 v1", t.info_hash_v1.clone().unwrap_or_else(|| format::NO_DATA.to_string()), true),
         field("資訊雜湊值 v2", t.info_hash_v2.clone().unwrap_or_else(|| format::NO_DATA.to_string()), true),
@@ -303,7 +318,14 @@ struct PiecesBar<'a> {
 impl canvas::Program<Message> for PiecesBar<'_> {
     type State = ();
 
-    fn draw(&self, _state: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
         let t = Tokens::of(theme);
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), t.bg_track);
@@ -462,8 +484,9 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
                 IconTone::Status(group) => label(status).style(theme::status_text(group)),
                 _ => label(status),
             };
-            let status_cell =
-                row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center);
+            let status_cell = row![icon(glyph, size::ICON_SMALL, tone), status_text]
+                .spacing(size::SPACE_1 + 2.0)
+                .align_y(Alignment::Center);
             let secs = |s: Option<u64>| s.map(format::format_duration).unwrap_or_else(|| format::NO_DATA.to_string());
             // 可以選取（多選同 qBittorrent）；右鍵先選取，再由外層的 ContextMenu 開選單。
             let key = tr.url.clone();
@@ -492,9 +515,11 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         })
         .collect();
     let body = table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）。按右鍵可以新增。");
-    iced_aw::ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Trackers))
-        .style(theme::context_menu)
-        .into()
+    iced_aw::ContextMenu::new(body, move || {
+        super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Trackers)
+    })
+    .style(theme::context_menu)
+    .into()
 }
 
 // ───────────────────────────── HTTP 來源 ─────────────────────────────
@@ -530,8 +555,9 @@ fn http_sources(app: &App) -> Element<'_, Message> {
                 IconTone::Status(group) => label(s.state.label()).style(theme::status_text(group)),
                 _ => label(s.state.label()),
             };
-            let status_cell =
-                row![icon(glyph, size::ICON_SMALL, tone), status_text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center);
+            let status_cell = row![icon(glyph, size::ICON_SMALL, tone), status_text]
+                .spacing(size::SPACE_1 + 2.0)
+                .align_y(Alignment::Center);
             let wsm = |m: WebSeedMessage| Some(Message::WebSeed(m));
             let actions = row![
                 icon_button(Icon::Copy, "複製網址", wsm(WebSeedMessage::Copy(s.url.clone()))),
@@ -576,7 +602,11 @@ fn web_seed_editor(app: &App) -> Element<'_, Message> {
     if editing {
         line = line.push(secondary_button("取消", Some(Message::WebSeed(WebSeedMessage::CancelEdit))));
     }
-    container(line).padding([size::SPACE_1, size::SPACE_2]).width(Length::Fill).style(theme::surface(Surface::Panel)).into()
+    container(line)
+        .padding([size::SPACE_1, size::SPACE_2])
+        .width(Length::Fill)
+        .style(theme::surface(Surface::Panel))
+        .into()
 }
 
 // ───────────────────────────── 使用者 ─────────────────────────────
@@ -622,7 +652,8 @@ fn peers(app: &App) -> Element<'_, Message> {
                 let text = if rate > 0 { text.color(color) } else { text.style(theme::text_secondary) };
                 cell(col, text.into())
             };
-            let percent = |v: Option<f64>| v.map(format::format_progress).unwrap_or_else(|| format::NO_DATA.to_string());
+            let percent =
+                |v: Option<f64>| v.map(format::format_progress).unwrap_or_else(|| format::NO_DATA.to_string());
             let mut cells = Vec::with_capacity(columns.len());
             if app.resolve_countries {
                 // 名稱查不到時顯示代碼；沒有資料（區域網路、資料庫還沒下載）顯示「—」。
@@ -693,7 +724,9 @@ fn content(app: &App) -> Element<'_, Message> {
                     .girth(Length::Fixed(size::PROGRESS_HEIGHT))
                     .length(Length::Fill)
                     .style(theme::progress(group)),
-                container(number(format::format_progress(f.progress))).width(Length::Fixed(52.0)).align_x(Alignment::End),
+                container(number(format::format_progress(f.progress)))
+                    .width(Length::Fixed(52.0))
+                    .align_x(Alignment::End),
             ]
             .spacing(size::SPACE_2)
             .align_y(Alignment::Center);
@@ -718,7 +751,9 @@ fn content(app: &App) -> Element<'_, Message> {
                 text_cell(c[4], format::format_size(Some(f.remaining), u), true),
                 text_cell(
                     c[5],
-                    f.availability.map(|a| format!("{:.1}%", (a * 100.0).min(100.0))).unwrap_or_else(|| format::NO_DATA.to_string()),
+                    f.availability
+                        .map(|a| format!("{:.1}%", (a * 100.0).min(100.0)))
+                        .unwrap_or_else(|| format::NO_DATA.to_string()),
                     true,
                 ),
             ])

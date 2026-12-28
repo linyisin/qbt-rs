@@ -95,12 +95,7 @@ impl Icon {
     pub fn handle(self) -> svg::Handle {
         static HANDLES: OnceLock<HashMap<Icon, svg::Handle>> = OnceLock::new();
         HANDLES
-            .get_or_init(|| {
-                Icon::ALL
-                    .iter()
-                    .map(|icon| (*icon, svg::Handle::from_memory(icon.bytes())))
-                    .collect()
-            })
+            .get_or_init(|| Icon::ALL.iter().map(|icon| (*icon, svg::Handle::from_memory(icon.bytes()))).collect())
             .get(&self)
             .cloned()
             .unwrap_or_else(|| svg::Handle::from_memory(self.bytes()))
@@ -124,10 +119,7 @@ impl From<StatusIcon> for Icon {
 
 /// 指定大小與色調的圖示元件。
 pub fn icon<'a>(icon: Icon, size: f32, tone: IconTone) -> Svg<'a> {
-    Svg::new(icon.handle())
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .style(theme::icon(tone))
+    Svg::new(icon.handle()).width(Length::Fixed(size)).height(Length::Fixed(size)).style(theme::icon(tone))
 }
 
 #[cfg(test)]

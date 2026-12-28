@@ -46,7 +46,7 @@ pub fn to_text(html: &str) -> String {
             let name: String = tag
                 .trim_start_matches('/')
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric())
+                .take_while(char::is_ascii_alphanumeric)
                 .collect::<String>()
                 .to_ascii_lowercase();
             if !tag.starts_with('/') && (name == "script" || name == "style") {
@@ -128,12 +128,12 @@ fn tidy(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty() && lines.last().is_none_or(|l| l.is_empty()) {
+        if collapsed.is_empty() && lines.last().is_none_or(std::string::String::is_empty) {
             continue;
         }
         lines.push(collapsed);
     }
-    while lines.last().is_some_and(|l| l.is_empty()) {
+    while lines.last().is_some_and(std::string::String::is_empty) {
         lines.pop();
     }
     lines.join("\n")
@@ -145,7 +145,8 @@ mod tests {
 
     #[test]
     fn strips_tags_and_keeps_structure() {
-        let html = "<p>第一段 <b>粗體</b>&nbsp;與&amp;符號</p><p>第二段<br/>換行</p><ul><li>項目一</li><li>項目二</li></ul>";
+        let html =
+            "<p>第一段 <b>粗體</b>&nbsp;與&amp;符號</p><p>第二段<br/>換行</p><ul><li>項目一</li><li>項目二</li></ul>";
         assert_eq!(to_text(html), "第一段 粗體 與&符號\n第二段\n換行\n• 項目一\n• 項目二");
     }
 

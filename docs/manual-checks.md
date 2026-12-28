@@ -14,7 +14,7 @@ cargo build --release --manifest-path app/Cargo.toml
 
 ## 安裝與開啟方式
 
-已經用 `packaging/linux/install.sh` 裝好（`~/.local/bin/qbt-rs`、應用程式選單、圖示，並設成 .torrent 與磁力連結的預設程式）。這部分會用你平常的資料資料夾（`~/.local/share/qbt-rs`）。
+已經用 `qbt-rs --install` 裝好（`~/.local/bin/qbt-rs`、應用程式選單、圖示，並設成 .torrent 與磁力連結的預設程式）。這部分會用你平常的資料資料夾（`~/.local/share/qbt-rs`）。
 
 - [ ] 應用程式選單（COSMIC 的應用程式庫）找得到「qbt-rs」，圖示是藍底的下載箭頭。
 - [ ] 從選單開啟：工作列上顯示同一個圖示（不是預設的齒輪或空白圖示）。
@@ -23,7 +23,7 @@ cargo build --release --manifest-path app/Cargo.toml
 - [ ] 在檔案管理員雙擊一個 .torrent 檔：qbt-rs 跳出新增對話框（qbt-rs 沒開的話先啟動）。檔名有中文或空白也可以。
 - [ ] 在瀏覽器點一個磁力連結：瀏覽器問要不要用 qbt-rs 開啟，同意後跳出新增對話框。
 - [ ] 介面鎖定時開啟 .torrent：先不顯示對話框，解鎖後才出現。
-- [ ] 終端機執行 `packaging/linux/install.sh --uninstall`，再執行 `packaging/linux/install.sh`：移除後選單裡消失，重新安裝後回來（資料都還在）。
+- [ ] 終端機執行 `qbt-rs --uninstall`，再執行 `target/release/qbt-rs --install`：移除後選單裡消失，重新安裝後回來（資料都還在）。
 
 ---
 
@@ -77,6 +77,11 @@ target/release/qbt-rs --seed 7 --no-tray
 - [ ] Ctrl＋點：可以加選或取消選取；Shift＋點：選取一整段。
 - [ ] 雙擊一列：那個 torrent 在開始和停止之間切換。
 - [ ] 點側欄的狀態、分類、標籤：列表只顯示符合的 torrent，數字對得上。
+- [ ] 在側欄的標籤上按右鍵：選單有「新增標籤…」「移除標籤」「移除未使用的標籤」，分隔線下面是「開始／強制開始／停止／移除 torrent」（同 qBittorrent）。在「全部」「未加標籤」上按右鍵時沒有「移除標籤」。
+  - [ ] 「新增標籤…」輸入有逗號的名稱：對話框不關，下面說明不能有逗號；換成正常名稱後側欄多出這個標籤。
+  - [ ] 「移除標籤」：標籤馬上消失（同 qBittorrent 不另外確認），狀態列說明已移除，列表回到「全部」。
+  - [ ] 「停止 torrent」：只停止目前列表上看得到的（符合這個標籤的）torrent。
+  - [ ] 側欄有焦點（F6 切過去）時按 Menu 鍵或 Shift+F10：在選取的標籤旁邊開啟同一個選單，上下鍵與 Enter 可以操作。
 - [ ] 選單列（檔案、編輯……）點開後，滑鼠在各選單標題之間移動：下拉選單跟著切換。
 - [ ] 深色、淺色主題都看一次（「檢視」選單切換）：沒有看不清楚的文字或圖示。
 
@@ -98,7 +103,9 @@ target/release/qbt-rs --data-dir /tmp/qbt-check/data --download-dir /tmp/qbt-che
 ### 新增
 - [ ] 「檔案 → 新增 torrent 檔案…」加入 .torrent：出現在列表、開始下載，速度與進度會動。
 - [ ] 「檔案 → 新增 torrent 連結…」貼上磁力連結：先顯示下載詮釋資料，之後變成下載中。
-- [ ] 新增對話框按「讀取檔案清單」，只勾選部分檔案再加入：只有勾選的檔案會下載。
+- [ ] 新增對話框按「讀取檔案清單」，只勾選部分檔案再加入（找一個有多個檔案的 torrent）：
+  - [ ] 只有勾選的檔案會下載；下載資料夾裡**沒有**沒勾選的檔案（連 0 bytes 的空檔案都沒有），只多一個隱藏檔 `.<info hash>.parts`（存放和勾選的檔案共用 piece 的資料，格式同 libtorrent）。
+  - [ ] 下載完後到「內容」分頁把一個沒勾選的檔案改回「一般」：那個檔案開始下載，完成後內容正確（例如影片可以播放）。
 - [ ] 關掉程式，再用命令列帶 .torrent 路徑啟動：那個 torrent 會被加入。
   ```sh
   target/release/qbt-rs --data-dir /tmp/qbt-check/data --download-dir /tmp/qbt-check/dl --no-upnp --no-tray 某個.torrent

@@ -61,7 +61,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // 替代速率：圖示＋「開啟／關閉」文字，不只靠顏色。
     let alt = flat(
         row![
-            icon(Icon::Gauge, size::ICON_SMALL, if s.alt_speed_enabled { IconTone::Accent } else { IconTone::Secondary }),
+            icon(
+                Icon::Gauge,
+                size::ICON_SMALL,
+                if s.alt_speed_enabled { IconTone::Accent } else { IconTone::Secondary }
+            ),
             small(if s.alt_speed_enabled { "替代速率：開啟" } else { "替代速率：關閉" }),
         ]
         .spacing(size::SPACE_1 + 2.0)
@@ -71,19 +75,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         "切換替代速率限制",
     );
 
-    let rate = |arrow: Icon, tone: IconTone, color, rate: u64, limit: u64, total: u64, upload: bool, hint: &'static str| {
-        let mut line: Row<'_, Message> = row![
-            icon(arrow, size::ICON_SMALL, tone),
-            small_number(format::format_speed(Some(rate), u)).color(color),
-        ]
-        .spacing(size::SPACE_1)
-        .align_y(Alignment::Center);
-        if limit > 0 {
-            line = line.push(small_number(format!("（{}）", format::format_speed_limit(limit, u))).style(theme::text_secondary));
-        }
-        line = line.push(small_number(format!("[{}]", format::format_size(Some(total), u))).style(theme::text_secondary));
-        flat(line.into(), Some(Message::OpenGlobalLimit { upload }), hint)
-    };
+    let rate =
+        |arrow: Icon, tone: IconTone, color, rate: u64, limit: u64, total: u64, upload: bool, hint: &'static str| {
+            let mut line: Row<'_, Message> = row![
+                icon(arrow, size::ICON_SMALL, tone),
+                small_number(format::format_speed(Some(rate), u)).color(color),
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center);
+            if limit > 0 {
+                line = line.push(
+                    small_number(format!("（{}）", format::format_speed_limit(limit, u))).style(theme::text_secondary),
+                );
+            }
+            line = line
+                .push(small_number(format!("[{}]", format::format_size(Some(total), u))).style(theme::text_secondary));
+            flat(line.into(), Some(Message::OpenGlobalLimit { upload }), hint)
+        };
 
     let download = rate(
         Icon::ArrowDown,

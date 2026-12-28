@@ -32,7 +32,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         return finish(app, layout);
     }
     if app.page == Page::Log && app.log_page.enabled {
-        layout = layout.push(container(super::log::view(app)).height(Length::Fill).style(theme::surface(Surface::List)));
+        layout =
+            layout.push(container(super::log::view(app)).height(Length::Fill).style(theme::surface(Surface::List)));
         return finish(app, layout);
     }
     if app.page == Page::Search && app.search_widget {
@@ -119,17 +120,15 @@ fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> El
     }
 
     if let Some(dialog) = &app.dialog {
-        layers.push(
-            opaque(
-                mouse_area(
-                    container(opaque(dialogs::view(app, dialog)))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill)
-                        .style(theme::scrim),
-                )
-                .on_press(Message::CloseDialog),
-            ),
-        );
+        layers.push(opaque(
+            mouse_area(
+                container(opaque(dialogs::view(app, dialog)))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(theme::scrim),
+            )
+            .on_press(Message::CloseDialog),
+        ));
     }
 
     if layers.len() == 1 {

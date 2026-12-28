@@ -122,9 +122,12 @@ pub fn acquire(data_dir: &Path, sources: &[String]) -> Result<Instance, String> 
         format!("無法建立資料資料夾「{}」（{e}），請確認有寫入權限，或用 --data-dir 指定別的資料夾", data_dir.display())
     })?;
     let lock_path = data_dir.join(LOCK_FILE);
-    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| {
-        format!("無法開啟「{}」（{e}），請確認資料資料夾有寫入權限", lock_path.display())
-    })?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("無法開啟「{}」（{e}），請確認資料資料夾有寫入權限", lock_path.display()))?;
     match lock.try_lock() {
         Ok(()) => Ok(Instance::First(listen(lock, data_dir))),
         Err(TryLockError::WouldBlock) => forward(data_dir, sources).map(|()| Instance::Forwarded),
@@ -254,7 +257,7 @@ static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 pub fn install(guard: Guard) {
     #[cfg(unix)]
     LISTENING.store(guard.listener.is_some(), std::sync::atomic::Ordering::Relaxed);
-    *GUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
+    *GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guard);
 }
 
 /// 有沒有在等待其他份（`install` 過，而且 socket 有開起來）。
@@ -273,7 +276,7 @@ fn run() -> impl iced::futures::Stream<Item = Vec<String>> {
     iced::stream::channel(16, async |mut output| {
         let listener = GUARD
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
             .and_then(|g| g.listener.take())
             .and_then(|l| l.set_nonblocking(true).ok().map(|()| l))
@@ -384,7 +387,8 @@ mod tests {
         let dir = temp("forward");
         let Instance::First(mut guard) = acquire(&dir.0, &[]).unwrap() else { panic!("第一份要拿到鎖") };
         assert!(guard.warning.is_none(), "{:?}", guard.warning);
-        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(socket_path(&dir.0)).unwrap().permissions());
+        let mode =
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(socket_path(&dir.0)).unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600, "只有自己能連");
 
         let listener = guard.listener.take().unwrap();

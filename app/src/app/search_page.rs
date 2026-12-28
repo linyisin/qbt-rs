@@ -131,7 +131,11 @@ impl SearchJob {
                 SearchColumn::Engine => engine_name(&x.site_url).cmp(&engine_name(&y.site_url)),
                 SearchColumn::Published => x.pub_date.cmp(&y.pub_date),
             };
-            if descending { order.reverse() } else { order }
+            if descending {
+                order.reverse()
+            } else {
+                order
+            }
         });
         list
     }
@@ -248,13 +252,10 @@ impl SearchForm {
 
     /// 套用；格式不對時回傳「發生什麼事＋怎麼處理」。
     pub fn apply(&self) -> Result<SearchSettings, BackendError> {
-        let history_length = self
-            .history_length
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|v| *v <= MAX_HISTORY_LENGTH)
-            .ok_or_else(|| BackendError::new("搜尋紀錄的筆數必須是 0 到 99 的整數", "請輸入數字；0 表示不保存搜尋紀錄"))?;
+        let history_length =
+            self.history_length.trim().parse::<usize>().ok().filter(|v| *v <= MAX_HISTORY_LENGTH).ok_or_else(|| {
+                BackendError::new("搜尋紀錄的筆數必須是 0 到 99 的整數", "請輸入數字；0 表示不保存搜尋紀錄")
+            })?;
         Ok(SearchSettings {
             history_length,
             store_tabs: self.store_tabs,
@@ -274,13 +275,20 @@ pub enum SearchSettingChange {
 
 /// 從網址下載外掛檔：回傳（檔名, 內容）。
 async fn fetch_plugin(url: String) -> Result<(String, String), String> {
-    let response = reqwest::get(&url).await.map_err(|_| "連不上這個網址，請確認網址與網路連線".to_string())?;
+    let response = crate::search::http_client()
+        .get(&url)
+        .send()
+        .await
+        .map_err(|_| "連不上這個網址，請確認網址與網路連線".to_string())?;
     if !response.status().is_success() {
         return Err(format!("網站回應錯誤（HTTP {}），請確認網址", response.status().as_u16()));
     }
     let name = url.rsplit('/').next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
-    let text = response.text().await.map_err(|_| "下載到一半中斷了，請再試一次".to_string())?;
-    Ok((name, text))
+    let bytes = crate::net::read_limited(response, crate::search::MAX_DOWNLOAD_SIZE).await.map_err(|e| match e {
+        crate::net::ReadError::TooLarge => "這個檔案太大了，不像是搜尋外掛，請確認網址".to_string(),
+        crate::net::ReadError::Interrupted(_) => "下載到一半中斷了，請再試一次".to_string(),
+    })?;
+    Ok((name, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 impl App {
@@ -348,7 +356,9 @@ impl App {
             return Task::none();
         };
         self.notice = Some(format!("正在透過「{}」下載 torrent 檔…", self.search_engine_name(&result.site_url)));
-        Task::perform(self.search_engine.download_task(plugin, result.file_url), |r| Message::Search(SearchMessage::Downloaded(r)))
+        Task::perform(self.search_engine.download_task(plugin, result.file_url), |r| {
+            Message::Search(SearchMessage::Downloaded(r))
+        })
     }
 
     pub(super) fn update_search(&mut self, message: SearchMessage) -> Task<Message> {
@@ -387,12 +397,15 @@ impl App {
                         }
                     }
                 }
-                let category = if self.search_page.category.is_empty() { "all".into() } else { self.search_page.category.clone() };
+                let category =
+                    if self.search_page.category.is_empty() { "all".into() } else { self.search_page.category.clone() };
                 let id = self.search_page.next_id;
                 self.search_page.next_id += 1;
                 let (task, handle) =
-                    Task::run(self.search_engine.search(plugins, category, pattern.clone()), move |e| Message::Search(SearchMessage::Event(id, e)))
-                        .abortable();
+                    Task::run(self.search_engine.search(plugins, category, pattern.clone()), move |e| {
+                        Message::Search(SearchMessage::Event(id, e))
+                    })
+                    .abortable();
                 self.search_page.jobs.push(SearchJob {
                     id,
                     pattern,
@@ -472,10 +485,13 @@ impl App {
                     dialog.busy = true;
                     dialog.message = None;
                 }
-                return Task::perform(crate::search::fetch_versions(), |r| Message::Search(SearchMessage::UpdatesFetched(r)));
+                return Task::perform(crate::search::fetch_versions(), |r| {
+                    Message::Search(SearchMessage::UpdatesFetched(r))
+                });
             }
             SearchMessage::UpdatesFetched(result) => {
-                let outcome = result.map(|text| crate::search::parse_versions(&text, &self.search_engine.installed_versions()));
+                let outcome =
+                    result.map(|text| crate::search::parse_versions(&text, &self.search_engine.installed_versions()));
                 let Some(Dialog::SearchPlugins(dialog)) = &mut self.dialog else { return Task::none() };
                 dialog.busy = false;
                 match outcome {
@@ -524,7 +540,9 @@ impl App {
                     }
                     return self.open_dialog(dialog);
                 }
-                Err(error) => self.notice = Some(format!("搜尋外掛沒辦法下載這個 torrent：{error}；可以改開說明頁手動下載")),
+                Err(error) => {
+                    self.notice = Some(format!("搜尋外掛沒辦法下載這個 torrent：{error}；可以改開說明頁手動下載"))
+                }
             },
             SearchMessage::OpenDescription(index) => {
                 let link = self.search_page.current().and_then(|j| j.results.get(index)).map(|r| r.desc_link.clone());
@@ -609,7 +627,13 @@ impl App {
                 }
             }
             SearchMessage::Uninstall(name) => {
-                let full = self.search_engine.plugins.iter().find(|p| p.name == name).map(|p| p.full_name.clone()).unwrap_or(name.clone());
+                let full = self
+                    .search_engine
+                    .plugins
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.full_name.clone())
+                    .unwrap_or_else(|| name.clone());
                 let result = self.search_engine.uninstall(&name).map(|()| format!("已經移除「{full}」"));
                 if let Some(d) = self.plugin_dialog() {
                     d.message = Some(result);
@@ -622,7 +646,9 @@ impl App {
                 }
             }
             SearchMessage::Install => {
-                let Some(source) = self.plugin_dialog().map(|d| d.source.trim().to_string()) else { return Task::none() };
+                let Some(source) = self.plugin_dialog().map(|d| d.source.trim().to_string()) else {
+                    return Task::none();
+                };
                 if source.is_empty() {
                     return Task::none();
                 }
@@ -666,7 +692,8 @@ impl App {
                 }
             }
             SearchMessage::OpenPluginSite => {
-                return self.update(Message::Rss(super::RssMessage::OpenLink("https://plugins.qbittorrent.org".into())));
+                return self
+                    .update(Message::Rss(super::RssMessage::OpenLink("https://plugins.qbittorrent.org".into())));
             }
         }
         Task::none()
@@ -790,7 +817,8 @@ impl App {
             .collect();
         let current = self.search_page.current().map(|j| j.id.to_string());
         let names = |site: &str| self.search_engine.plugin_by_site(site).map(|p| p.name.clone()).unwrap_or_default();
-        if let Err(e) = storage::save_session(dir, &tabs, current.as_deref(), self.search_settings.store_results, names) {
+        if let Err(e) = storage::save_session(dir, &tabs, current.as_deref(), self.search_settings.store_results, names)
+        {
             eprintln!("無法儲存搜尋分頁：{e}");
         }
     }

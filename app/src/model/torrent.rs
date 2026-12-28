@@ -131,9 +131,7 @@ pub struct TrackerEntry {
 impl TrackerEntry {
     /// 是否有「運作中但帶警告訊息」的端點。
     pub fn has_warning_message(&self) -> bool {
-        self.endpoints
-            .iter()
-            .any(|e| !e.message.is_empty() && e.state == TrackerState::Working)
+        self.endpoints.iter().any(|e| !e.message.is_empty() && e.state == TrackerState::Working)
     }
 }
 
@@ -363,8 +361,7 @@ impl TorrentSnapshot {
     /// 對應 `TorrentImpl::belongsToCategory()`：完全相同，或是它的子分類（`父/子`）。
     pub fn belongs_to_category(&self, category: &str) -> bool {
         if category.len() < self.category.len() {
-            return self.category.as_bytes()[category.len()] == b'/'
-                && self.category.starts_with(category);
+            return self.category.as_bytes()[category.len()] == b'/' && self.category.starts_with(category);
         }
         self.category == category
     }
@@ -400,17 +397,6 @@ impl DownloadPriority {
     /// 使用者可以手動選的優先度（「混合」只是資料夾的顯示結果，不能選）。
     pub const SELECTABLE: [DownloadPriority; 4] =
         [DownloadPriority::Ignored, DownloadPriority::Normal, DownloadPriority::High, DownloadPriority::Maximum];
-
-    /// 排序用（同原始碼的整數值）。
-    pub fn sort_key(self) -> i8 {
-        match self {
-            DownloadPriority::Mixed => -1,
-            DownloadPriority::Ignored => 0,
-            DownloadPriority::Normal => 1,
-            DownloadPriority::High => 6,
-            DownloadPriority::Maximum => 7,
-        }
-    }
 }
 
 /// 下拉選單顯示用。
@@ -537,10 +523,8 @@ mod tests {
         assert!(AnnounceStatus::from_trackers(&[tracker(TrackerState::Working)]).is_empty());
         assert!(AnnounceStatus::from_trackers(&[tracker(TrackerState::NotContacted)]).is_empty());
 
-        let s = AnnounceStatus::from_trackers(&[
-            tracker(TrackerState::NotWorking),
-            tracker(TrackerState::TrackerError),
-        ]);
+        let s =
+            AnnounceStatus::from_trackers(&[tracker(TrackerState::NotWorking), tracker(TrackerState::TrackerError)]);
         assert!(s.contains(AnnounceStatus::HAS_OTHER_ERROR));
         assert!(s.contains(AnnounceStatus::HAS_TRACKER_ERROR));
         assert!(!s.contains(AnnounceStatus::HAS_WARNING));

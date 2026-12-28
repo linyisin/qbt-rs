@@ -137,7 +137,10 @@ impl MailSettings {
             return Err("沒有填 SMTP 伺服器，請填入郵件服務提供的寄信伺服器，例如 smtp.example.com:587".into());
         }
         if parse_server(&self.server, self.encryption).is_none() {
-            return Err(format!("SMTP 伺服器「{}」的連接埠不正確，請寫成「主機:連接埠」，例如 smtp.example.com:587", self.server.trim()));
+            return Err(format!(
+                "SMTP 伺服器「{}」的連接埠不正確，請寫成「主機:連接埠」，例如 smtp.example.com:587",
+                self.server.trim()
+            ));
         }
         if self.auth && (self.username.is_empty() || self.password.is_empty()) {
             return Err("勾選了需要驗證，但沒有填使用者名稱或密碼，請填入或取消勾選「需要驗證」".into());
@@ -167,7 +170,9 @@ fn parse_server(server: &str, encryption: SmtpEncryption) -> Option<(String, u16
             let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
             Some((host.trim_start_matches('[').trim_end_matches(']').to_string(), port))
         }
-        _ if !server.is_empty() => Some((server.trim_start_matches('[').trim_end_matches(']').to_string(), encryption.default_port())),
+        _ if !server.is_empty() => {
+            Some((server.trim_start_matches('[').trim_end_matches(']').to_string(), encryption.default_port()))
+        }
         _ => None,
     }
 }
@@ -210,7 +215,8 @@ pub fn build_message(sender: &str, recipients: &[String], subject: &str, body: &
     message += &encode_mime_header("From", &format!("qbt-rs <{sender}>"));
     message += &encode_mime_header("Subject", subject);
     message += &encode_mime_header("To", &recipients.join(", "));
-    message += "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+    message +=
+        "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
     let crlf = body.replace("\r\n", "\n").replace('\n', "\r\n");
     let encoded = base64::engine::general_purpose::STANDARD.encode(crlf.as_bytes());
     let lines: Vec<&str> = encoded.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
@@ -281,7 +287,8 @@ fn local_name() -> String {
 }
 
 async fn send_one(settings: &MailSettings, recipients: &[String], message: &str) -> Result<(), String> {
-    let (host, port) = parse_server(&settings.server, settings.encryption).ok_or("SMTP 伺服器的格式不正確，請寫成「主機:連接埠」")?;
+    let (host, port) =
+        parse_server(&settings.server, settings.encryption).ok_or("SMTP 伺服器的格式不正確，請寫成「主機:連接埠」")?;
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|e| format!("連不上郵件伺服器 {host}:{port}（{e}），請確認伺服器位址、連接埠與網路連線"))?;
@@ -340,7 +347,9 @@ async fn connect_tls(host: &str, tcp: TcpStream) -> Result<tokio_rustls::client:
 }
 
 /// 讀一個回應（多行的回應讀到第 4 個字元是空白的那一行）：(代碼, 最後一行的文字)。
-async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufReader<S>) -> Result<(u16, Vec<String>), String> {
+async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+) -> Result<(u16, Vec<String>), String> {
     let mut lines = Vec::new();
     loop {
         let mut line = String::new();
@@ -349,9 +358,10 @@ async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufReader<S>
             return Err("郵件伺服器中斷了連線，請確認伺服器位址、連接埠與加密方式".into());
         }
         let line = line.trim_end_matches(['\r', '\n']).to_string();
-        let code: u16 = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| {
-            format!("郵件伺服器的回應看不懂（{line}），請確認這是 SMTP 伺服器，以及加密方式是否正確")
-        })?;
+        let code: u16 = line
+            .get(..3)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("郵件伺服器的回應看不懂（{line}），請確認這是 SMTP 伺服器，以及加密方式是否正確"))?;
         let more = line.as_bytes().get(3) == Some(&b'-');
         lines.push(line.get(4..).unwrap_or_default().to_string());
         if !more {
@@ -360,7 +370,10 @@ async fn read_reply<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufReader<S>
     }
 }
 
-async fn command<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufReader<S>, line: &str) -> Result<(u16, String), String> {
+async fn command<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    line: &str,
+) -> Result<(u16, String), String> {
     write(stream, &format!("{line}\r\n")).await?;
     let (code, lines) = read_reply(stream).await?;
     Ok((code, lines.last().cloned().unwrap_or_default()))
@@ -389,7 +402,10 @@ impl Session<'_> {
     }
 
     /// EHLO，不行再 HELO：回傳伺服器支援的延伸功能（名稱大寫, 參數）。
-    async fn ehlo<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: &mut BufReader<S>) -> Result<Vec<(String, String)>, String> {
+    async fn ehlo<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: &mut BufReader<S>,
+    ) -> Result<Vec<(String, String)>, String> {
         let me = local_name();
         write(stream, &format!("EHLO {me}\r\n")).await?;
         let (code, lines) = read_reply(stream).await?;
@@ -418,7 +434,11 @@ impl Session<'_> {
         self.transfer(stream).await
     }
 
-    async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: &mut BufReader<S>, extensions: &[(String, String)]) -> Result<(), String> {
+    async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: &mut BufReader<S>,
+        extensions: &[(String, String)],
+    ) -> Result<(), String> {
         let s = self.settings;
         // 同 qBittorrent：沒勾驗證、或伺服器不要求驗證時略過。
         let Some((_, modes)) = extensions.iter().find(|(k, _)| k == "AUTH") else { return Ok(()) };
@@ -484,7 +504,10 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
 
     /// 假的 SMTP 伺服器：記下收到的命令與信件內容。`auth` 是 EHLO 回報的 AUTH 方式（空字串表示不回報）。
-    pub(crate) async fn fake_smtp(auth: &'static str, reject_rcpt: Option<&'static str>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    pub(crate) async fn fake_smtp(
+        auth: &'static str,
+        reject_rcpt: Option<&'static str>,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let log: Arc<Mutex<Vec<String>>> = Default::default();
@@ -519,7 +542,11 @@ pub(crate) mod tests {
                         log.lock().unwrap().push(line.clone());
                         let upper = line.to_ascii_uppercase();
                         let reply = if upper.starts_with("EHLO") {
-                            if auth.is_empty() { "250 fake".to_string() } else { format!("250-fake\r\n250-SIZE 1000\r\n250 AUTH {auth}") }
+                            if auth.is_empty() {
+                                "250 fake".to_string()
+                            } else {
+                                format!("250-fake\r\n250-SIZE 1000\r\n250 AUTH {auth}")
+                            }
                         } else if upper.starts_with("AUTH PLAIN") {
                             "235 ok".into()
                         } else if upper == "AUTH LOGIN" {
@@ -527,7 +554,11 @@ pub(crate) mod tests {
                         } else if upper.starts_with("MAIL FROM") {
                             "250 ok".into()
                         } else if upper.starts_with("RCPT TO") {
-                            if reject_rcpt.is_some_and(|r| line.contains(r)) { "550 no such user".into() } else { "250 ok".into() }
+                            if reject_rcpt.is_some_and(|r| line.contains(r)) {
+                                "550 no such user".into()
+                            } else {
+                                "250 ok".into()
+                            }
                         } else if upper == "DATA" {
                             in_data = true;
                             "354 go".into()
@@ -538,8 +569,17 @@ pub(crate) mod tests {
                             "454 no".into()
                         } else {
                             // AUTH LOGIN 的使用者名稱、密碼。
-                            let n = log.lock().unwrap().iter().filter(|l| !l.contains(' ') && !l.starts_with("DATA:")).count();
-                            if n >= 2 { "235 ok".into() } else { "334 UGFzc3dvcmQ6".into() }
+                            let n = log
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|l| !l.contains(' ') && !l.starts_with("DATA:"))
+                                .count();
+                            if n >= 2 {
+                                "235 ok".into()
+                            } else {
+                                "334 UGFzc3dvcmQ6".into()
+                            }
                         };
                         let _ = respond(&mut s, reply).await;
                     }
@@ -573,13 +613,23 @@ pub(crate) mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(recipient_groups(" a@x.com;b@y.com, c@z.com;;"), vec![vec!["a@x.com".to_string()], vec!["b@y.com".into(), "c@z.com".into()]]);
+        assert_eq!(
+            recipient_groups(" a@x.com;b@y.com, c@z.com;;"),
+            vec![vec!["a@x.com".to_string()], vec!["b@y.com".into(), "c@z.com".into()]]
+        );
         assert_eq!(parse_server("smtp.example.com", SmtpEncryption::StartTls), Some(("smtp.example.com".into(), 587)));
-        assert_eq!(parse_server("smtp.example.com:2525", SmtpEncryption::Smtps), Some(("smtp.example.com".into(), 2525)));
+        assert_eq!(
+            parse_server("smtp.example.com:2525", SmtpEncryption::Smtps),
+            Some(("smtp.example.com".into(), 2525))
+        );
         assert_eq!(parse_server("[::1]:25", SmtpEncryption::None), Some(("::1".into(), 25)));
         assert_eq!(parse_server("smtp:不是數字", SmtpEncryption::None), None);
         assert_eq!(encode_mime_header("Subject", "Hello"), "Subject: Hello\r\n");
-        assert_eq!(encode_mime_header("Subject", "完成\n了"), "Subject: =?utf-8?b?5a6M5oiQIOS6hg==?=\r\n", "控制字元換成空白");
+        assert_eq!(
+            encode_mime_header("Subject", "完成\n了"),
+            "Subject: =?utf-8?b?5a6M5oiQIOS6hg==?=\r\n",
+            "控制字元換成空白"
+        );
         let long = "word ".repeat(30);
         assert!(encode_mime_header("Subject", long.trim()).lines().all(|l| l.len() <= 84));
         assert_eq!(encode_message_data(".a\r\n.b\r\nc"), "..a\r\n..b\r\nc");
@@ -607,11 +657,14 @@ pub(crate) mod tests {
         assert_eq!(results, vec![Ok(()), Ok(())]);
         let log = log.lock().unwrap().clone();
         assert!(log.iter().all(|l| !l.starts_with("AUTH")), "沒勾驗證");
-        assert_eq!(log.iter().filter(|l| l.starts_with("RCPT TO")).cloned().collect::<Vec<_>>(), vec![
-            "RCPT TO:<a@example.com>".to_string(),
-            "RCPT TO:<b@example.com>".into(),
-            "RCPT TO:<c@example.com>".into(),
-        ]);
+        assert_eq!(
+            log.iter().filter(|l| l.starts_with("RCPT TO")).cloned().collect::<Vec<_>>(),
+            vec![
+                "RCPT TO:<a@example.com>".to_string(),
+                "RCPT TO:<b@example.com>".into(),
+                "RCPT TO:<c@example.com>".into(),
+            ]
+        );
         let mails: Vec<&String> = log.iter().filter(|l| l.starts_with("DATA:")).collect();
         assert_eq!(mails.len(), 2);
         assert!(mails[1].contains("To: b@example.com, c@example.com"));

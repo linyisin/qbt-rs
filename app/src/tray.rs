@@ -28,6 +28,7 @@ pub enum TrayEvent {
     /// 左鍵點圖示或選單的「顯示／隱藏」。
     ToggleWindow,
     /// 顯示主視窗（macOS 點 Dock 圖示；已經顯示時只是帶到前面）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ShowWindow,
     AddFile,
     AddLink,
@@ -77,7 +78,11 @@ pub fn menu_entries(state: &TrayState) -> Vec<MenuEntry> {
     let unlocked = !state.locked;
     let item = |label, event| Item { label, enabled: unlocked, event };
     vec![
-        Item { label: if state.window_visible { "隱藏 qbt-rs" } else { "顯示 qbt-rs" }, enabled: true, event: ToggleWindow },
+        Item {
+            label: if state.window_visible { "隱藏 qbt-rs" } else { "顯示 qbt-rs" },
+            enabled: true,
+            event: ToggleWindow,
+        },
         Separator,
         item("新增 torrent 檔案…", AddFile),
         item("新增 torrent 連結…", AddLink),
@@ -133,6 +138,7 @@ fn arrow_distance(p: (f32, f32)) -> f32 {
 }
 
 /// 單色的箭頭（黑色，透明度是形狀）：macOS 選單列的 template 圖，系統依選單列深淺自動上色。
+#[cfg(any(test, target_os = "macos"))]
 pub fn template_icon_rgba(size: u32) -> Vec<u8> {
     let s = size as f32;
     // 選單列的圖示沒有底色，箭頭放大一點、線條粗一點才看得清楚。
@@ -301,7 +307,7 @@ mod platform {
             ksni::ToolTip { title: "qbt-rs".into(), description: self.state.tooltip(), ..Default::default() }
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
             self.send(TrayEvent::ToggleWindow);
         }
 
@@ -313,7 +319,7 @@ mod platform {
                     MenuEntry::Item { label, enabled, event } => StandardItem {
                         label: label.into(),
                         enabled,
-                        activate: Box::new(move |tray: &mut Self| tray.send(event)),
+                        activate: Box::new(move |tray: &mut Self, _xdg_token| tray.send(event)),
                         ..Default::default()
                     }
                     .into(),
@@ -321,7 +327,7 @@ mod platform {
                         label: label.into(),
                         checked,
                         enabled,
-                        activate: Box::new(move |tray: &mut Self| tray.send(event)),
+                        activate: Box::new(move |tray: &mut Self, _xdg_token| tray.send(event)),
                         ..Default::default()
                     }
                     .into(),
@@ -369,10 +375,10 @@ mod platform {
             let mut sent = Vec::new();
             for item in menu {
                 match item {
-                    ksni::MenuItem::Standard(item) => (item.activate)(&mut tray),
+                    ksni::MenuItem::Standard(item) => (item.activate)(&mut tray, None),
                     ksni::MenuItem::Checkmark(item) => {
                         assert!(item.checked);
-                        (item.activate)(&mut tray)
+                        (item.activate)(&mut tray, None)
                     }
                     _ => continue,
                 }
@@ -393,7 +399,7 @@ mod platform {
                     Exit
                 ]
             );
-            tray.activate(0, 0);
+            tray.activate(0, 0, None);
             assert_eq!(events.try_recv().unwrap(), ToggleWindow);
         }
 
@@ -501,7 +507,9 @@ mod tests {
         let state = TrayState { window_visible: false, alt_speed: Some(true), locked: true, ..TrayState::default() };
         for entry in menu_entries(&state) {
             match entry {
-                MenuEntry::Item { label, enabled, event } => assert_eq!(enabled, event == TrayEvent::ToggleWindow, "{label}"),
+                MenuEntry::Item { label, enabled, event } => {
+                    assert_eq!(enabled, event == TrayEvent::ToggleWindow, "{label}")
+                }
                 MenuEntry::Check { enabled, .. } => assert!(!enabled),
                 MenuEntry::Separator => {}
             }

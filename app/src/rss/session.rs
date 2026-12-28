@@ -212,8 +212,7 @@ impl Session {
 
     /// 直接在 `folder` 底下的項目，依名稱排序。
     pub fn children(&self, folder: &str) -> Vec<(&str, &Node)> {
-        let mut list: Vec<(&str, &Node)> =
-            self.items().filter(|(path, _)| parent_path(path) == folder).collect();
+        let mut list: Vec<(&str, &Node)> = self.items().filter(|(path, _)| parent_path(path) == folder).collect();
         // 同 qBittorrent 的列表：依顯示的名稱排序（不分大小寫比較，名稱相同時再比原字串）。
         list.sort_by(|a, b| {
             let (na, nb) = (relative_name(a.0), relative_name(b.0));
@@ -486,7 +485,8 @@ mod tests {
     fn articles_are_kept_newest_first_up_to_the_limit() {
         let mut feed = Feed::new("u", "https://f");
         // 解析器的順序是文件順序反過來：最舊的在前面。
-        let added = feed.update_articles(vec![parsed("a", Some(10)), parsed("c", Some(30)), parsed("b", Some(20))], 2, NOW);
+        let added =
+            feed.update_articles(vec![parsed("a", Some(10)), parsed("c", Some(30)), parsed("b", Some(20))], 2, NOW);
         assert_eq!(ids(&feed), ["c", "b"], "只留最新的 2 篇");
         assert_eq!(added.len(), 2);
 
@@ -527,7 +527,8 @@ mod tests {
         assert_eq!(s.path_of("1"), Some("動畫\\https://a"), "底下的 feed 跟著搬");
 
         // 抓到標題後，名稱還是網址的 feed 會自動改名。
-        let result = ParsingResult { title: "動畫新番".into(), articles: vec![parsed("e1", Some(5))], ..Default::default() };
+        let result =
+            ParsingResult { title: "動畫新番".into(), articles: vec![parsed("e1", Some(5))], ..Default::default() };
         let outcome = s.apply_result("1", result, 50, NOW);
         assert_eq!(outcome.renamed_to.as_deref(), Some("動畫\\動畫新番"));
         assert_eq!(outcome.new_articles, ["e1"]);

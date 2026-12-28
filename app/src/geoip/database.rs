@@ -96,6 +96,8 @@ pub struct GeoIpDatabase {
     data_start: usize,
     /// IPv4 位址從哪個節點開始查（走完 96 個 0 位元之後）；`None` 表示資料庫裡沒有 IPv4。
     ipv4_start: Option<u32>,
+    /// 資料庫種類（例如 DBIP-Country-Lite）；載入時檢查有這個欄位，目前只有測試會看。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub database_type: String,
     /// 建置時間（Unix 秒）。
     pub build_epoch: u64,
@@ -142,7 +144,9 @@ impl GeoIpDatabase {
         let node_bytes = usize::from(record_size) / 4;
         let tree_size = node_count as usize * node_bytes;
         // 同原版 `loadDB`：搜尋樹後面要接 16 個 0。
-        if data.len() < tree_size + DATA_SEPARATOR || data[tree_size..tree_size + DATA_SEPARATOR].iter().any(|&b| b != 0) {
+        if data.len() < tree_size + DATA_SEPARATOR
+            || data[tree_size..tree_size + DATA_SEPARATOR].iter().any(|&b| b != 0)
+        {
             return fail("資料庫檔案損壞：找不到資料區");
         }
         let mut db = GeoIpDatabase {
@@ -491,10 +495,7 @@ pub mod writer {
 
     pub fn country_record(code: &str) -> Value {
         Value::Map(vec![
-            (
-                "continent".into(),
-                Value::Map(vec![("code".into(), Value::String("AS".into()))]),
-            ),
+            ("continent".into(), Value::Map(vec![("code".into(), Value::String("AS".into()))])),
             (
                 "country".into(),
                 Value::Map(vec![
@@ -705,8 +706,8 @@ mod tests {
         let long = "x".repeat(300);
         let huge = "y".repeat(70_000);
         let value = Value::Map(vec![
-            ("long".into(), Value::String(long.clone())),
-            ("huge".into(), Value::String(huge.clone())),
+            ("long".into(), Value::String(long)),
+            ("huge".into(), Value::String(huge)),
             ("u16".into(), Value::UInt(0x1234)),
             ("u32".into(), Value::UInt(0x1234_5678)),
             ("u64".into(), Value::UInt(0x1234_5678_9abc)),

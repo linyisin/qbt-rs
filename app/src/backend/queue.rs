@@ -157,11 +157,16 @@ mod tests {
     }
 
     fn set(ids: &[&str]) -> HashSet<String> {
-        ids.iter().map(|s| s.to_string()).collect()
+        ids.iter().map(std::string::ToString::to_string).collect()
     }
 
     fn enabled(downloads: u32, uploads: u32, active: u32) -> QueueSettings {
-        QueueSettings { enabled: true, max_downloads: Some(downloads), max_uploads: Some(uploads), max_active: Some(active) }
+        QueueSettings {
+            enabled: true,
+            max_downloads: Some(downloads),
+            max_uploads: Some(uploads),
+            max_active: Some(active),
+        }
     }
 
     #[test]
@@ -239,7 +244,7 @@ mod tests {
 
     #[test]
     fn moving_in_the_queue_keeps_relative_order() {
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ids = |v: &[&str]| v.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
         let mut order = ids(&["a", "b", "c", "d", "e"]);
         move_in_queue(&mut order, &set(&["c", "e"]), QueueMove::Top);
         assert_eq!(order, ids(&["c", "e", "a", "b", "d"]));

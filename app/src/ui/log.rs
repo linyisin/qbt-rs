@@ -41,12 +41,20 @@ fn tabs(app: &App) -> Element<'_, Message> {
         let selected = log.tab == tab;
         let tone = if selected { IconTone::Accent } else { IconTone::Secondary };
         let text = if selected { label(caption).font(theme::FONT_UI_MEDIUM) } else { label(caption) };
-        let face = button(row![icon(glyph, size::ICON_SMALL, tone), text].spacing(size::SPACE_1 + 2.0).align_y(Alignment::Center).height(Length::Fill))
-            .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
-            .padding([0.0, size::SPACE_3])
-            .style(theme::tab_button(selected))
-            .on_press(msg(LogMessage::SelectTab(tab)));
-        let indicator = container(space()).width(Length::Fill).height(Length::Fixed(size::FOCUS_RING)).style(theme::tab_indicator(selected));
+        let face = button(
+            row![icon(glyph, size::ICON_SMALL, tone), text]
+                .spacing(size::SPACE_1 + 2.0)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+        )
+        .height(Length::Fixed(size::TAB_BAR_HEIGHT - size::FOCUS_RING))
+        .padding([0.0, size::SPACE_3])
+        .style(theme::tab_button(selected))
+        .on_press(msg(LogMessage::SelectTab(tab)));
+        let indicator = container(space())
+            .width(Length::Fill)
+            .height(Length::Fixed(size::FOCUS_RING))
+            .style(theme::tab_indicator(selected));
         bar = bar.push(column![face, indicator].width(Length::Shrink));
     }
     container(bar)
@@ -88,7 +96,11 @@ fn list(app: &App) -> Element<'_, Message> {
 
     if rows.is_empty() {
         let empty = if general {
-            if log.messages.is_empty() { "目前沒有紀錄" } else { "沒有符合篩選的紀錄（在「檢視 → 執行紀錄」選擇要顯示的訊息類型）" }
+            if log.messages.is_empty() {
+                "目前沒有紀錄"
+            } else {
+                "沒有符合篩選的紀錄（在「檢視 → 執行紀錄」選擇要顯示的訊息類型）"
+            }
         } else {
             "目前沒有被擋下或封鎖的 IP"
         };
@@ -105,7 +117,12 @@ fn list(app: &App) -> Element<'_, Message> {
     let first = (log.scroll_y / size::ROW_HEIGHT).floor().max(0.0) as usize;
     let count = (viewport / size::ROW_HEIGHT).ceil() as usize + 2;
     let range = first.min(rows.len())..(first + count).min(rows.len());
-    let message_width = (app.window_size.width - TIME_WIDTH - if general { TYPE_WIDTH } else { 0.0 } - size::SCROLLBAR - size::CELL_PADDING * 6.0).max(80.0);
+    let message_width = (app.window_size.width
+        - TIME_WIDTH
+        - if general { TYPE_WIDTH } else { 0.0 }
+        - size::SCROLLBAR
+        - size::CELL_PADDING * 6.0)
+        .max(80.0);
 
     let mut body: Col<'_, Message> = column![space().height(Length::Fixed(range.start as f32 * size::ROW_HEIGHT))];
     for r in &rows[range.clone()] {
@@ -120,7 +137,8 @@ fn list(app: &App) -> Element<'_, Message> {
         .style(theme::scrollbar)
         .width(Length::Fill)
         .height(Length::Fill);
-    let body = ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::Log)).style(theme::context_menu);
+    let body =
+        ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::Log)).style(theme::context_menu);
     column![header, hline(), body].into()
 }
 
@@ -136,8 +154,10 @@ fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> E
             .align_y(Alignment::Center)
             .clip(true)
     };
-    let mut cells: Row<'a, Message> =
-        row![cell(number(crate::app::log_time(r.timestamp)).style(theme::text_secondary).into(), Length::Fixed(TIME_WIDTH))];
+    let mut cells: Row<'a, Message> = row![cell(
+        number(crate::app::log_time(r.timestamp)).style(theme::text_secondary).into(),
+        Length::Fixed(TIME_WIDTH)
+    )];
     let mut text_status = None;
     if general {
         let kind = r.kind.unwrap_or(MsgType::Normal);
@@ -149,8 +169,13 @@ fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> E
             None => tag.style(theme::text_secondary),
         };
         let content: Element<'a, Message> = match glyph {
-            Some(g) => row![icon(g, size::ICON_SMALL, tone), tag].spacing(size::SPACE_1).align_y(Alignment::Center).into(),
-            None => row![space().width(Length::Fixed(size::ICON_SMALL)), tag].spacing(size::SPACE_1).align_y(Alignment::Center).into(),
+            Some(g) => {
+                row![icon(g, size::ICON_SMALL, tone), tag].spacing(size::SPACE_1).align_y(Alignment::Center).into()
+            }
+            None => row![space().width(Length::Fixed(size::ICON_SMALL)), tag]
+                .spacing(size::SPACE_1)
+                .align_y(Alignment::Center)
+                .into(),
         };
         cells = cells.push(cell(content, Length::Fixed(TYPE_WIDTH)));
     } else if r.blocked {
@@ -162,7 +187,8 @@ fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> E
         Some(group) => text.style(theme::status_text(group)),
         None => text,
     };
-    let text: Element<'a, Message> = if cut { tip(text, r.text.clone(), tooltip::Position::FollowCursor) } else { text.into() };
+    let text: Element<'a, Message> =
+        if cut { tip(text, r.text.clone(), tooltip::Position::FollowCursor) } else { text.into() };
     cells = cells.push(cell(text, Length::Fill));
 
     let id = r.id;

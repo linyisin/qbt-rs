@@ -24,30 +24,20 @@ use crate::model::{Column, StatusGroup};
 // ───────────────────────────── 字型 ─────────────────────────────
 
 /// 內嵌字型檔（SIL OFL 1.1；授權檔在 app/assets/fonts/）。
-pub const FONT_BYTES: [&[u8]; 4] = [
+pub const FONT_BYTES: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/NotoSansTC-Regular.otf"),
     include_bytes!("../assets/fonts/NotoSansTC-Medium.otf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
 ];
 
 /// 介面字型：Noto Sans TC Regular（400）。
 pub const FONT_UI: Font = Font::with_name("Noto Sans TC");
 /// 介面字型：Noto Sans TC Medium（500）。字重只用 Regular 與 Medium 兩種。
-pub const FONT_UI_MEDIUM: Font = Font {
-    family: Family::Name("Noto Sans TC"),
-    weight: Weight::Medium,
-    ..Font::DEFAULT
-};
+pub const FONT_UI_MEDIUM: Font = Font { family: Family::Name("Noto Sans TC"), weight: Weight::Medium, ..Font::DEFAULT };
 /// 數字欄字型：JetBrains Mono。
 /// iced 0.14 的 `Font` 沒有 OpenType feature 欄位（已讀 iced_core/src/font.rs 確認），
 /// 無法啟用 Noto Sans TC 的 tabular figures，所以數字改用等寬字型，避免速度跳動時左右抖動。
 pub const FONT_MONO: Font = Font::with_name("JetBrains Mono");
-pub const FONT_MONO_MEDIUM: Font = Font {
-    family: Family::Name("JetBrains Mono"),
-    weight: Weight::Medium,
-    ..Font::DEFAULT
-};
 
 // ───────────────────────────── 尺寸 ─────────────────────────────
 
@@ -369,7 +359,7 @@ impl Tokens {
     }
 
     /// 轉成 iced 的 `Theme`，讓沒有另外指定樣式的內建元件也有一致的基本配色。
-    pub fn to_iced_theme(&self) -> Theme {
+    pub fn to_iced_theme(self) -> Theme {
         let palette = Palette {
             background: self.bg_list,
             text: self.text_primary,
@@ -385,7 +375,8 @@ impl Tokens {
 
 // ───────────────────────────── 對比度（WCAG 2.x） ─────────────────────────────
 
-/// 相對亮度（WCAG 2.x 定義，sRGB）。
+/// 相對亮度（WCAG 2.x 定義，sRGB）。單元測試用它檢查每一組前景／背景的對比。
+#[cfg(test)]
 pub fn relative_luminance(color: Color) -> f32 {
     fn linear(channel: f32) -> f32 {
         if channel <= 0.04045 {
@@ -398,6 +389,7 @@ pub fn relative_luminance(color: Color) -> f32 {
 }
 
 /// 對比度 (L1 + 0.05) / (L2 + 0.05)，範圍 1–21。
+#[cfg(test)]
 pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
@@ -478,10 +470,7 @@ pub fn dialog(theme: &Theme) -> container::Style {
 /// 對話框後方的遮罩。
 pub fn scrim(theme: &Theme) -> container::Style {
     let t = Tokens::of(theme);
-    container::Style {
-        background: Some(Background::Color(t.scrim)),
-        ..container::Style::default()
-    }
+    container::Style { background: Some(Background::Color(t.scrim)), ..container::Style::default() }
 }
 
 /// tooltip。
@@ -533,39 +522,14 @@ pub fn progress(group: StatusGroup) -> impl Fn(&Theme) -> progress_bar::Style {
     }
 }
 
-/// 進度條：指定填色（詳細面板的整體進度、檔案進度用）。
-pub fn progress_with(color: fn(&Tokens) -> Color) -> impl Fn(&Theme) -> progress_bar::Style {
-    move |theme| {
-        let t = Tokens::of(theme);
-        progress_bar::Style {
-            background: Background::Color(t.bg_track),
-            bar: Background::Color(color(t)),
-            border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius(size::PROGRESS_RADIUS) },
-        }
-    }
-}
-
 /// 1px 淡色分隔線。
 pub fn divider(theme: &Theme) -> rule::Style {
     let t = Tokens::of(theme);
-    rule::Style {
-        color: t.border_subtle,
-        radius: radius(0.0),
-        fill_mode: rule::FillMode::Full,
-        snap: true,
-    }
-}
-
-pub fn text_primary(theme: &Theme) -> text::Style {
-    text::Style { color: Some(Tokens::of(theme).text_primary) }
+    rule::Style { color: t.border_subtle, radius: radius(0.0), fill_mode: rule::FillMode::Full, snap: true }
 }
 
 pub fn text_secondary(theme: &Theme) -> text::Style {
     text::Style { color: Some(Tokens::of(theme).text_secondary) }
-}
-
-pub fn text_accent(theme: &Theme) -> text::Style {
-    text::Style { color: Some(Tokens::of(theme).accent) }
 }
 
 /// 狀態文字：同色系最深（深色主題為最亮）的一階。
@@ -580,7 +544,6 @@ pub enum IconTone {
     Secondary,
     Disabled,
     Accent,
-    OnAccent,
     Status(StatusGroup),
 }
 
@@ -590,7 +553,6 @@ pub fn icon_color(t: &Tokens, tone: IconTone) -> Color {
         IconTone::Secondary => t.text_secondary,
         IconTone::Disabled => t.text_disabled,
         IconTone::Accent => t.accent,
-        IconTone::OnAccent => t.on_accent,
         IconTone::Status(group) => t.status(group).icon,
     }
 }
@@ -619,8 +581,12 @@ pub fn toolbar_button(theme: &Theme, status: button::Status) -> button::Style {
     let none = control_border(Color::TRANSPARENT, 0.0);
     match status {
         button::Status::Active => flat_button(None, t.text_primary, none),
-        button::Status::Hovered => flat_button(Some(t.bg_hover), t.text_primary, control_border(t.border_subtle, size::DIVIDER)),
-        button::Status::Pressed => flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::DIVIDER)),
+        button::Status::Hovered => {
+            flat_button(Some(t.bg_hover), t.text_primary, control_border(t.border_subtle, size::DIVIDER))
+        }
+        button::Status::Pressed => {
+            flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::DIVIDER))
+        }
         button::Status::Disabled => flat_button(None, t.text_disabled, none),
     }
 }
@@ -644,8 +610,12 @@ pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style 
     match status {
         button::Status::Active => flat_button(Some(t.bg_elevated), t.text_primary, border),
         button::Status::Hovered => flat_button(Some(t.bg_hover), t.text_primary, border),
-        button::Status::Pressed => flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::DIVIDER)),
-        button::Status::Disabled => flat_button(Some(t.bg_elevated), t.text_disabled, control_border(t.border_subtle, size::DIVIDER)),
+        button::Status::Pressed => {
+            flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::DIVIDER))
+        }
+        button::Status::Disabled => {
+            flat_button(Some(t.bg_elevated), t.text_disabled, control_border(t.border_subtle, size::DIVIDER))
+        }
     }
 }
 
@@ -699,9 +669,7 @@ pub fn sidebar_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button
             return flat_button(Some(t.bg_selected), t.text_primary, border);
         }
         match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                flat_button(Some(t.bg_hover), t.text_primary, border)
-            }
+            button::Status::Hovered | button::Status::Pressed => flat_button(Some(t.bg_hover), t.text_primary, border),
             _ => flat_button(None, t.text_primary, border),
         }
     }
@@ -712,9 +680,7 @@ pub fn header_cell(theme: &Theme, status: button::Status) -> button::Style {
     let t = Tokens::of(theme);
     let border = Border { color: Color::TRANSPARENT, width: 0.0, radius: radius(0.0) };
     match status {
-        button::Status::Hovered | button::Status::Pressed => {
-            flat_button(Some(t.bg_hover), t.text_primary, border)
-        }
+        button::Status::Hovered | button::Status::Pressed => flat_button(Some(t.bg_hover), t.text_primary, border),
         _ => flat_button(None, t.text_secondary, border),
     }
 }
@@ -748,9 +714,7 @@ pub fn tab_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::
             return flat_button(Some(t.bg_panel), t.text_primary, border);
         }
         match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                flat_button(Some(t.bg_hover), t.text_primary, border)
-            }
+            button::Status::Hovered | button::Status::Pressed => flat_button(Some(t.bg_hover), t.text_primary, border),
             _ => flat_button(None, t.text_secondary, border),
         }
     }
@@ -954,10 +918,7 @@ mod tests {
 
     fn assert_contrast(theme: &str, fg_name: &str, fg: Color, bg_name: &str, bg: Color, min: f32) {
         let ratio = contrast_ratio(fg, bg);
-        assert!(
-            ratio >= min,
-            "{theme}主題：{fg_name} 對 {bg_name} 的對比度是 {ratio:.2}，低於 {min}"
-        );
+        assert!(ratio >= min, "{theme}主題：{fg_name} 對 {bg_name} 的對比度是 {ratio:.2}，低於 {min}");
     }
 
     #[test]
@@ -1026,11 +987,9 @@ mod tests {
             ] {
                 assert_contrast(name, "accent（連結文字）", t.accent, bg_name, bg, TEXT_MIN);
             }
-            for (state, bg) in [
-                ("accent", t.accent),
-                ("accent.hover", t.accent_hover),
-                ("accent.pressed", t.accent_pressed),
-            ] {
+            for (state, bg) in
+                [("accent", t.accent), ("accent.hover", t.accent_hover), ("accent.pressed", t.accent_pressed)]
+            {
                 assert_contrast(name, "on_accent", t.on_accent, state, bg, TEXT_MIN);
             }
         }

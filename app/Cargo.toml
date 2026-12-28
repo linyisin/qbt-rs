@@ -17,14 +17,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # BT 引擎：自己的 rqbit fork（git submodule）。用 rustls，不依賴系統的 OpenSSL（Windows 上比較好建置）。
 librqbit = { path = "../rqbit/crates/librqbit", default-features = false, features = ["rust-tls"] }
 # App 層的 metadata（分類、標籤、時間戳、設定）。bundled：SQLite 直接編進執行檔，不依賴系統函式庫。
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # 除錯用的截圖（--screenshot）存成 PNG。
-png = "0.17"
+png = "0.18"
 # 解壓縮 IP 地理位置資料庫（.mmdb.gz）。已經是 librqbit 的依賴（lockfile 裡有）。
 flate2 = "1"
 # RSS（里程碑 6）。這幾個 crate 與版本都已經是 librqbit 的依賴，不會多編譯一份。
 # XML 解析；encoding：依 XML 宣告解碼 Big5、GB2312 等非 UTF-8 的 feed。
-quick-xml = { version = "0.41", features = ["encoding"] }
+quick-xml = { version = "0.43", features = ["encoding"] }
 # 自動下載規則的正規表示式、日期格式。
 regex = "1"
 # 下載 feed。用 rustls，和 librqbit 一樣不依賴系統的 OpenSSL。
@@ -33,21 +33,21 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 uuid = { version = "1", features = ["v4"] }
 # 匯入／匯出 RSS 自動下載規則（qBittorrent 的 JSON 格式）；librqbit 已經依賴它。
 serde_json = "1"
-# 下載完成時寄電子郵件通知（mail.rs）：SMTP 的 TLS 與 base64、EHLO 用的主機名稱。這幾個 crate 與版本
-# 都已經在 lockfile 裡（reqwest、winit 的依賴），不用另外下載；TLS 同 reqwest 用 aws-lc-rs 與系統憑證。
+# 下載完成時寄電子郵件通知（mail.rs）：SMTP 的 TLS 與 base64、EHLO 用的主機名稱。這幾個 crate 也是
+# reqwest、librqbit、winit 的依賴；TLS 同 reqwest 用 aws-lc-rs 與系統憑證。
 # 介面鎖定密碼的 PBKDF2（同 qBittorrent）；aws-lc-rs 已經是 tokio-rustls 的依賴，不用另外下載。
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
-base64 = "0.22"
+base64 = "0.23"
 gethostname = "1"
 
 # 通知區域（系統匣）圖示。Linux 用 ksni：純 Rust 的 StatusNotifierItem（D-Bus；KDE、COSMIC 等桌面），
 # 不需要 GTK 或 libappindicator。
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.3"
+ksni = "0.4"
 
-# 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW（兩者都已經在 lockfile 裡）。
+# 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW。
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -76,7 +76,7 @@ dispatch2 = "0.3"
 
 # 通知區域圖示（Shell_NotifyIconW）也用 windows-sys。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",

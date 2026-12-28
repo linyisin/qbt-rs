@@ -67,7 +67,6 @@ pub enum RssMessage {
     NewFolder,
     Rename,
     Delete,
-    ConfirmDelete,
     RefreshSelected,
     RefreshAll,
     MarkRead,
@@ -128,12 +127,18 @@ impl RssForm {
 
     /// 套用到設定；數字欄位格式不對時回傳錯誤。
     pub fn apply(&self, base: &RssSettings) -> Result<RssSettings, BackendError> {
-        let refresh: u32 = self.refresh_interval.trim().parse().ok().filter(|v| *v >= 1).ok_or_else(|| {
-            BackendError::new("RSS 更新間隔必須是 1 以上的整數", "請輸入分鐘數，例如 30")
-        })?;
-        let max: u32 = self.max_articles.trim().parse().map_err(|_| {
-            BackendError::new("每個 feed 保留的文章數必須是 0 以上的整數", "請輸入數字，例如 50")
-        })?;
+        let refresh: u32 = self
+            .refresh_interval
+            .trim()
+            .parse()
+            .ok()
+            .filter(|v| *v >= 1)
+            .ok_or_else(|| BackendError::new("RSS 更新間隔必須是 1 以上的整數", "請輸入分鐘數，例如 30"))?;
+        let max: u32 = self
+            .max_articles
+            .trim()
+            .parse()
+            .map_err(|_| BackendError::new("每個 feed 保留的文章數必須是 0 以上的整數", "請輸入數字，例如 50"))?;
         Ok(RssSettings {
             processing_enabled: self.processing_enabled,
             refresh_interval_min: refresh,
@@ -186,9 +191,7 @@ impl iced::advanced::widget::Operation<Option<(iced::Rectangle, f32)>> for Locat
 
 /// 目前時間（Unix 毫秒）。
 pub fn unix_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 /// 用系統預設的程式開啟網址（瀏覽器）。只接受 http(s)，避免開到本機檔案或其他協定。
@@ -202,9 +205,9 @@ fn open_url(url: &str) -> Result<(), BackendError> {
     let result = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let result = std::process::Command::new("xdg-open").arg(url).spawn();
-    result.map(|_| ()).map_err(|e| {
-        BackendError::new("沒辦法開啟瀏覽器", "請複製連結，自己貼到瀏覽器開啟").with_detail(e.to_string())
-    })
+    result
+        .map(|_| ())
+        .map_err(|e| BackendError::new("沒辦法開啟瀏覽器", "請複製連結，自己貼到瀏覽器開啟").with_detail(e.to_string()))
 }
 
 impl App {
@@ -239,7 +242,7 @@ impl App {
     pub(super) fn rss_tick(&mut self) -> Task<Message> {
         let due = self.rss.due_feeds(unix_ms());
         Task::batch(due.into_iter().map(|(uid, url)| {
-            Task::perform(fetch::fetch(url), move |result| Message::Rss(RssMessage::Fetched(uid.clone(), result)))
+            Task::perform(fetch::fetch(url), move |result| Message::Rss(RssMessage::Fetched(uid, result)))
         }))
     }
 
@@ -310,11 +313,19 @@ impl App {
             RssMessage::NewFeed => {
                 // 選到資料夾就加在裡面，選到 feed 就加在同一層（同 qBittorrent `on_newFeedButton_clicked`）。
                 self.rss_page.target = self.rss_target_folder();
-                return self.open_dialog(Dialog::Prompt { kind: PromptKind::RssNewFeed, ids: Vec::new(), value: String::new() });
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::RssNewFeed,
+                    ids: Vec::new(),
+                    value: String::new(),
+                });
             }
             RssMessage::NewFolder => {
                 self.rss_page.target = self.rss_target_folder();
-                return self.open_dialog(Dialog::Prompt { kind: PromptKind::RssNewFolder, ids: Vec::new(), value: String::new() });
+                return self.open_dialog(Dialog::Prompt {
+                    kind: PromptKind::RssNewFolder,
+                    ids: Vec::new(),
+                    value: String::new(),
+                });
             }
             RssMessage::Rename => {
                 if let RssSelection::Item(path) = &self.rss_page.selection {
@@ -348,7 +359,6 @@ impl App {
                     return self.open_dialog(Dialog::ConfirmRssRemove { path: path.clone() });
                 }
             }
-            RssMessage::ConfirmDelete => self.submit_dialog(),
             RssMessage::RefreshSelected => {
                 let path = self.rss_selected_path().to_string();
                 self.rss.request_refresh(&path);
@@ -390,7 +400,7 @@ impl App {
                 if ok {
                     if let Some(url) = self.rss.wants_icon(&uid) {
                         return Task::perform(crate::rss::icon::fetch_icon(url), move |r| {
-                            Message::Rss(RssMessage::IconFetched(uid.clone(), r))
+                            Message::Rss(RssMessage::IconFetched(uid, r))
                         });
                     }
                 }

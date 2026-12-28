@@ -13,12 +13,16 @@ use std::time::Instant;
 
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
-    derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo,
-    SessionStats, StateInputs, TorrentDetails, TorrentId, TorrentSnapshot, TorrentState,
-    TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
+    derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, StateInputs, TorrentDetails,
+    TorrentId, TorrentSnapshot, TorrentState, TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState,
+    MAX_RATIO,
 };
 
-use super::{AddRequest, AddSource, BackendError, Capabilities, Command, Delta, Revision, TorrentBackend, EncryptionMode, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings, TorrentPreview, UploadSlots, AutoTrackers, ConnectionLimits, ConnectionSettings, IpFilterSettings, SpeedSettings, DownloadSettings};
+use super::{
+    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, ConnectionSettings,
+    Delta, DownloadSettings, EncryptionMode, IpFilterSettings, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings,
+    Revision, SpeedSettings, TorrentBackend, TorrentPreview, UploadSlots,
+};
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareStatus};
 
 const KIB: u64 = 1024;
@@ -280,7 +284,8 @@ const NAMES: &[&str] = &[
     "KDE-neon-user-20261112-amd64.iso",
 ];
 
-const CATEGORIES: &[&str] = &["Linux", "Linux/桌面版", "Linux/伺服器", "影片", "影片/開放電影", "書籍", "軟體", "資料集"];
+const CATEGORIES: &[&str] =
+    &["Linux", "Linux/桌面版", "Linux/伺服器", "影片", "影片/開放電影", "書籍", "軟體", "資料集"];
 const TAGS: &[&str] = &["ISO", "4K", "公有領域", "長期做種", "待整理", "CC-BY", "備份"];
 const TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.example:1337/announce",
@@ -363,11 +368,13 @@ impl MockBackend {
     }
 
     /// 測試用：只有呼叫 [`advance`](Self::advance) 才會推進模擬。
+    #[cfg(test)]
     pub fn manual(seed: u64, count: usize) -> Self {
         MockBackend { inner: Mutex::new(Inner::generate(seed, count)), auto_advance: false }
     }
 
     /// 推進模擬 `secs` 秒。
+    #[cfg(test)]
     pub fn advance(&self, secs: u32) {
         let mut inner = self.lock();
         for _ in 0..secs {
@@ -377,7 +384,7 @@ impl MockBackend {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         // 模擬資料沒有不變量會因為 panic 而損壞，鎖中毒時直接取用。
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -401,8 +408,8 @@ impl Inner {
             revision: 1,
             torrents: Vec::with_capacity(count),
             removed: Vec::new(),
-            categories: CATEGORIES.iter().map(|c| c.to_string()).collect(),
-            tags: TAGS.iter().map(|t| t.to_string()).collect(),
+            categories: CATEGORIES.iter().map(std::string::ToString::to_string).collect(),
+            tags: TAGS.iter().map(std::string::ToString::to_string).collect(),
             labels_changed_at: 1,
             session: SessionStats {
                 dht_nodes: Some(372),
@@ -560,7 +567,8 @@ impl Inner {
             snap.total_uploaded = (snap.completed_size as f64 * self.rng.unit() * 0.6) as u64;
         }
         snap.active_time_secs = snap.seeding_time_secs + self.rng.range(120, 6 * 86_400);
-        snap.availability = has_metadata.then(|| if completed { 1.0 + self.rng.unit() * 40.0 } else { self.rng.unit() * 6.0 });
+        snap.availability =
+            has_metadata.then(|| if completed { 1.0 + self.rng.unit() * 40.0 } else { self.rng.unit() * 6.0 });
         snap.last_seen_complete = has_metadata.then(|| self.now - self.rng.range(0, 30 * 86_400) as i64);
         snap.time_since_activity_secs = Some(self.rng.range(0, 14 * 86_400));
         // 只給還沒達到的（達到了會在第一秒就被停止）。
@@ -586,7 +594,7 @@ impl Inner {
             resume_check_secs: if target == CheckingResumeData { self.rng.range(8, 20) as u32 } else { 0 },
             checking: matches!(target, CheckingDownloading | CheckingUploading).then(|| self.rng.unit() * 0.6),
             was_finished: target == CheckingUploading,
-            moving: (target == Moving).then(|| (self.rng.range(20, 60) as u32, format!("E:\\封存\\{}", index))),
+            moving: (target == Moving).then(|| (self.rng.range(20, 60) as u32, format!("E:\\封存\\{index}"))),
             metadata_secs: match target {
                 DownloadingMetadata => Some(self.rng.range(25, 90) as u32),
                 ForcedDownloadingMetadata => None,
@@ -623,7 +631,11 @@ impl Inner {
                 index: 0,
                 path: snap.name.clone(),
                 size: snap.total_size,
-                progress: if snap.wanted_size == 0 { 0.0 } else { snap.completed_size as f64 / snap.wanted_size as f64 },
+                progress: if snap.wanted_size == 0 {
+                    0.0
+                } else {
+                    snap.completed_size as f64 / snap.wanted_size as f64
+                },
                 priority: DownloadPriority::Normal,
                 remaining: snap.remaining_size,
                 availability: snap.availability,
@@ -677,7 +689,10 @@ impl Inner {
             .collect();
         TorrentDetails {
             comment: if self.rng.chance(0.5) { "由官方發行頁提供".to_string() } else { String::new() },
-            created_by: self.rng.pick(&["mktorrent 1.1", "qBittorrent v5.3.0", "Transmission/4.1.0", "rqbit"]).to_string(),
+            created_by: self
+                .rng
+                .pick(&["mktorrent 1.1", "qBittorrent v5.3.0", "Transmission/4.1.0", "rqbit"])
+                .to_string(),
             piece_count,
             piece_length,
             pieces_have: (piece_count as f64 * ratio) as u32,
@@ -728,7 +743,8 @@ impl Inner {
 
         let seeds_total = s.seeds_total.unwrap_or(0);
         let leechers_total = s.leechers_total.unwrap_or(0);
-        s.seeds_connected = if finished || torrent.base_download == 0 { 0 } else { seeds_total.min(4 + self.rng.below(40) as u32) };
+        s.seeds_connected =
+            if finished || torrent.base_download == 0 { 0 } else { seeds_total.min(4 + self.rng.below(40) as u32) };
         s.leechers_connected = if torrent.base_upload == 0 { 0 } else { leechers_total.min(self.rng.below(24) as u32) };
     }
 
@@ -1218,7 +1234,11 @@ impl TorrentBackend for MockBackend {
             .iter()
             .find(|t| &t.snap.id == id)
             .map(|t| {
-                let overall = if t.snap.wanted_size == 0 { 0.0 } else { t.snap.completed_size as f64 / t.snap.wanted_size as f64 };
+                let overall = if t.snap.wanted_size == 0 {
+                    0.0
+                } else {
+                    t.snap.completed_size as f64 / t.snap.wanted_size as f64
+                };
                 t.files
                     .iter()
                     .cloned()
@@ -1440,7 +1460,10 @@ impl TorrentBackend for MockBackend {
             Command::SetAutoTrackers(auto) => inner.auto_trackers = auto,
             Command::SetIpFilter(filter) => {
                 if let Some(bad) = filter.banned.iter().find(|ip| crate::ip_filter::parse_ip(ip).is_none()) {
-                    return Err(BackendError::new(format!("「{bad}」不是正確的 IP 位址"), "請一行輸入一個 IPv4 或 IPv6 位址"));
+                    return Err(BackendError::new(
+                        format!("「{bad}」不是正確的 IP 位址"),
+                        "請一行輸入一個 IPv4 或 IPv6 位址",
+                    ));
                 }
                 inner.ip_filter = filter;
             }
@@ -1463,7 +1486,11 @@ impl TorrentBackend for MockBackend {
                 let wanted: u64 =
                     t.files.iter().filter(|f| f.priority != DownloadPriority::Ignored).map(|f| f.size).sum();
                 if !t.files.is_empty() {
-                    let ratio = if t.snap.wanted_size == 0 { 0.0 } else { t.snap.completed_size as f64 / t.snap.wanted_size as f64 };
+                    let ratio = if t.snap.wanted_size == 0 {
+                        0.0
+                    } else {
+                        t.snap.completed_size as f64 / t.snap.wanted_size as f64
+                    };
                     t.snap.wanted_size = wanted;
                     t.snap.completed_size = (wanted as f64 * ratio.min(1.0)) as u64;
                 }
@@ -1474,16 +1501,6 @@ impl TorrentBackend for MockBackend {
             Command::QueueUp(ids) => inner.requeue(&ids, |hit, pos| if hit { pos * 2 - 3 } else { pos * 2 }),
             Command::QueueDown(ids) => inner.requeue(&ids, |hit, pos| if hit { pos * 2 + 3 } else { pos * 2 }),
             Command::Add(request) => inner.add(request)?,
-            Command::CreateCategory(name) => {
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
-                }
-                inner.revision += 1;
-                if inner.categories.insert(name) {
-                    inner.labels_changed_at = inner.revision;
-                }
-            }
             Command::RemoveCategory(name) => {
                 // 同 qBittorrent `removeCategory`：連子分類一起刪，torrent 改到父分類。
                 inner.revision += 1;
@@ -1543,7 +1560,10 @@ impl TorrentBackend for MockBackend {
             Command::SetLocation { ids, save_path, download_path } => {
                 let absolute = |p: &str| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_absolute();
                 if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
-                    return Err(BackendError::new("儲存位置要是完整的資料夾路徑", "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑"));
+                    return Err(BackendError::new(
+                        "儲存位置要是完整的資料夾路徑",
+                        "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑",
+                    ));
                 }
                 inner.modify(&ids, |t| {
                     t.snap.save_path = save_path.trim().to_string();
@@ -1579,7 +1599,9 @@ impl TorrentBackend for MockBackend {
                     }
                 });
             }
-            Command::RemoveTrackers { id, urls } => inner.modify(&[id], |t| t.snap.trackers.retain(|e| !urls.contains(&e.url))),
+            Command::RemoveTrackers { id, urls } => {
+                inner.modify(&[id], |t| t.snap.trackers.retain(|e| !urls.contains(&e.url)))
+            }
             Command::ReannounceTrackers { id, urls } => inner.modify(&[id], |t| {
                 for e in t.snap.trackers.iter_mut().filter(|e| urls.contains(&e.url)) {
                     e.updating = true;
@@ -1596,7 +1618,10 @@ impl TorrentBackend for MockBackend {
             Command::AddPeers { id, .. } => {
                 let t = inner.find(&id).ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了"))?;
                 if t.snap.is_private {
-                    return Err(BackendError::new("私人 torrent 不能自己新增使用者", "私人 torrent 只能從它的 tracker 取得使用者"));
+                    return Err(BackendError::new(
+                        "私人 torrent 不能自己新增使用者",
+                        "私人 torrent 只能從它的 tracker 取得使用者",
+                    ));
                 }
             }
             Command::SetDownloadSettings(settings) => {
@@ -1679,7 +1704,10 @@ mod tests {
                 assert!(t.upload_rate > 0);
             }
             if t.state.is_stalled() {
-                assert_eq!(if t.state == TorrentState::StalledDownloading { t.download_rate } else { t.upload_rate }, 0);
+                assert_eq!(
+                    if t.state == TorrentState::StalledDownloading { t.download_rate } else { t.upload_rate },
+                    0
+                );
             }
             assert_eq!(t.state.is_errored() && t.state == TorrentState::Error, !t.error_message.is_empty());
         }
@@ -1862,7 +1890,18 @@ mod tests {
     #[test]
     fn add_rejects_bad_input_with_helpful_message() {
         let backend = MockBackend::manual(1, 5);
-        let request = |source| AddRequest { source, save_path: String::new(), category: String::new(), tags: vec![], stopped: false, only_files: None, share_limits: Default::default(), content_layout: None, stop_condition: None, merge_trackers: crate::backend::MergeTrackers::Auto };
+        let request = |source| AddRequest {
+            source,
+            save_path: String::new(),
+            category: String::new(),
+            tags: vec![],
+            stopped: false,
+            only_files: None,
+            share_limits: Default::default(),
+            content_layout: None,
+            stop_condition: None,
+            merge_trackers: crate::backend::MergeTrackers::Auto,
+        };
 
         let e = backend.execute(Command::Add(request(AddSource::Url("  ".into())))).unwrap_err();
         assert!(e.message().contains("請"), "{}", e.message());
@@ -1901,10 +1940,15 @@ mod tests {
         let files = backend.files(&t.id);
         let first = &files[0];
         backend
-            .execute(Command::SetFilePriority { id: t.id.clone(), files: vec![first.index], priority: DownloadPriority::Ignored })
+            .execute(Command::SetFilePriority {
+                id: t.id.clone(),
+                files: vec![first.index],
+                priority: DownloadPriority::Ignored,
+            })
             .unwrap();
         let after = all(&backend).into_iter().find(|x| x.id == t.id).unwrap();
-        let wanted: u64 = backend.files(&t.id).iter().filter(|f| f.priority != DownloadPriority::Ignored).map(|f| f.size).sum();
+        let wanted: u64 =
+            backend.files(&t.id).iter().filter(|f| f.priority != DownloadPriority::Ignored).map(|f| f.size).sum();
         assert_eq!(after.wanted_size, wanted);
         assert!(after.wanted_size < t.total_size);
     }

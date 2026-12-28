@@ -154,7 +154,10 @@ impl FileLogSettings {
             enabled: flag("enabled", d.enabled),
             path: value["path"].as_str().filter(|p| !p.trim().is_empty()).map(str::to_string).unwrap_or(d.path),
             backup: flag("backup", d.backup),
-            max_size: value["max_size_bytes"].as_u64().map(|s| s.clamp(MIN_MAX_SIZE, MAX_MAX_SIZE)).unwrap_or(d.max_size),
+            max_size: value["max_size_bytes"]
+                .as_u64()
+                .map(|s| s.clamp(MIN_MAX_SIZE, MAX_MAX_SIZE))
+                .unwrap_or(d.max_size),
             delete_old: flag("delete_old", d.delete_old),
             age: value["age"].as_u64().map(|a| a.clamp(MIN_AGE as u64, MAX_AGE as u64) as u32).unwrap_or(d.age),
             age_type: value["age_type"].as_u64().map(AgeType::from_code).unwrap_or(d.age_type),
@@ -164,7 +167,11 @@ impl FileLogSettings {
     /// 實際的資料夾（qBittorrent `FileLogger::setPath`：相對路徑接在資料目錄後面）。
     pub fn folder(&self, data_dir: &Path) -> PathBuf {
         let path = Path::new(self.path.trim());
-        if path.is_absolute() { path.to_path_buf() } else { data_dir.join(path) }
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            data_dir.join(path)
+        }
     }
 }
 
@@ -190,6 +197,7 @@ impl FileLogger {
         self.folder.join(LOG_FILE_NAME)
     }
 
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.file.is_some()
     }
@@ -249,7 +257,10 @@ impl FileLogger {
         if file.write_all(line.as_bytes()).is_err() {
             // 磁碟滿了之類的：關掉，免得每一則都失敗（qBittorrent 不檢查寫入結果）。
             self.file = None;
-            return Some(format!("無法寫入記錄檔「{}」，之後的紀錄不會寫進檔案。請確認磁碟空間。", self.path().display()));
+            return Some(format!(
+                "無法寫入記錄檔「{}」，之後的紀錄不會寫進檔案。請確認磁碟空間。",
+                self.path().display()
+            ));
         }
         self.size += line.len() as u64;
         if self.backup && self.size >= self.max_size {
@@ -329,7 +340,7 @@ pub fn format_line(msg: &Msg) -> String {
 static ACTIVE: Mutex<Option<FileLogger>> = Mutex::new(None);
 
 fn active() -> std::sync::MutexGuard<'static, Option<FileLogger>> {
-    ACTIVE.lock().unwrap_or_else(|p| p.into_inner())
+    ACTIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 套用設定（啟動時與設定頁按「完成」時；同 qBittorrent 各個 `setFileLogger*`）：
@@ -410,7 +421,11 @@ mod tests {
 
     #[test]
     fn line_format() {
-        let time = DateTime::from_timestamp(1_764_547_200, 0).unwrap().with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S").to_string();
+        let time = DateTime::from_timestamp(1_764_547_200, 0)
+            .unwrap()
+            .with_timezone(&Local)
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
         let nl = if cfg!(windows) { "\r\n" } else { "\n" };
         assert_eq!(format_line(&msg(0, MsgType::Info, "啟動")), format!("(I) {time} - 啟動{nl}"));
         assert!(format_line(&msg(0, MsgType::Warning, "x")).starts_with("(W) "));
@@ -436,7 +451,10 @@ mod tests {
         // 超出範圍的拉回來；空白路徑用預設；不認得的單位用「月」。
         let odd = json!({ "path": " ", "max_size_bytes": 10, "age": 9999, "age_type": 7 });
         let parsed = FileLogSettings::from_json(&odd);
-        assert_eq!((parsed.path.as_str(), parsed.max_size, parsed.age, parsed.age_type), ("logs", MIN_MAX_SIZE, MAX_AGE, AgeType::Months));
+        assert_eq!(
+            (parsed.path.as_str(), parsed.max_size, parsed.age, parsed.age_type),
+            ("logs", MIN_MAX_SIZE, MAX_AGE, AgeType::Months)
+        );
         assert_eq!(FileLogSettings::from_json(&json!({ "max_size_bytes": u64::MAX })).max_size, MAX_MAX_SIZE);
         assert_eq!(FileLogSettings::from_json(&Value::Null), d);
         // 相對路徑接在資料目錄後面。
