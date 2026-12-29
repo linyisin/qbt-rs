@@ -7,8 +7,7 @@
 //   - Session.json：{"Tabs": [{"ID", "SearchPattern"}], "CurrentTab": ID}（`Search/StoreSearchJobs`，預設關閉）
 //   - <ID>.json：那個分頁的結果（`Search/StoreSearchJobResults`，預設關閉），鍵名 FileName、FileURL、
 //     FileSize、SeedersCount、LeechersCount、EngineName、SiteURL、DescrLink、PubDate
-// qBittorrent 的這三個設定在「選項 → 進階」與搜尋分頁；這裡放在 SearchUI/settings.json。搜尋外掛的
-// proxy 同 qBittorrent 用全域的 proxy 設定（`crate::net`，「一般用途」）。
+// qBittorrent 的這三個設定在「選項 → 進階」與搜尋分頁；這裡放在 SearchUI/settings.json。
 
 use std::path::{Path, PathBuf};
 
@@ -30,13 +29,11 @@ pub struct SearchSettings {
     pub store_tabs: bool,
     /// 連同分頁的結果一起記住。
     pub store_results: bool,
-    /// Python 執行檔的路徑；空的表示自動尋找（qBittorrent「進階 → Python 執行檔路徑」）。
-    pub python_path: String,
 }
 
 impl Default for SearchSettings {
     fn default() -> Self {
-        SearchSettings { history_length: 50, store_tabs: false, store_results: false, python_path: String::new() }
+        SearchSettings { history_length: 50, store_tabs: false, store_results: false }
     }
 }
 
@@ -72,7 +69,6 @@ pub fn load_settings(data_dir: &Path) -> SearchSettings {
             .map_or(d.history_length, |v| (v as usize).min(MAX_HISTORY_LENGTH)),
         store_tabs: value["StoreSearchJobs"].as_bool().unwrap_or(d.store_tabs),
         store_results: value["StoreSearchJobResults"].as_bool().unwrap_or(d.store_results),
-        python_path: value["pythonExecutablePath"].as_str().map(|p| p.trim().to_string()).unwrap_or_default(),
     }
 }
 
@@ -81,7 +77,6 @@ pub fn save_settings(data_dir: &Path, s: &SearchSettings) -> Result<(), String> 
         "HistoryLength": s.history_length,
         "StoreSearchJobs": s.store_tabs,
         "StoreSearchJobResults": s.store_results,
-        "pythonExecutablePath": s.python_path,
     });
     write(&ui_dir(data_dir).join("settings.json"), serde_json::to_string_pretty(&value).unwrap_or_default().as_bytes())
 }
@@ -123,14 +118,16 @@ pub struct StoredTab {
     pub results: Vec<SearchResult>,
 }
 
-fn result_to_json(r: &SearchResult, engine_name: &str) -> Value {
+fn result_to_json(r: &SearchResult) -> Value {
     json!({
         "FileName": r.name,
         "FileURL": r.file_url,
         "FileSize": r.size,
         "SeedersCount": r.seeders,
         "LeechersCount": r.leechers,
-        "EngineName": engine_name,
+        "EngineName": r.engine,
+        // qBittorrent 沒有這一欄：下載時要知道是哪個來源。
+        "SourceId": r.source,
         "SiteURL": r.site_url,
         "DescrLink": r.desc_link,
         // qBittorrent 存 ISO 日期字串；這裡也寫成 ISO（UTC），讀的時候兩種都接受。
@@ -155,20 +152,16 @@ fn result_from_json(v: &Value) -> Option<SearchResult> {
         size: int("FileSize"),
         seeders: int("SeedersCount"),
         leechers: int("LeechersCount"),
+        engine: v["EngineName"].as_str().unwrap_or_default().to_string(),
+        source: v["SourceId"].as_str().unwrap_or_default().to_string(),
         site_url: v["SiteURL"].as_str().unwrap_or_default().to_string(),
         desc_link: v["DescrLink"].as_str().unwrap_or_default().to_string(),
         pub_date,
     })
 }
 
-/// 存開著的分頁（`results`：要不要連結果一起存）。`engine_name` 把結果的網站換成外掛名稱。
-pub fn save_session(
-    data_dir: &Path,
-    tabs: &[StoredTab],
-    current: Option<&str>,
-    results: bool,
-    engine_name: impl Fn(&str) -> String,
-) -> Result<(), String> {
+/// 存開著的分頁（`results`：要不要連結果一起存）。
+pub fn save_session(data_dir: &Path, tabs: &[StoredTab], current: Option<&str>, results: bool) -> Result<(), String> {
     let dir = ui_dir(data_dir);
     // 先清掉舊的結果檔（關掉的分頁）。
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -186,7 +179,7 @@ pub fn save_session(
     write(&dir.join("Session.json"), serde_json::to_string_pretty(&session).unwrap_or_default().as_bytes())?;
     if results {
         for tab in tabs {
-            let list: Vec<Value> = tab.results.iter().map(|r| result_to_json(r, &engine_name(&r.site_url))).collect();
+            let list: Vec<Value> = tab.results.iter().map(result_to_json).collect();
             write(&dir.join(format!("{}.json", tab.id)), serde_json::to_string(&list).unwrap_or_default().as_bytes())?;
         }
     }
@@ -275,12 +268,14 @@ mod tests {
             size: 123,
             seeders: 4,
             leechers: -1,
+            engine: "範例".into(),
+            source: "demo".into(),
             site_url: "https://demo.example".into(),
             desc_link: "https://demo.example/1".into(),
             pub_date: Some(1_790_000_000),
         };
         let tabs = vec![StoredTab { id: "1".into(), pattern: "ubuntu".into(), results: vec![result] }];
-        save_session(&d, &tabs, Some("1"), true, |_| "demo".into()).unwrap();
+        save_session(&d, &tabs, Some("1"), true).unwrap();
         let (loaded, current) = load_session(&d, true);
         assert_eq!(loaded, tabs);
         assert_eq!(current.as_deref(), Some("1"));
@@ -289,12 +284,7 @@ mod tests {
         remove_session(&d);
         assert!(load_session(&d, true).0.is_empty());
 
-        let s = SearchSettings {
-            history_length: 10,
-            store_tabs: true,
-            store_results: false,
-            python_path: "/opt/python3/bin/python3".into(),
-        };
+        let s = SearchSettings { history_length: 10, store_tabs: true, store_results: false };
         save_settings(&d, &s).unwrap();
         assert_eq!(load_settings(&d), s);
         let _ = std::fs::remove_dir_all(&d);

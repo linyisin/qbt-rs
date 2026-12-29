@@ -53,6 +53,7 @@
 | 新增 torrent／啟動 session／錯誤說明 | `backend/engine/add.rs`／`session.rs`／`errors.rs` |
 | librqbit 的狀態轉成列表的一列 | `backend/engine/snapshot.rs` |
 | 各平台寫法不同的小事（快捷鍵文字、範例路徑、開啟網址、主控台） | `platform.rs` |
+| 搜尋：Torznab／JSON 設定檔／來源清單與同時搜尋 | `search/torznab.rs`／`definition.rs`／`mod.rs` |
 | 安裝與移除 | `install/{linux,macos,windows}.rs` |
 | 只執行一份（socket、具名管道）／macOS 從 Finder 開檔與 ⌘Q | `instance.rs`／`macos_events.rs` |
 
@@ -63,7 +64,7 @@
 | 路徑 | 內容 |
 |---|---|
 | `app/` | qbt-rs 本體（套件名稱 `qbt-rs`） |
-| `app/assets/` | 內嵌的字型、Lucide 圖示、nova3 搜尋腳本（各自附授權） |
+| `app/assets/` | 內嵌的字型、Lucide 圖示（各自附授權），內建的搜尋來源設定檔 |
 | `rqbit/` | git submodule：[linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支 |
 | `ref/` | 參考原始碼（不納入版本控制，不要修改），見下方「參考原始碼」 |
 | `tools/third-party-licenses/` | 產生 `THIRD_PARTY_LICENSES.md` 的工具 |
@@ -132,7 +133,7 @@ cargo fmt --all --check
   |---|---|
   | `QBT_ONLINE_TORRENT=<.torrent> cargo test --release online_public_torrent -- --ignored --nocapture` | 從真的 swarm 下載一段（UPnP 關閉） |
   | `cargo test online_feeds -- --ignored` | 真的 RSS／Atom feed |
-  | `cargo test online_search_plugin -- --ignored` | 安裝 qBittorrent 的搜尋外掛並搜尋（需要 Python 3.13 以上） |
+  | `cargo test online_search -- --ignored --nocapture` | 用內建的 Internet Archive 搜尋並下載一個 .torrent |
   | `QBT_GEOIP_GZ=<.mmdb.gz> cargo test --release real_dbip -- --ignored` | 真的 DB-IP 資料庫 |
 
 - **平台**：CI 在 Ubuntu、Windows、macOS 上都跑 clippy 與測試，再用 `packaging/{windows,macos}/smoke-test.*` 實際安裝、開視窗、從系統開啟 torrent、結束、移除。截圖在 Actions 頁面的 `smoke-test-*` 附件。

@@ -14,7 +14,6 @@
 - 執行檔沒有數位簽章，Windows 可能顯示「Windows 已保護您的電腦」；確認檔案是從上面的網址下載的，再按「其他資訊 → 仍要執行」。
 - 裝在 `%LOCALAPPDATA%\Programs\qbt-rs`。.torrent 檔與磁力連結的關聯寫在登錄檔的 `HKEY_CURRENT_USER`；已經有別的預設程式時，Windows 只允許使用者自己到「設定 → 應用程式 → 預設應用程式」改。
 - 移除：「設定 → 應用程式」裡的 qbt-rs，或執行 `qbt-rs.exe --uninstall`。
-- 搜尋功能需要 [Python](https://www.python.org/downloads/windows/) 3.13 以上。
 
 ### macOS（11 以後，Intel 與 Apple 晶片）
 
@@ -24,7 +23,6 @@
 - 從原始碼建置的話，執行 `target/release/qbt-rs --install` 會裝到 `~/Applications/qbt-rs.app`；用 `--uninstall` 移除。
 - 要把 .torrent 檔的預設程式改成 qbt-rs：在 Finder 對檔案按右鍵，選「取得資訊 → 開啟檔案的應用程式」。
 - 快捷鍵的 Ctrl 換成 ⌘；移除是 delete 鍵，連檔案一起移除是 ⌘delete（同 qBittorrent）。
-- 搜尋功能需要 Python 3.13 以上，例如用 Homebrew 安裝。
 
 ### Linux
 
@@ -101,6 +99,8 @@ qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittor
 | `--size <寬x高>` | 視窗大小，例如 `1280x800` |
 | `--install [--no-default]`、`--uninstall` | 安裝、移除，見上方 |
 | `--export-app <資料夾>` | （macOS）在資料夾裡產生 `qbt-rs.app` |
+| `--skip-dialog` | 直接加入命令列上的 torrent，不顯示新增對話框 |
+| `--add-stopped` | 命令列上的 torrent 加入後不要開始 |
 | `--` | 後面的都是要加入的 torrent，不是選項 |
 | `--export-icons <資料夾>` | 把應用程式圖示寫成 PNG 後結束（打包用） |
 | `-h`、`--help` | 顯示說明 |
@@ -125,11 +125,22 @@ qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittor
 | `ui.json` | 介面設定與版面（主題、欄寬、視窗大小等） |
 | `logs/` | 記錄檔（「設定 → 行為 → 記錄檔」） |
 | `GeoDB/` | IP 地理位置資料庫（開啟「解析 peer 的國家／地區」才會下載） |
-| `nova3/`、`SearchUI/` | 搜尋引擎的腳本、外掛與搜尋紀錄 |
+| `search/`、`SearchUI/` | 搜尋來源（`sources.json`，含 Torznab 的 API 金鑰）與搜尋紀錄 |
 | RSS 相關 | feed、文章、自動下載規則與網站圖示 |
 
 下載資料夾裡，只選部分檔案的 torrent 會多一個隱藏檔 `.<info hash>.parts`：沒選的檔案不會建立，但它們和選了的檔案共用的 piece 資料存在這裡（格式同 libtorrent 的 part file）。之後勾選那些檔案時，資料會搬進檔案裡。
 
 ## 搜尋引擎
 
-搜尋功能和 qBittorrent 一樣，使用 qBittorrent 的 nova3 Python 腳本與搜尋外掛，所以需要系統上有 Python 3.13 以上（同 qBittorrent）。可以在「設定 → 進階 → Python 執行檔路徑」指定 Python。外掛要另外安裝：「工具 → 搜尋外掛…」的「安裝新的外掛」可以輸入外掛的網址或本機檔案（qBittorrent 的非官方外掛清單：https://github.com/qbittorrent/search-plugins/wiki/Unofficial-search-plugins）。
+用「檢視 → 搜尋引擎」開啟搜尋分頁。搜尋不需要安裝 Python 或其他程式。
+
+搜尋哪些網站由「搜尋來源」決定（搜尋分頁右上角的「搜尋來源…」，或「工具 → 搜尋來源…」）：
+
+- **內建**：[Internet Archive](https://archive.org)（公共領域與授權公開的書籍、影片、音樂、軟體）。
+- **Jackett、Prowlarr**：這兩個工具能搜尋數百個網站，用 Torznab 介面和 qbt-rs 連接。先安裝並設定好其中一個，把 Torznab 網址與 API 金鑰貼到「加入 Torznab 伺服器」，按「測試並加入」。
+  - Jackett：每個索引的「Copy Torznab Feed」；要一次搜尋全部，用 `http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/`。
+  - Prowlarr：每個索引詳細資料裡的 Torznab 網址，例如 `http://127.0.0.1:9696/1/api`。
+- **設定檔**：用一個 JSON 檔描述網站的搜尋網址與結果的位置，寫法見 [search-sources.md](search-sources.md)。設定檔不能執行程式。
+
+**和 qBittorrent 的差異**：不能使用 qBittorrent 的 Python 搜尋外掛（.py 檔）。0.2.0 以前裝的外掛在資料資料夾的 `nova3/engines/`，不會再用到，也不會自動刪除。
+

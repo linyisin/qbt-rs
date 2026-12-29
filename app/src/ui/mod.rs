@@ -11,7 +11,7 @@ pub mod root;
 pub mod rss;
 pub mod rss_rules;
 pub mod search;
-pub mod search_plugins;
+pub mod search_sources;
 pub mod sidebar;
 pub mod speed_graph;
 pub mod status_bar;

@@ -239,7 +239,7 @@ fn search_page_switching_and_results_keyboard() {
     let _ = app.update(alt("2"));
     assert_eq!(app.page, Page::Search);
     let job = app.search_page.current().unwrap();
-    let visible = job.visible(|s| app.search_engine_name(s));
+    let visible = job.visible();
     assert_eq!(visible.len(), 4, "範例的四筆名稱都包含「ubuntu」與「26.10」（Kubuntu 也包含 ubuntu）");
 
     // 上下鍵選結果，Enter 下載（磁力連結直接開新增對話框）。
@@ -262,7 +262,7 @@ fn search_page_switching_and_results_keyboard() {
     assert_eq!(app.search_page.current().unwrap().sort, (SearchColumn::Seeders, false));
     let _ = app.update(search_msg(SearchMessage::NamesOnly(false)));
     let _ = app.update(search_msg(SearchMessage::MinSeeds("500".into())));
-    assert_eq!(app.search_page.current().unwrap().visible(std::string::ToString::to_string).len(), 2);
+    assert_eq!(app.search_page.current().unwrap().visible().len(), 2);
 
     // Ctrl+W 關閉分頁。
     let _ = app.update(key_with(Key::Character("w".into()), Modifiers::COMMAND));
@@ -278,16 +278,53 @@ fn search_reports_why_it_cannot_start() {
     assert!(app.notice.as_deref().is_some_and(|n| n.contains("關鍵字")), "沒有關鍵字");
     let _ = app.update(search_msg(SearchMessage::QueryChanged("debian".into())));
     let _ = app.update(search_msg(SearchMessage::Start));
-    assert!(app.notice.is_some(), "mock 模式不能執行 Python：說明原因");
+    assert!(app.notice.is_some(), "假資料模式不能搜尋：說明原因");
     assert_eq!(app.search_page.jobs.len(), 1, "沒有開新的分頁");
 
-    // 外掛對話框：停用外掛後「只用啟用的外掛」沒有外掛可用。
-    let _ = app.update(search_msg(SearchMessage::OpenPlugins));
-    assert!(matches!(app.dialog, Some(Dialog::SearchPlugins(_))));
-    let _ = app.update(key(Named::Space)); // 鍵盤：停用游標所在的外掛
-    assert!(app.search_engine.enabled_plugins().is_empty());
-    let _ = app.update(search_msg(SearchMessage::TogglePlugin("demo".into(), true)));
-    let _ = app.update(search_msg(SearchMessage::TogglePlugin("demo".into(), false)));
+    // 來源對話框：鍵盤移動、停用、移除；內建的不能移除。
+    let _ = app.update(search_msg(SearchMessage::OpenSources));
+    let message = |app: &App| match &app.dialog {
+        Some(Dialog::SearchSources(d)) => d.message.clone(),
+        other => panic!("應該是來源對話框，實際是 {other:?}"),
+    };
+    assert_eq!(message(&app), None);
+    let count = app.search_engine.sources.len();
+    assert!(app.search_engine.sources[0].built_in);
+    let _ = app.update(key(Named::Space));
+    assert!(!app.search_engine.sources[0].enabled);
+    let _ = app.update(key(Named::Delete));
+    assert!(matches!(message(&app), Some(Err(e)) if e.contains("內建")));
+    let _ = app.update(key(Named::ArrowDown));
+    let _ = app.update(key(Named::Delete));
+    assert_eq!(app.search_engine.sources.len(), count - 1);
+    assert!(matches!(message(&app), Some(Ok(m)) if m.contains("範例搜尋引擎")));
+
+    // 匯入設定檔：寫錯時說明原因，欄位的內容留著；成功後清空。
+    let import = |app: &mut App, text: &str| {
+        let _ = app.update(search_msg(SearchMessage::ImportFetched(Ok(text.into()))));
+    };
+    let _ = app.update(search_msg(SearchMessage::ImportPath("a.json".into())));
+    import(&mut app, "{}");
+    assert!(matches!(message(&app), Some(Err(e)) if e.contains("format")));
+    import(&mut app, include_str!("../../../assets/search/internet-archive.json"));
+    assert!(matches!(message(&app), Some(Err(e)) if e.contains("內建")));
+    let other = include_str!("../../../assets/search/internet-archive.json").replace("internet-archive", "other");
+    import(&mut app, &other);
+    assert!(matches!(&app.dialog, Some(Dialog::SearchSources(d)) if d.import.is_empty()));
+    assert!(app.search_engine.get("other").is_some());
+
+    // 加入 Torznab：沒有取名時用伺服器的名稱。
+    let _ = app.update(search_msg(SearchMessage::SourceUrl("http://localhost:9696/1".into())));
+    let server = crate::search::Torznab {
+        url: "http://localhost:9696/1".into(),
+        api_key: "k".into(),
+        categories: vec!["movies".into()],
+    };
+    let _ = app.update(search_msg(SearchMessage::TorznabChecked(Ok((server, "Prowlarr".into())))));
+    assert!(matches!(message(&app), Some(Ok(m)) if m.contains("Prowlarr")));
+    assert!(matches!(&app.dialog, Some(Dialog::SearchSources(d)) if d.url.is_empty() && d.busy.is_none()));
+    let _ = app.update(search_msg(SearchMessage::TorznabChecked(Err("連不上".into()))));
+    assert_eq!(message(&app), Some(Err("連不上".into())));
     let _ = app.update(key(Named::Escape));
     let _ = app.update(search_msg(SearchMessage::ToggleWidget));
     assert_eq!(app.page, Page::Transfers, "關閉搜尋分頁時回到傳輸");
@@ -423,9 +460,9 @@ fn search_dropdowns_by_keyboard_and_history_pick() {
     let _ = app.update(Message::Search(SearchMessage::CycleCategory(false)));
     // 空字串與 "all" 都是「所有分類」。
     assert!(matches!(app.search_page.category.as_str(), "" | "all"), "{:?} {before:?}", app.search_page.category);
-    let plugins = app.search_page.plugins.clone();
-    let _ = app.update(Message::Search(SearchMessage::CyclePlugins(true)));
-    assert_ne!(app.search_page.plugins, plugins);
+    let sources = app.search_page.sources.clone();
+    let _ = app.update(Message::Search(SearchMessage::CycleSources(true)));
+    assert_ne!(app.search_page.sources, sources);
     let _ = app.update(Message::Search(SearchMessage::History("big buck bunny".into())));
     assert_eq!(app.search_page.query, "big buck bunny");
 }

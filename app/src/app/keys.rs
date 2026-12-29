@@ -86,8 +86,8 @@ impl App {
         if let Some(task) = self.rule_editor_key(&key, ctrl) {
             return task;
         }
-        if matches!(self.dialog, Some(Dialog::SearchPlugins(_))) {
-            if let Some(task) = self.plugin_dialog_key(&key) {
+        if matches!(self.dialog, Some(Dialog::SearchSources(_))) {
+            if let Some(task) = self.source_dialog_key(&key) {
                 return task;
             }
         }

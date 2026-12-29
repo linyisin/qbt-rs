@@ -124,7 +124,7 @@ pub enum StartDialog {
     Settings,
     About,
     RssDownloader,
-    SearchPlugins,
+    SearchSources,
     Creator,
     ShareLimits,
     Category,

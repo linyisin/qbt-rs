@@ -1,244 +1,48 @@
-// qbt-rs — 搜尋引擎（里程碑 6）
+// qbt-rs — 搜尋引擎
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// 對照 qBittorrent src/base/search（searchpluginmanager.cpp、searchhandler.cpp、searchdownloadhandler.cpp）
-// 與 src/base/utils/foreignapps.cpp（2026-11-17 版）：
+// 行為對照 qBittorrent src/base/search（searchpluginmanager.cpp、searchhandler.cpp、
+// searchdownloadhandler.cpp，2026-11-17 版）：
 //   Copyright (C) 2015-2025  Vladimir Golovnev <glassez@yandex.ru>
 //   Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
 //   GNU General Public License version 2 or later.
-// 搜尋外掛是 Python（qBittorrent 的 nova3），不翻譯，直接呼叫（CLAUDE.md）：
-// - nova3 的五個檔案內嵌在執行檔裡（app/assets/nova3，BSD 授權，見該資料夾的 README），啟動時寫到
-//   資料資料夾的 nova3/；磁碟上的版本比較舊時才覆蓋（`SearchPluginManager::updateNova`）。
-// - 外掛放在 nova3/engines/<名稱>.py；`nova2.py --capabilities` 列出外掛的名稱、網站與支援的分類。
-// - 搜尋：`python -I -Xutf8=1 nova2.py <外掛,…> <分類> <關鍵字…>`，每行一筆結果，以 `|` 分隔：
-//   下載連結|名稱（百分比編碼）|大小|種子|下載者|網站|說明頁|發布時間（Unix 秒，-1 表示沒有）。
-//   三分鐘沒結束就停止（`SearchHandler` 的 m_searchTimeout）。
-// - 下載不是磁力連結的結果：`nova2dl.py <外掛> <網址>`，輸出「檔案路徑 網址」。
-// - Python 至少要 3.13（`PythonInfo::MINIMUM_SUPPORTED_VERSION`）。
+// 同時搜尋選到的來源、結果陸續出現、三分鐘沒結束就停止、可以個別停用。
+//
+// 和 qBittorrent 不同：它的搜尋外掛是 Python 程式（nova3）。這裡全部用 Rust，不需要安裝 Python，也不能
+// 執行 .py 外掛（2026-12-29 決定）。一個「來源」是下面兩種之一：
+//   - Torznab（torznab.rs）：接 Jackett、Prowlarr 等工具，它們再去搜尋各網站。
+//   - 設定檔（definition.rs）：用 JSON 描述一個網站的搜尋網址與結果的位置。內建的 Internet Archive 也是
+//     這樣寫的（app/assets/search/）。
+// 清單存在資料資料夾的 search/sources.json。
 
+pub mod definition;
 pub mod storage;
+pub mod torznab;
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use iced::futures::{SinkExt, Stream};
+use iced::futures::stream::FuturesUnordered;
+use iced::futures::{SinkExt, Stream, StreamExt};
+use serde_json::{json, Value};
 
-use crate::platform::NoConsole;
+pub use definition::Definition;
+pub use torznab::Torznab;
 
-/// nova3 內嵌的檔案：（檔名, 內容）。
-const NOVA_FILES: [(&str, &str); 5] = [
-    ("helpers.py", include_str!("../../assets/nova3/helpers.py")),
-    ("nova2.py", include_str!("../../assets/nova3/nova2.py")),
-    ("nova2dl.py", include_str!("../../assets/nova3/nova2dl.py")),
-    ("novaprinter.py", include_str!("../../assets/nova3/novaprinter.py")),
-    ("socks.py", include_str!("../../assets/nova3/socks.py")),
-];
-
-/// qBittorrent 要求的最低 Python 版本。
-pub const MIN_PYTHON: (u32, u32) = (3, 13);
-/// 搜尋最久跑多久。
+/// 內建的來源。只放提供合法內容的網站；其他的由使用者自己加。
+const BUILT_IN: [&str; 1] = [include_str!("../../assets/search/internet-archive.json")];
+/// 分類的代碼（同 nova3）。
+pub const CATEGORIES: [&str; 9] = ["all", "anime", "books", "games", "movies", "music", "pictures", "software", "tv"];
+/// 一次搜尋最久跑多久（同 `SearchHandler` 的 m_searchTimeout）。
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(180);
-/// 讀外掛清單最久跑多久（會執行每個外掛最外層的程式碼）。
-const PLUGIN_TIMEOUT: Duration = Duration::from_secs(60);
-/// 外掛的錯誤輸出只留最後這麼多（只顯示最後一行）。
-const MAX_STDERR: usize = 64 * 1024;
-/// Python 的隔離模式與 UTF-8 模式（`Utils::ForeignApps` 的兩個旗標）。
-const PYTHON_FLAGS: [&str; 2] = ["-I", "-Xutf8=1"];
-
-// ───────────────────────────── Python ─────────────────────────────
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PythonInfo {
-    pub exe: PathBuf,
-    pub version: (u32, u32, u32),
-}
-
-/// `Python 3.14.10` → (3, 14, 10)。
-pub fn parse_python_version(text: &str) -> Option<(u32, u32, u32)> {
-    let version = text.trim().strip_prefix("Python ")?;
-    let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(str::parse::<u32>);
-    let major = parts.next()?.ok()?;
-    let minor = parts.next()?.ok()?;
-    let patch = parts.next().and_then(Result::ok).unwrap_or(0);
-    Some((major, minor, patch))
-}
-
-/// 找 PATH 上的 python3 或 python（同 qBittorrent 在 Linux／macOS 的找法）；設定裡指定了路徑時只看
-/// 那一個（qBittorrent `Utils::ForeignApps::pythonInfo` 先看 `pythonExecutablePath`）。版本太舊時回傳
-/// 那個版本，讓介面可以說明「版本太舊」。
-pub fn find_python(custom: &str) -> Option<PythonInfo> {
-    let custom = custom.trim();
-    let candidates: &[&str] = if !custom.is_empty() {
-        &[custom]
-    } else if cfg!(windows) {
-        // python.org 的安裝程式不一定改 PATH，但會裝 py；沒裝 Python 時 python3 是只會開啟商店的替身。
-        &["python", "py", "python3"]
-    } else if cfg!(target_os = "macos") {
-        // 從 Finder 啟動的程式 PATH 裡沒有 Homebrew；/usr/bin/python3 沒裝開發者工具時會跳出安裝視窗，放最後。
-        &["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3"]
-    } else {
-        &["python3", "python"]
-    };
-    for exe in candidates {
-        let Ok(output) = Command::new(exe).arg("--version").stdin(Stdio::null()).no_console().output() else {
-            continue;
-        };
-        let text =
-            String::from_utf8_lossy(if output.stdout.is_empty() { &output.stderr } else { &output.stdout }).to_string();
-        if let Some(version) = parse_python_version(&text) {
-            return Some(PythonInfo { exe: PathBuf::from(exe), version });
-        }
-    }
-    None
-}
-
-impl PythonInfo {
-    pub fn is_supported(&self) -> bool {
-        (self.version.0, self.version.1) >= MIN_PYTHON
-    }
-}
-
-// ───────────────────────────── 外掛 ─────────────────────────────
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginInfo {
-    /// 模組名稱（檔名，不含 .py），也是傳給 nova2.py 的名稱。
-    pub name: String,
-    /// 顯示的名稱。
-    pub full_name: String,
-    /// 網站網址；搜尋結果用它對應回外掛。
-    pub url: String,
-    pub categories: Vec<String>,
-    pub version: String,
-    pub enabled: bool,
-}
-
-/// 檔頭 `# VERSION: 1.55` 的版本號（只看前面幾行，同 `getPluginVersion`）。
-pub fn plugin_version(source: &str) -> Option<String> {
-    source.lines().take(40).find_map(|line| {
-        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-        let rest = compact.strip_prefix("#VERSION:").or_else(|| compact.strip_prefix("#version:"))?;
-        version_parts(rest).map(|_| rest.to_string())
-    })
-}
-
-fn version_parts(text: &str) -> Option<Vec<u32>> {
-    let parts: Option<Vec<u32>> = text.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| !p.is_empty() && p.len() <= 3)
-}
-
-/// 版本比較；看不懂的版本當成最舊。
-pub fn version_newer(a: &str, b: &str) -> bool {
-    version_parts(a).unwrap_or_default() > version_parts(b).unwrap_or_default()
-}
-
-/// 外掛的更新來源（同 qBittorrent 的 `m_updateUrl`）。
-pub const UPDATE_URL: &str =
-    "https://raw.githubusercontent.com/qbittorrent/search-plugins/refs/heads/master/nova3/engines/";
-
-/// 解析 versions.txt（每行「名稱: 版本」，`#` 開頭是註解），回傳比已安裝的新的外掛，以及格式不對的行數
-/// （`SearchPluginManager::versionInfoDownloadFinished`）。
-pub fn parse_versions(text: &str, installed: &[(String, String)]) -> (Vec<(String, String)>, usize) {
-    let mut updates = Vec::new();
-    let mut invalid = 0;
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let parts: Vec<&str> = line.split(':').collect();
-        let version = parts.get(1).map(|v| v.trim()).filter(|v| version_parts(v).is_some());
-        let (2, Some(version)) = (parts.len(), version) else {
-            invalid += 1;
-            continue;
-        };
-        let name = parts[0].trim();
-        if let Some((_, current)) = installed.iter().find(|(n, _)| n == name) {
-            if version_newer(version, current) {
-                updates.push((name.to_string(), version.to_string()));
-            }
-        }
-    }
-    (updates, invalid)
-}
-
-/// 外掛與 versions.txt 的大小上限。qBittorrent 沒有設上限；外掛是幾十 KB 的 .py，10 MiB 是防止
-/// 惡意或錯誤的網址把記憶體吃光（本專案自訂的值）。
-pub const MAX_DOWNLOAD_SIZE: usize = 10 * 1024 * 1024;
-
-/// 下載外掛用的 HTTP client：走「一般用途」的 proxy（同 searchpluginmanager.cpp 下載外掛與
-/// versions.txt 時傳的 `useProxyForGeneralPurposes()`），並且有逾時，伺服器不回應時不會一直等。
-pub fn http_client() -> reqwest::Client {
-    crate::net::client(crate::net::Purpose::General, std::time::Duration::from_secs(30))
-}
-
-/// 下載 versions.txt。
-pub async fn fetch_versions() -> Result<String, String> {
-    let response = http_client()
-        .get(format!("{UPDATE_URL}versions.txt"))
-        .send()
-        .await
-        .map_err(|_| "連不上外掛的更新伺服器，請確認網路連線後再試一次".to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("更新伺服器暫時無法使用（HTTP {}），請稍後再試", response.status().as_u16()));
-    }
-    let bytes = crate::net::read_limited(response, MAX_DOWNLOAD_SIZE)
-        .await
-        .map_err(|_| "下載更新資訊到一半中斷了，請再試一次".to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// 解析 `nova2.py --capabilities` 的 XML。
-pub fn parse_capabilities(xml: &str) -> Vec<(String, String, String, Vec<String>)> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_str(xml);
-    let mut out = Vec::new();
-    // 目前所在的層級：capabilities > 外掛 > 欄位
-    let mut stack: Vec<String> = Vec::new();
-    let mut current: Option<(String, String, String, Vec<String>)> = None;
-    let mut text = String::new();
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let name = e.name().as_ref().to_string();
-                if stack.len() == 1 && stack[0] == "capabilities" {
-                    current = Some((name.clone(), String::new(), String::new(), Vec::new()));
-                }
-                stack.push(name);
-                text.clear();
-            }
-            Ok(Event::End(_)) => {
-                if stack.len() == 3 {
-                    let value = text.trim().to_string();
-                    if let Some(plugin) = current.as_mut() {
-                        match stack[2].as_str() {
-                            "name" => plugin.1 = value,
-                            "url" => plugin.2 = value,
-                            "categories" => plugin.3 = value.split_whitespace().map(str::to_string).collect(),
-                            _ => {}
-                        }
-                    }
-                } else if stack.len() == 2 {
-                    if let Some(plugin) = current.take() {
-                        out.push(plugin);
-                    }
-                }
-                stack.pop();
-                text.clear();
-            }
-            Ok(Event::Empty(_)) if stack.len() == 2 => {} // 例如 <categories />：沒有內容
-            Ok(Event::Text(t)) if stack.len() == 3 => text.push_str(&t.xml10_content()),
-            Ok(Event::GeneralRef(r)) if stack.len() == 3 => {
-                let name = r.xml10_content();
-                match r.resolve_char_ref() {
-                    Ok(Some(c)) => text.push(c),
-                    _ => text.push_str(quick_xml::escape::resolve_predefined_entity(&name).unwrap_or("")),
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    out
-}
+/// 一個請求最久等多久。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+/// 一個回應的大小上限。
+pub const MAX_RESPONSE: usize = 10 * 1024 * 1024;
+/// 一個來源最多留幾筆結果：清單太長沒有意義，也防止惡意的伺服器塞爆記憶體。
+const MAX_RESULTS: usize = 2000;
+/// 下載時最多跟著轉址幾次。
+const MAX_REDIRECTS: usize = 10;
 
 /// 分類的顯示名稱（`SearchPluginManager::categoryFullName`）。
 pub fn category_name(category: &str) -> &str {
@@ -256,9 +60,7 @@ pub fn category_name(category: &str) -> &str {
     }
 }
 
-// ───────────────────────────── 結果 ─────────────────────────────
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchResult {
     pub file_url: String,
     pub name: String,
@@ -267,630 +69,530 @@ pub struct SearchResult {
     /// -1 表示不知道。
     pub seeders: i64,
     pub leechers: i64,
+    /// 顯示的搜尋引擎名稱。
+    pub engine: String,
+    /// 來源的代碼（`Source::id`），下載時用。
+    pub source: String,
     pub site_url: String,
     pub desc_link: String,
     /// Unix 秒。
     pub pub_date: Option<i64>,
 }
 
-/// 解析一行結果（`SearchHandler::parseSearchResult`）。網站欄位之後的欄位可以省略。
-pub fn parse_result(line: &str) -> Option<SearchResult> {
-    let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-    if parts.len() <= 5 {
-        return None;
-    }
-    let count = |s: &str| s.parse::<i64>().ok().filter(|v| *v >= 0).unwrap_or(-1);
-    Some(SearchResult {
-        file_url: parts[0].to_string(),
-        name: percent_decode(parts[1]),
-        size: parts[2].parse().unwrap_or(-1),
-        seeders: count(parts[3]),
-        leechers: count(parts[4]),
-        site_url: parts[5].to_string(),
-        desc_link: parts.get(6).map_or(String::new(), std::string::ToString::to_string),
-        pub_date: parts.get(7).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0),
-    })
-}
-
-/// URL 百分比解碼（`QUrl::fromPercentEncoding`），解出來的位元組當 UTF-8。
-fn percent_decode(text: &str) -> String {
-    fn hex(b: u8) -> Option<u8> {
-        (b as char).to_digit(16).map(|d| d as u8)
-    }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push(h * 16 + l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// 搜尋過程中的事件。
 #[derive(Clone, Debug)]
 pub enum SearchEvent {
     Results(Vec<SearchResult>),
-    /// 結束；`Err` 是給使用者看的錯誤說明。
-    Finished(Result<(), String>),
+    /// 全部結束。
+    Finished(SearchOutcome),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchOutcome {
+    Done,
+    /// 有些來源失敗，其他的有搜到。
+    Partial(String),
+    Failed(String),
+}
+
+/// 下載結果得到的東西。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    Magnet(String),
+    /// 下載好的 .torrent 檔。
+    File(PathBuf),
+}
+
+pub fn is_web_url(text: &str) -> bool {
+    let start = |scheme: &str| text.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+    start("http://") || start("https://")
+}
+
+fn is_magnet(text: &str) -> bool {
+    text.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
+}
+
+/// 結果裡的連結轉成完整網址；只接受網頁與磁力連結，不能指到本機檔案或別的協定。
+fn absolute_link(base: &str, link: &str) -> Option<String> {
+    let link = link.trim();
+    if link.is_empty() {
+        return None;
+    }
+    if is_magnet(link) {
+        return Some(link.to_string());
+    }
+    let url = reqwest::Url::parse(base).ok()?.join(link).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
+}
+
+// ───────────────────────────── 網路 ─────────────────────────────
+
+/// 說明失敗的原因。不附上原始錯誤：裡面有完整網址，可能含 API 金鑰。
+fn request_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "等了很久沒有回應".into()
+    } else {
+        "連不上，請確認網址與網路連線".into()
+    }
+}
+
+async fn get(url: &str) -> Result<Vec<u8>, String> {
+    // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
+    let response = crate::net::client(crate::net::Purpose::General, REQUEST_TIMEOUT)
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| request_error(&e))?;
+    read(response).await
+}
+
+async fn read(response: reqwest::Response) -> Result<Vec<u8>, String> {
+    match response.status().as_u16() {
+        200..=299 => {}
+        401 | 403 => return Err("網站拒絕存取（可能要登入或 API 金鑰不正確）".into()),
+        429 => return Err("查詢太頻繁，網站暫時拒絕，請過一陣子再試".into()),
+        code => return Err(format!("網站回應錯誤（HTTP {code}）")),
+    }
+    crate::net::read_limited(response, MAX_RESPONSE).await.map_err(|e| match e {
+        crate::net::ReadError::TooLarge => "回應的內容太大".into(),
+        crate::net::ReadError::Interrupted(_) => "下載到一半中斷了".into(),
+    })
+}
+
+/// 匯入設定檔：從網址下載。
+pub async fn fetch_definition(url: String) -> Result<String, String> {
+    get(&url).await.map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// 匯入設定檔：讀本機檔案。
+pub fn read_definition(path: &Path) -> Result<String, String> {
+    let size = std::fs::metadata(path).map_err(|_| "讀不到這個檔案，請確認路徑")?.len();
+    if size > MAX_RESPONSE as u64 {
+        return Err("這個檔案太大了，不像是搜尋來源的設定檔".into());
+    }
+    std::fs::read_to_string(path).map_err(|_| "讀不到這個檔案，或不是文字檔".into())
+}
+
+/// 下載 `url` 的 torrent。自己處理轉址：Jackett 的下載連結常常轉到磁力連結，HTTP client 會當成錯誤。
+async fn fetch_torrent(url: &str) -> Result<Fetched, String> {
+    let client = crate::net::client_without_redirects(crate::net::Purpose::General, REQUEST_TIMEOUT);
+    let mut url = url.to_string();
+    for _ in 0..MAX_REDIRECTS {
+        if is_magnet(&url) {
+            return Ok(Fetched::Magnet(url));
+        }
+        let response = client.get(&url).send().await.map_err(|e| request_error(&e))?;
+        if response.status().is_redirection() {
+            let location =
+                response.headers().get("location").map(|l| String::from_utf8_lossy(l.as_bytes()).into_owned());
+            url = location.and_then(|l| absolute_link(&url, &l)).ok_or("網站轉到不能下載的位址")?;
+            continue;
+        }
+        let body = read(response).await?;
+        // .torrent 檔是 bencode 的字典。
+        if !(body.starts_with(b"d") && body.ends_with(b"e")) {
+            return Err("網站給的不是 .torrent 檔，可能要先登入".into());
+        }
+        let path = std::env::temp_dir().join(format!("qbt-rs-{}.torrent", uuid::Uuid::new_v4()));
+        std::fs::write(&path, body).map_err(|e| format!("無法寫入暫存檔（{e}）"))?;
+        return Ok(Fetched::File(path));
+    }
+    Err("網站一直轉址".into())
+}
+
+// ───────────────────────────── 來源 ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub built_in: bool,
+    pub kind: SourceKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceKind {
+    Torznab(Torznab),
+    Site(Box<Definition>),
+}
+
+impl Source {
+    fn site(definition: Definition, enabled: bool, built_in: bool) -> Source {
+        Source {
+            id: definition.id.clone(),
+            name: definition.name.clone(),
+            enabled,
+            built_in,
+            kind: SourceKind::Site(Box::new(definition)),
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        match &self.kind {
+            SourceKind::Torznab(t) => &t.url,
+            SourceKind::Site(d) => &d.url,
+        }
+    }
+
+    pub fn categories(&self) -> Vec<String> {
+        match &self.kind {
+            SourceKind::Torznab(t) => t.categories.clone(),
+            SourceKind::Site(d) => d.categories.keys().filter(|c| *c != "all").cloned().collect(),
+        }
+    }
+
+    /// 顯示的種類。
+    pub fn kind_name(&self) -> &'static str {
+        match (&self.kind, self.built_in) {
+            (_, true) => "內建",
+            (SourceKind::Torznab(_), _) => "Torznab",
+            (SourceKind::Site(_), _) => "設定檔",
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut value = json!({ "id": self.id, "enabled": self.enabled });
+        match &self.kind {
+            _ if self.built_in => {}
+            SourceKind::Torznab(t) => {
+                value["name"] = json!(self.name);
+                value["torznab"] = json!({ "url": t.url, "apiKey": t.api_key, "categories": t.categories });
+            }
+            SourceKind::Site(d) => value["definition"] = d.to_json().clone(),
+        }
+        value
+    }
+
+    /// 讀一筆；`None`：內建的（只存啟用與否）或看不懂的。
+    fn from_json(value: &Value) -> Option<Source> {
+        let enabled = value["enabled"].as_bool().unwrap_or(true);
+        if value["definition"].is_object() {
+            return Some(Source::site(Definition::from_json(value["definition"].clone()).ok()?, enabled, false));
+        }
+        let torznab = &value["torznab"];
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        Some(Source {
+            id: text(&value["id"])?,
+            name: text(&value["name"])?,
+            enabled,
+            built_in: false,
+            kind: SourceKind::Torznab(Torznab {
+                url: text(&torznab["url"])?,
+                api_key: text(&torznab["apiKey"]).unwrap_or_default(),
+                categories: torznab["categories"].as_array()?.iter().filter_map(text).collect(),
+            }),
+        })
+    }
+
+    /// 搜尋；每拿到一頁就交給 `found`。
+    async fn search(
+        &self,
+        query: &str,
+        category: &str,
+        mut found: impl FnMut(Vec<SearchResult>),
+    ) -> Result<(), String> {
+        match &self.kind {
+            SourceKind::Torznab(t) => {
+                let body = get(t.search_url(query, category)?.as_str()).await?;
+                let mut results = torznab::parse_results(&body, &self.name, &self.id, &t.url)?;
+                results.truncate(MAX_RESULTS);
+                found(results);
+            }
+            SourceKind::Site(d) => {
+                let mut total = 0;
+                for page in d.first_page..d.first_page.saturating_add(d.pages) {
+                    // 網站沒有這個分類：沒有結果，不是錯誤（同 nova2）。
+                    let Some(url) = d.page_url(query, category, page) else { return Ok(()) };
+                    let body = get(&url).await?;
+                    let mut results = d.parse_results(&body)?;
+                    results.truncate(MAX_RESULTS - total);
+                    let count = results.len();
+                    total += count;
+                    found(results);
+                    if count == 0 || total >= MAX_RESULTS {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 確認來源能用，回傳給使用者看的說明。
+    async fn test(self) -> Result<String, String> {
+        match &self.kind {
+            SourceKind::Torznab(t) => {
+                torznab::parse_caps(&get(t.caps_url()?.as_str()).await?)?;
+                Ok(format!("「{}」可以使用", self.name))
+            }
+            SourceKind::Site(_) => {
+                let mut count = 0;
+                self.search("linux", "all", |r| count += r.len()).await?;
+                Ok(format!("「{}」可以使用（用「linux」試搜尋，第一次找到 {count} 筆）", self.name))
+            }
+        }
+    }
+}
+
+/// 連到 Torznab 伺服器確認能用，並讀取名稱與支援的分類。
+pub async fn check_torznab(url: String, api_key: String) -> Result<(Torznab, String), String> {
+    let mut torznab = Torznab { url: url.trim().to_string(), api_key: api_key.trim().to_string(), categories: vec![] };
+    let caps = torznab::parse_caps(&get(torznab.caps_url()?.as_str()).await?)?;
+    torznab.categories = caps.categories;
+    Ok((torznab, caps.title))
 }
 
 // ───────────────────────────── 引擎 ─────────────────────────────
 
-/// nova3 的位置與外掛清單。
-#[derive(Clone, Debug)]
+/// 搜尋來源的清單。
+#[derive(Clone, Debug, Default)]
 pub struct SearchEngine {
-    pub python: Option<PythonInfo>,
-    /// 資料資料夾的 nova3/；`None` 表示沒有地方放（mock 模式）。
-    pub dir: Option<PathBuf>,
-    pub plugins: Vec<PluginInfo>,
-    disabled: BTreeSet<String>,
-    /// nova3 的檔案寫好了、Python 也找過了（見 `prepare`）。
-    prepared: bool,
+    /// 資料資料夾；`None` 表示假資料模式，不連網路也不存檔。
+    dir: Option<PathBuf>,
+    pub sources: Vec<Source>,
+    /// 0.2.0 以前裝的 Python 外掛的名稱，還沒告訴使用者不再支援。
+    old_plugins: Vec<String>,
+}
+
+fn sources_file(dir: &Path) -> PathBuf {
+    dir.join("search").join("sources.json")
+}
+
+/// 舊版的 nova3/engines/ 裡的外掛。
+fn old_plugins(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("nova3").join("engines"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".py")?.to_string()))
+        .filter(|n| !n.starts_with('_'))
+        .collect();
+    names.sort();
+    names
 }
 
 impl SearchEngine {
-    /// 還沒準備好的引擎；要用的時候再呼叫 `prepare`（搜尋預設是關著的，不必每次啟動都執行 Python）。
     pub fn new(data_dir: Option<&Path>) -> Self {
-        let dir = data_dir.map(|d| d.join("nova3"));
-        let disabled = dir.as_ref().map(|d| load_disabled(d)).unwrap_or_default();
-        SearchEngine { python: None, dir, plugins: Vec::new(), disabled, prepared: false }
-    }
-
-    /// 第一次要用時：準備 nova3 資料夾（寫入內嵌的檔案）並找 Python（`python` 是設定裡指定的路徑）。
-    /// 外掛清單要另外呼叫 `load_plugins_task`。
-    pub fn prepare(&mut self, python: &str) -> Result<(), String> {
-        if std::mem::replace(&mut self.prepared, true) {
-            return Ok(());
+        let mut engine = SearchEngine {
+            dir: data_dir.map(Path::to_path_buf),
+            sources: BUILT_IN
+                .iter()
+                .filter_map(|text| Some(Source::site(Definition::parse(text).ok()?, true, true)))
+                .collect(),
+            old_plugins: Vec::new(),
+        };
+        let Some(dir) = data_dir else { return engine };
+        let file = sources_file(dir);
+        let saved = std::fs::read(&file).ok();
+        let value = saved.as_deref().map(serde_json::from_slice::<Value>);
+        match value {
+            Some(Ok(value)) => engine.load(&value),
+            Some(Err(_)) => {
+                // 壞掉的檔案留著：裡面可能有使用者的 API 金鑰，不能被下次儲存蓋掉。
+                let _ = std::fs::rename(&file, file.with_extension("json.broken"));
+                crate::log::log_msg(
+                    "搜尋來源的清單讀不懂，已經改名保留成 sources.json.broken",
+                    crate::log::MsgType::Warning,
+                );
+            }
+            None => engine.old_plugins = old_plugins(dir),
         }
-        self.python = find_python(python);
-        let Some(dir) = &self.dir else { return Ok(()) };
-        install_nova(dir).map_err(|e| format!("無法建立搜尋引擎的資料夾「{}」：{e}", dir.display()))
+        engine
     }
 
-    pub fn engines_dir(&self) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join("engines"))
+    fn load(&mut self, value: &Value) {
+        for item in value["sources"].as_array().into_iter().flatten() {
+            let id = item["id"].as_str().unwrap_or_default();
+            if let Some(built_in) = self.sources.iter_mut().find(|s| s.built_in && s.id == id) {
+                built_in.enabled = item["enabled"].as_bool().unwrap_or(true);
+            } else if let Some(source) = Source::from_json(item) {
+                if !self.sources.iter().any(|s| s.id == source.id) {
+                    self.sources.push(source);
+                }
+            }
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        let file = sources_file(dir);
+        let value = json!({ "version": 1, "sources": self.sources.iter().map(Source::to_json).collect::<Vec<_>>() });
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(file.parent().unwrap_or(dir))?;
+            let tmp = file.with_extension("json.tmp");
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            // 裡面有 API 金鑰：只有自己能讀。
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            std::io::Write::write_all(&mut options.open(&tmp)?, &serde_json::to_vec_pretty(&value)?)?;
+            std::fs::rename(&tmp, &file)
+        };
+        write().map_err(|e| format!("無法儲存搜尋來源（{e}），請確認資料資料夾可以寫入"))
+    }
+
+    /// 第一次用搜尋時的說明：以前裝的 Python 外掛不能再用了。只說一次。
+    pub fn take_notice(&mut self) -> Option<String> {
+        let names = std::mem::take(&mut self.old_plugins);
+        if names.is_empty() {
+            return None;
+        }
+        // 存檔之後就有 sources.json，下次不再提醒。
+        let _ = self.save();
+        Some(format!(
+            "搜尋已經改寫，不再需要 Python，以前安裝的外掛（{}）也不能再用。請在「搜尋來源…」加入 Jackett 或 Prowlarr，或匯入設定檔；舊的外掛檔案沒有刪除",
+            names.join("、")
+        ))
     }
 
     /// 可以搜尋了嗎；不行的話回傳原因與處理方式。
     pub fn readiness(&self) -> Result<(), String> {
-        match &self.python {
-            None => Err(format!(
-                "找不到 Python，搜尋引擎需要 Python {}.{} 以上的版本。請安裝 Python 後重新啟動 qbt-rs。",
-                MIN_PYTHON.0, MIN_PYTHON.1
-            )),
-            Some(p) if !p.is_supported() => Err(format!(
-                "目前的 Python 是 {}.{}.{}，搜尋引擎需要 {}.{} 以上的版本。請更新 Python 後重新啟動 qbt-rs。",
-                p.version.0, p.version.1, p.version.2, MIN_PYTHON.0, MIN_PYTHON.1
-            )),
-            Some(_) if self.dir.is_none() => Err("目前的模式沒有地方放搜尋外掛（mock 後端）。".into()),
+        match self.dir {
             Some(_) => Ok(()),
+            None => Err("假資料模式不能搜尋，請用一般模式啟動 qbt-rs。".into()),
         }
     }
 
-    pub fn enabled_plugins(&self) -> Vec<&PluginInfo> {
-        self.plugins.iter().filter(|p| p.enabled).collect()
+    pub fn get(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
     }
 
-    pub fn plugin_by_site(&self, url: &str) -> Option<&PluginInfo> {
-        self.plugins.iter().find(|p| p.url == url)
-    }
-
-    /// 外掛清單（`SearchPluginManager::update`）：執行 `nova2.py --capabilities`。
-    pub fn load_plugins_task(&self) -> impl std::future::Future<Output = Result<Vec<PluginInfo>, String>> + use<> {
-        let python = self.python.clone();
-        let dir = self.dir.clone();
-        let disabled = self.disabled.clone();
-        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
-        let env = crate::net::current().search_env();
-        async move {
-            let (Some(python), Some(dir)) = (python, dir) else { return Ok(Vec::new()) };
-            let mut command = tokio::process::Command::new(&python.exe);
-            command.envs(env).args(PYTHON_FLAGS).arg(dir.join("nova2.py")).arg("--capabilities");
-            let output = run_to_end(command, PLUGIN_TIMEOUT)
-                .await?
-                .ok_or("讀取搜尋外掛花太久，已經停止；可能是某個外掛有問題，請移除最近安裝的外掛再試一次")?;
-            let xml = String::from_utf8_lossy(&output.stdout);
-            let mut plugins: Vec<PluginInfo> = parse_capabilities(&xml)
-                .into_iter()
-                .map(|(name, full_name, url, categories)| {
-                    let source =
-                        std::fs::read_to_string(dir.join("engines").join(format!("{name}.py"))).unwrap_or_default();
-                    PluginInfo {
-                        enabled: !disabled.contains(&name),
-                        version: plugin_version(&source).unwrap_or_default(),
-                        name,
-                        full_name,
-                        url,
-                        categories,
-                    }
-                })
-                .collect();
-            plugins.sort_by_key(|p| p.full_name.to_lowercase());
-            Ok(plugins)
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if let Some(source) = self.sources.iter_mut().find(|s| s.id == id) {
+            source.enabled = enabled;
         }
+        self.save()
     }
 
-    pub fn set_enabled(&mut self, name: &str, enabled: bool) -> Result<(), String> {
-        if let Some(p) = self.plugins.iter_mut().find(|p| p.name == name) {
-            p.enabled = enabled;
-        }
-        if enabled {
-            self.disabled.remove(name);
+    /// 移除來源；內建的只能停用。
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.sources.retain(|s| s.built_in || s.id != id);
+        self.save()
+    }
+
+    /// 加入 Torznab 伺服器；同一個網址已經有了就更新。`title`：伺服器自己的名稱，使用者沒有取名時用。
+    pub fn add_torznab(&mut self, name: &str, title: &str, torznab: Torznab) -> Result<String, String> {
+        let host = reqwest::Url::parse(&torznab.url).ok().and_then(|u| u.host_str().map(str::to_string));
+        let name = [name, title, host.as_deref().unwrap_or_default(), "Torznab"]
+            .into_iter()
+            .map(str::trim)
+            .find(|n| !n.is_empty())
+            .unwrap_or_default()
+            .to_string();
+        let same = |s: &&mut Source| matches!(&s.kind, SourceKind::Torznab(t) if t.url == torznab.url);
+        if let Some(source) = self.sources.iter_mut().find(same) {
+            source.name.clone_from(&name);
+            source.kind = SourceKind::Torznab(torznab);
         } else {
-            self.disabled.insert(name.to_string());
+            self.sources.push(Source {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.clone(),
+                enabled: true,
+                built_in: false,
+                kind: SourceKind::Torznab(torznab),
+            });
         }
-        match &self.dir {
-            Some(dir) => save_disabled(dir, &self.disabled).map_err(|e| format!("無法儲存外掛設定：{e}")),
-            None => Ok(()),
+        self.save().map(|()| format!("已經加入「{name}」"))
+    }
+
+    /// 匯入一份設定檔；代碼相同的換成新的。
+    pub fn import(&mut self, text: &str) -> Result<String, String> {
+        let definition = Definition::parse(text)?;
+        let name = definition.name.clone();
+        match self.sources.iter_mut().find(|s| s.id == definition.id) {
+            Some(old) if old.built_in => return Err(format!("代碼「{}」和內建的來源相同，請改用別的", definition.id)),
+            Some(old) => *old = Source::site(definition, old.enabled, false),
+            None => self.sources.push(Source::site(definition, true, false)),
+        }
+        self.save().map(|()| format!("已經匯入「{name}」"))
+    }
+
+    pub fn test_task(&self, id: &str) -> impl std::future::Future<Output = Result<String, String>> + use<> {
+        let source = self.get(id).cloned();
+        let ready = self.readiness();
+        async move {
+            ready?;
+            source.ok_or("這個來源已經移除了")?.test().await
         }
     }
 
-    /// 安裝外掛檔（`installPlugin_impl`）：同名而且版本不比較新時不安裝。回傳外掛名稱。
-    /// 安裝後要重新載入外掛清單，nova2 認不得的檔案由呼叫的人移除（`remove_failed_install`）。
-    pub fn install(&self, file_name: &str, source: &str) -> Result<String, String> {
-        let Some(engines) = self.engines_dir() else { return Err("目前的模式沒有地方放搜尋外掛".into()) };
-        let name = file_name.trim_end_matches(".py");
-        let valid = !name.is_empty()
-            && file_name.ends_with(".py")
-            && !name.starts_with('_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid {
-            return Err("外掛檔的名稱要是英文字母、數字或底線，而且以 .py 結尾".into());
-        }
-        let incoming = plugin_version(source).unwrap_or_default();
-        if let Some(existing) = self.plugins.iter().find(|p| p.name == name) {
-            if !version_newer(&incoming, &existing.version) {
-                return Err(format!("已經安裝了相同或更新的版本（{}）", existing.version));
-            }
-        }
-        clear_python_cache(self.dir.as_deref());
-        std::fs::write(engines.join(format!("{name}.py")), source).map_err(|e| format!("無法寫入外掛檔：{e}"))?;
-        Ok(name.to_string())
-    }
-
-    /// 安裝後 nova2 沒認出來的外掛：刪掉（同原版：不支援的外掛不保留）。
-    pub fn remove_failed_install(&self, name: &str) {
-        if let Some(engines) = self.engines_dir() {
-            let _ = std::fs::remove_file(engines.join(format!("{name}.py")));
-        }
-    }
-
-    /// 移除外掛（`uninstallPlugin`）：刪掉 engines/ 底下 `<名稱>.*` 的檔案。
-    pub fn uninstall(&mut self, name: &str) -> Result<(), String> {
-        let Some(engines) = self.engines_dir() else { return Ok(()) };
-        clear_python_cache(self.dir.as_deref());
-        if let Ok(entries) = std::fs::read_dir(&engines) {
-            for entry in entries.flatten() {
-                let file = entry.file_name().to_string_lossy().to_string();
-                if file.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')) {
-                    std::fs::remove_file(entry.path()).map_err(|e| format!("無法刪除外掛檔：{e}"))?;
-                }
-            }
-        }
-        self.plugins.retain(|p| p.name != name);
-        Ok(())
-    }
-
-    /// 「檢查更新」（`SearchPluginManager::checkForUpdates`）：從外掛網站的 versions.txt 找出比已安裝
-    /// 版本新的外掛。回傳（外掛名稱, 新版本）。
-    pub fn installed_versions(&self) -> Vec<(String, String)> {
-        self.plugins.iter().map(|p| (p.name.clone(), p.version.clone())).collect()
-    }
-
-    /// 開始搜尋，回傳事件的串流。中途丟掉串流（停止搜尋）會結束 Python 程序。
-    pub fn search(
-        &self,
-        plugins: Vec<String>,
-        category: String,
-        pattern: String,
-    ) -> impl Stream<Item = SearchEvent> + use<> {
-        let python = self.python.clone();
-        let dir = self.dir.clone();
-        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
-        let env = crate::net::current().search_env();
+    /// 開始搜尋，回傳事件的串流。中途丟掉串流就會停止。
+    pub fn search(&self, ids: &[String], category: String, query: String) -> impl Stream<Item = SearchEvent> + use<> {
+        let sources: Vec<Source> = self.sources.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
         iced::stream::channel(64, async move |mut output: iced::futures::channel::mpsc::Sender<SearchEvent>| {
-            let result = run_search(python, dir, env, plugins, category, pattern, &mut output).await;
-            let _ = output.send(SearchEvent::Finished(result)).await;
+            let outcome = run_search(&sources, &category, &query, &mut output).await;
+            let _ = output.send(SearchEvent::Finished(outcome)).await;
         })
     }
 
-    /// 下載不是磁力連結的結果（`SearchDownloadHandler`），回傳下載好的 .torrent 檔路徑。
+    /// 下載不是磁力連結的結果。
     pub fn download_task(
         &self,
-        plugin: String,
-        url: String,
-    ) -> impl std::future::Future<Output = Result<String, String>> + use<> {
-        let python = self.python.clone();
-        let dir = self.dir.clone();
-        // 同 qBittorrent `applyProxySettings`：全域 proxy 的「一般用途」。
-        let env = crate::net::current().search_env();
+        result: &SearchResult,
+    ) -> impl std::future::Future<Output = Result<Fetched, String>> + use<> {
+        let definition = self.get(&result.source).and_then(|s| match &s.kind {
+            SourceKind::Site(d) if d.needs_page() => Some(d.clone()),
+            _ => None,
+        });
+        let url = result.file_url.clone();
         async move {
-            let (Some(python), Some(dir)) = (python, dir) else {
-                return Err("搜尋引擎還沒準備好".to_string());
-            };
-            let mut command = tokio::process::Command::new(&python.exe);
-            command.envs(env).args(PYTHON_FLAGS).arg(dir.join("nova2dl.py")).arg(&plugin).arg(&url);
-            let output = run_to_end(command, SEARCH_TIMEOUT)
-                .await?
-                .ok_or("下載 .torrent 檔花太久，已經停止；網站可能暫時無法使用，請稍後再試")?;
-            let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let parts: Vec<&str> = line.split(' ').collect();
-            if output.status.success() && parts.len() == 2 {
-                Ok(parts[0].to_string())
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(stderr.lines().last().unwrap_or("外掛沒有回傳檔案").trim().to_string())
-            }
+            let Some(definition) = definition else { return fetch_torrent(&url).await };
+            let page = get(&url).await?;
+            let link = definition.download_link(&url, &page).ok_or("在說明頁找不到下載連結，網站可能改版了")?;
+            fetch_torrent(&link).await
         }
     }
-}
-
-/// 執行到結束；超過時間就停止程序並回傳 `None`。
-async fn run_to_end(
-    mut command: tokio::process::Command,
-    timeout: Duration,
-) -> Result<Option<std::process::Output>, String> {
-    command.stdin(Stdio::null()).kill_on_drop(true).no_console();
-    match tokio::time::timeout(timeout, command.output()).await {
-        Ok(output) => output.map(Some).map_err(|e| format!("無法執行 Python：{e}")),
-        Err(_) => Ok(None),
-    }
-}
-
-/// 讀到結束，只留最後 `MAX_STDERR` bytes。
-async fn read_tail(mut from: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
-    use tokio::io::AsyncReadExt;
-    let mut tail = Vec::new();
-    let mut buf = [0u8; 8192];
-    while let Ok(n @ 1..) = from.read(&mut buf).await {
-        tail.extend_from_slice(&buf[..n]);
-        let excess = tail.len().saturating_sub(MAX_STDERR);
-        tail.drain(..excess);
-    }
-    tail
 }
 
 async fn run_search(
-    python: Option<PythonInfo>,
-    dir: Option<PathBuf>,
-    env: Vec<(&'static str, String)>,
-    plugins: Vec<String>,
-    category: String,
-    pattern: String,
+    sources: &[Source],
+    category: &str,
+    query: &str,
     output: &mut iced::futures::channel::mpsc::Sender<SearchEvent>,
-) -> Result<(), String> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let (Some(python), Some(dir)) = (python, dir) else { return Err("搜尋引擎還沒準備好".into()) };
-    let mut child = tokio::process::Command::new(&python.exe)
-        .envs(env)
-        .args(PYTHON_FLAGS)
-        .arg(dir.join("nova2.py"))
-        .arg(plugins.join(","))
-        .arg(&category)
-        // 同原版：關鍵字以空白分開，每個詞一個參數（雙引號由 nova2 處理）。
-        .args(pattern.split(' ').filter(|w| !w.is_empty()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .no_console()
-        .spawn()
-        .map_err(|e| format!("無法執行 Python：{e}"))?;
-    let stdout = child.stdout.take().ok_or("無法讀取搜尋結果")?;
-    let stderr = child.stderr.take().ok_or("無法讀取搜尋結果")?;
-    let results = async {
-        let mut stdout = BufReader::new(stdout);
-        let mut line = Vec::new();
-        // 逐行讀位元組：外掛可能輸出不是 UTF-8 的內容，那一行有問題不影響後面的。
-        while let Ok(1..) = stdout.read_until(b'\n', &mut line).await {
-            if let Some(result) = parse_result(String::from_utf8_lossy(&line).trim_end()) {
-                let _ = output.send(SearchEvent::Results(vec![result])).await;
+) -> SearchOutcome {
+    let (sender, mut found) = tokio::sync::mpsc::unbounded_channel();
+    let mut errors: Vec<String> = Vec::new();
+    let mut any = false;
+    let mut running: FuturesUnordered<_> = sources
+        .iter()
+        .map(|source| {
+            let sender = sender.clone();
+            async move {
+                let search = source.search(query, category, |results| drop(sender.send(results)));
+                (source, search.await)
             }
-            line.clear();
-        }
-    };
-    // 錯誤輸出要同時讀：管線滿了外掛就會停下來等，搜尋永遠不會結束。
-    let run = async {
-        let ((), errors, status) = tokio::join!(results, read_tail(stderr), child.wait());
-        (errors, status)
-    };
-    let Ok((errors, status)) = tokio::time::timeout(SEARCH_TIMEOUT, run).await else {
-        // `kill_on_drop`：離開這個函式時程序就會被結束。
-        return Err("搜尋超過三分鐘還沒結束，已經停止；可以減少同時使用的外掛再試一次".into());
-    };
-    let status = status.map_err(|e| format!("搜尋程序異常結束：{e}"))?;
-    let errors = String::from_utf8_lossy(&errors);
-    if status.success() {
-        Ok(())
-    } else {
-        let last = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        Err(if last.is_empty() {
-            "搜尋外掛發生錯誤".to_string()
-        } else {
-            format!("搜尋外掛發生錯誤：{last}")
         })
-    }
-}
-
-/// 寫入 nova3 的檔案（`updateNova`）：磁碟上沒有、或內嵌的版本比較新時才寫。
-pub fn install_nova(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir.join("engines"))?;
-    for init in [dir.join("__init__.py"), dir.join("engines").join("__init__.py")] {
-        if !init.exists() {
-            std::fs::write(init, "")?;
+        .collect();
+    drop(sender);
+    let work = async {
+        loop {
+            tokio::select! {
+                Some(results) = found.recv() => {
+                    if !results.is_empty() {
+                        any = true;
+                        let _ = output.send(SearchEvent::Results(results)).await;
+                    }
+                }
+                Some((source, result)) = running.next() => {
+                    if let Err(e) = result {
+                        errors.push(format!("{}：{e}", source.name));
+                    }
+                }
+                else => break,
+            }
         }
+    };
+    if tokio::time::timeout(SEARCH_TIMEOUT, work).await.is_err() {
+        errors.push("超過三分鐘還沒結束，已經停止".into());
     }
-    for (name, bundled) in NOVA_FILES {
-        let path = dir.join(name);
-        let on_disk = std::fs::read_to_string(&path).ok();
-        let disk_version = on_disk.as_deref().and_then(plugin_version).unwrap_or_default();
-        let bundled_version = plugin_version(bundled).unwrap_or_default();
-        if on_disk.is_none() || version_newer(&bundled_version, &disk_version) {
-            std::fs::write(&path, bundled)?;
-        }
+    let text = errors.join("；");
+    match (errors.is_empty(), any || errors.len() < sources.len()) {
+        (true, _) => SearchOutcome::Done,
+        (false, true) => SearchOutcome::Partial(text),
+        (false, false) => SearchOutcome::Failed(text),
     }
-    Ok(())
-}
-
-/// 刪掉 Python 的位元組碼快取（`clearPythonCache`），避免換外掛後還執行舊的程式碼。
-fn clear_python_cache(dir: Option<&Path>) {
-    let Some(dir) = dir else { return };
-    for cache in [dir.join("__pycache__"), dir.join("engines").join("__pycache__")] {
-        let _ = std::fs::remove_dir_all(cache);
-    }
-}
-
-fn disabled_file(dir: &Path) -> PathBuf {
-    dir.join("disabled_engines.txt")
-}
-
-fn load_disabled(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_to_string(disabled_file(dir))
-        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-fn save_disabled(dir: &Path, disabled: &BTreeSet<String>) -> std::io::Result<()> {
-    let text: Vec<&str> = disabled.iter().map(String::as_str).collect();
-    std::fs::write(disabled_file(dir), text.join("\n"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 連網測試：從 qBittorrent 的外掛庫安裝 torrentscsv 外掛，用系統的 Python 真的搜尋一次，
-    /// 再檢查更新。`cargo test online_search_plugin -- --ignored --nocapture`
-    #[test]
-    #[ignore = "需要網路與 Python"]
-    fn online_search_plugin() {
-        use iced::futures::StreamExt;
-        let dir = std::env::temp_dir().join(format!("qbt-rs-online-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let mut engine = SearchEngine::new(Some(&dir));
-        let error = engine.prepare("").err();
-        assert!(error.is_none(), "{error:?}");
-        engine.readiness().expect("要有可以用的 Python");
-        let source = rt.block_on(async {
-            reqwest::get(format!("{UPDATE_URL}torrentscsv.py"))
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .text()
-                .await
-                .unwrap()
-        });
-        println!("外掛版本 {:?}", plugin_version(&source));
-        assert_eq!(engine.install("torrentscsv.py", &source).unwrap(), "torrentscsv");
-        engine.plugins = rt.block_on(engine.load_plugins_task()).unwrap();
-        let plugin = engine.plugins.iter().find(|p| p.name == "torrentscsv").expect("nova2 認得這個外掛");
-        println!("{} {} {} 分類 {:?}", plugin.full_name, plugin.url, plugin.version, plugin.categories);
-
-        let events: Vec<SearchEvent> =
-            rt.block_on(engine.search(vec!["torrentscsv".into()], "all".into(), "debian".into()).collect());
-        let mut results = Vec::new();
-        let mut finished = None;
-        for event in events {
-            match event {
-                SearchEvent::Results(r) => results.extend(r),
-                SearchEvent::Finished(r) => finished = Some(r),
-            }
-        }
-        println!("結束：{finished:?}，{} 筆結果", results.len());
-        for r in results.iter().take(5) {
-            println!(
-                "  {} | {} B | 種子 {} 下載者 {} | {} | {:?}",
-                r.name,
-                r.size,
-                r.seeders,
-                r.leechers,
-                &r.file_url[..r.file_url.len().min(60)],
-                r.pub_date
-            );
-        }
-        assert_eq!(finished, Some(Ok(())));
-        assert!(!results.is_empty());
-        assert!(results.iter().all(|r| !r.name.is_empty() && !r.file_url.is_empty()));
-        assert!(results.iter().any(|r| r.file_url.starts_with("magnet:") && r.size > 0 && r.seeders >= 0));
-        assert!(results.iter().all(|r| engine.plugin_by_site(&r.site_url).is_some()), "結果要能對回外掛");
-
-        // 檢查更新：剛裝的是最新版，不應該有要更新的外掛。
-        let versions = rt.block_on(fetch_versions()).unwrap();
-        let (updates, invalid) = parse_versions(&versions, &engine.installed_versions());
-        println!("versions.txt {} 行，格式不對 {invalid} 行，要更新：{updates:?}", versions.lines().count());
-        assert!(versions.lines().any(|l| l.starts_with("torrentscsv:")));
-        assert_eq!(invalid, 0);
-        assert!(updates.iter().all(|(name, _)| name != "torrentscsv"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 外掛寫了一大堆錯誤訊息，結果裡還有不是 UTF-8 的行：搜尋照樣結束，其他結果都收得到。
-    #[test]
-    fn noisy_plugin_does_not_hang_the_search() {
-        use iced::futures::StreamExt;
-        let dir = std::env::temp_dir().join(format!("qbt-rs-noisy-search-{}", std::process::id()));
-        let mut engine = SearchEngine::new(Some(&dir));
-        engine.prepare("").unwrap();
-        if engine.python.is_none() {
-            eprintln!("沒有 Python，略過");
-            return;
-        }
-        // 換成假的 nova2：不必有外掛，也不連網路。
-        let script = r#"
-import sys
-sys.stderr.write("x" * 1_000_000 + "\n")
-line = b"magnet:?xt=urn:btih:%s|name|1|2|3|https://site\n"
-sys.stdout.buffer.write(line % b"a" + b"\xff\xfe|bad\n" + line % b"b")
-sys.stdout.flush()
-sys.stderr.write("last line\n")
-sys.exit(1)
-"#;
-        std::fs::write(dir.join("nova3").join("nova2.py"), script).unwrap();
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let events: Vec<SearchEvent> = rt.block_on(async {
-            let search = engine.search(vec!["x".into()], "all".into(), "y".into());
-            tokio::time::timeout(Duration::from_secs(20), search.collect()).await.expect("搜尋卡住了")
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-        let found = events.iter().filter(|e| matches!(e, SearchEvent::Results(_))).count();
-        assert_eq!(found, 2);
-        let Some(SearchEvent::Finished(Err(error))) = events.last() else { panic!("要回報錯誤：{events:?}") };
-        assert!(error.contains("last line"), "{error}");
-    }
-
-    #[test]
-    fn versions_txt_finds_newer_plugins() {
-        let installed = vec![("eztv".to_string(), "1.15".to_string()), ("piratebay".to_string(), "3.3".to_string())];
-        let text = "# comment\neztv: 1.16\npiratebay: 3.3\nother: 9.9\nbroken line\nbad: x.y\n";
-        let (updates, invalid) = parse_versions(text, &installed);
-        assert_eq!(updates, vec![("eztv".to_string(), "1.16".to_string())]);
-        assert_eq!(invalid, 2);
-    }
-    use iced::futures::StreamExt;
-
-    #[test]
-    fn versions_and_python() {
-        assert_eq!(parse_python_version("Python 3.14.10\n"), Some((3, 14, 10)));
-        assert_eq!(parse_python_version("Python 3.13.0rc1"), Some((3, 13, 0)));
-        assert_eq!(parse_python_version("not python"), None);
-        assert_eq!(plugin_version("#VERSION: 1.55\nimport x"), Some("1.55".into()));
-        assert_eq!(plugin_version("# version : 2.0.1"), Some("2.0.1".into()));
-        assert_eq!(plugin_version("print('no version')"), None);
-        assert!(version_newer("1.10", "1.9"));
-        assert!(!version_newer("1.5", "1.5"));
-        assert!(version_newer("1.0", ""));
-        assert!(plugin_version(NOVA_FILES[1].1).is_some(), "內嵌的 nova2.py 有版本號");
-        // 指定了路徑就只看那一個（不會退回 PATH 上的 python3）。
-        assert_eq!(find_python("/不存在/python3"), None);
-    }
-
-    #[test]
-    fn result_lines() {
-        let r = parse_result("magnet:?xt=urn:btih:abc|Big%20Buck%20Bunny%20%E4%B8%AD%E6%96%87|1073741824|12|3|https://site.example|https://site.example/1|1700000000").unwrap();
-        assert_eq!(r.name, "Big Buck Bunny 中文");
-        assert_eq!((r.size, r.seeders, r.leechers), (1_073_741_824, 12, 3));
-        assert_eq!(r.desc_link, "https://site.example/1");
-        assert_eq!(r.pub_date, Some(1_700_000_000));
-        let r = parse_result("http://x/a.torrent|name|-1|-5|abc|https://site").unwrap();
-        assert_eq!((r.size, r.seeders, r.leechers, r.pub_date), (-1, -1, -1, None));
-        assert!(parse_result("too|few|fields").is_none());
-        assert_eq!(percent_decode("100%"), "100%");
-    }
-
-    #[test]
-    fn capabilities_xml() {
-        let xml = "<capabilities>\n  <demo>\n    <name>Demo &amp; Co</name>\n    <url>https://demo.example</url>\n    <categories>movies tv</categories>\n  </demo>\n  <other>\n    <name>Other</name>\n    <url>https://o</url>\n    <categories />\n  </other>\n</capabilities>";
-        let caps = parse_capabilities(xml);
-        assert_eq!(caps.len(), 2);
-        assert_eq!(
-            caps[0],
-            ("demo".into(), "Demo & Co".into(), "https://demo.example".into(), vec!["movies".into(), "tv".into()])
-        );
-        assert!(caps[1].3.is_empty());
-    }
-
-    /// 測試用的假外掛：印出兩筆結果，第二筆是 .torrent 網址（下載時寫出一個檔案）。
-    const FAKE_PLUGIN: &str = r#"# VERSION: 1.0
-from novaprinter import prettyPrinter
-
-
-class fake(object):
-    url = 'https://fake.example'
-    name = 'Fake Engine'
-    supported_categories = {'all': '0', 'movies': '1'}
-
-    def search(self, what, cat='all'):
-        prettyPrinter({'link': 'magnet:?xt=urn:btih:' + '1' * 40, 'name': what + ' 一', 'size': '1.5 GB',
-                       'seeds': 10, 'leech': 2, 'engine_url': self.url, 'desc_link': 'https://fake.example/1',
-                       'pub_date': 1700000000})
-        prettyPrinter({'link': 'https://fake.example/2.torrent', 'name': cat, 'size': 100,
-                       'seeds': 1, 'leech': 0, 'engine_url': self.url})
-
-    def download_torrent(self, url):
-        import tempfile
-        path = tempfile.mktemp(suffix='.torrent')
-        open(path, 'wb').write(b'd4:infod4:name1:xee')
-        print(path + ' ' + url)
-"#;
-
-    #[tokio::test]
-    async fn real_nova2_with_a_fake_plugin() {
-        let dir = std::env::temp_dir().join(format!("qbt-rs-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut engine = SearchEngine::new(Some(&dir));
-        let error = engine.prepare("").err();
-        assert!(error.is_none());
-        if engine.readiness().is_err() {
-            eprintln!("略過：這台沒有 Python {}.{} 以上的版本", MIN_PYTHON.0, MIN_PYTHON.1);
-            return;
-        }
-        assert!(dir.join("nova3/nova2.py").exists(), "nova3 檔案寫好了");
-
-        assert!(engine.install("bad name.py", FAKE_PLUGIN).is_err());
-        assert_eq!(engine.install("fake.py", FAKE_PLUGIN).unwrap(), "fake");
-        engine.plugins = engine.load_plugins_task().await.unwrap();
-        assert_eq!(engine.plugins.len(), 1);
-        let plugin = &engine.plugins[0];
-        assert_eq!((plugin.full_name.as_str(), plugin.version.as_str()), ("Fake Engine", "1.0"));
-        assert_eq!(plugin.categories, vec!["movies".to_string()]);
-        assert!(engine.install("fake.py", FAKE_PLUGIN).is_err(), "同一個版本不重裝");
-
-        let events: Vec<SearchEvent> =
-            engine.search(vec!["fake".into()], "movies".into(), "大雄 兔".into()).collect().await;
-        let results: Vec<SearchResult> = events
-            .iter()
-            .filter_map(|e| match e {
-                SearchEvent::Results(r) => Some(r.clone()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        assert!(matches!(events.last(), Some(SearchEvent::Finished(Ok(())))), "{events:?}");
-        assert_eq!(results.len(), 2);
-        // nova2 先把關鍵字做百分比編碼再交給外掛（urllib.parse.quote），外掛自己決定怎麼用。
-        assert_eq!(results[0].name, "%E5%A4%A7%E9%9B%84%20%E5%85%94 一");
-        assert_eq!(results[0].size, 1_610_612_736);
-        assert_eq!(results[1].name, "movies");
-
-        let path = engine.download_task("fake".into(), "https://fake.example/2.torrent".into()).await.unwrap();
-        assert!(std::path::Path::new(&path).exists());
-        let _ = std::fs::remove_file(path);
-
-        engine.set_enabled("fake", false).unwrap();
-        let reloaded = SearchEngine::new(Some(&dir));
-        assert!(reloaded.disabled.contains("fake"), "停用的外掛記下來了");
-        engine.uninstall("fake").unwrap();
-        assert!(!dir.join("nova3/engines/fake.py").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

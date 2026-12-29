@@ -43,7 +43,7 @@ qbt-rs/
 - 介面版面：`src/gui/**/*.ui`（Qt Designer XML，共 37 個）。
 - 可以對照翻譯的引擎無關模組：`base/rss`、`base/search`、`base/net`、`base/utils`。
 - `base/bittorrent` 跟 libtorrent 綁很深（1,275 處 `lt::`），不能直接翻，要對著 librqbit 重寫。
-- 搜尋外掛 `src/searchengine/nova3` 是 Python，直接呼叫，不用翻。
+- 搜尋外掛 `src/searchengine/nova3` 是 Python：不使用（2026-12-29 決定，程式不依賴 Python）。搜尋來源用 Rust 寫在 `app/src/search/`：Torznab 與 JSON 設定檔。
 
 ## librqbit 9 現況（2026-11-03 原始碼查證）
 - 有：DHT、PEX、LSD（BEP 14）、UDP tracker、私有 torrent、IPv6、IP 黑名單（`blocklist_url`）、uTP（實驗性，壅塞控制用 CUBIC 而非 LEDBAT）、UPnP、SOCKS、全域限速（`Limits::set_upload_bps` / `set_download_bps`）。
@@ -175,4 +175,4 @@ qbt-rs/
 4. `LibrqbitBackend`，加上 App 層的 metadata 存放（分類、標籤、時間戳，用 SQLite）。
 5. 在 rqbit fork 補功能，順序：強制重新檢查 → 佇列 → 檔案優先度 → 搬移儲存位置 → Tracker 狀態 / scrape → MSE/PE → web seed → BT v2。
    - 例外：佇列（含強制開始）做在 qbt-rs 的後端（`app/src/backend/queue.rs`），不改 fork（2026-11-17 決定）。理由：佇列是「誰該執行」的規則，librqbit 現有的暫停／執行就夠用；放在 App 層不必改動 session、續傳保存與狀態機，和上游的差異比較小，規則也能完全照 qBittorrent／libtorrent 寫測試。
-6. RSS（對照 `base/rss`）、搜尋（呼叫 nova3）。
+6. RSS（對照 `base/rss`）、搜尋（原本呼叫 nova3，2026-12-29 改成 Rust）。

@@ -20,6 +20,8 @@ librqbit = { path = "../rqbit/crates/librqbit", default-features = false, featur
 rusqlite = { version = "0.44", features = ["bundled"] }
 # 除錯用的截圖（--screenshot）存成 PNG。
 png = "0.18"
+# 搜尋來源的設定檔：用 CSS 選擇器從網頁取出結果。
+scraper = { version = "0.29", default-features = false }
 # 解壓縮 IP 地理位置資料庫（.mmdb.gz）。已經是 librqbit 的依賴（lockfile 裡有）。
 flate2 = "1"
 # RSS（里程碑 6）。這幾個 crate 與版本都已經是 librqbit 的依賴，不會多編譯一份。

@@ -92,8 +92,8 @@ pub mod size {
     /// RSS 分頁：feed 列表與文章列表的寬度（文章內容佔剩下的空間）。
     pub const RSS_FEED_LIST_WIDTH: f32 = 232.0;
     pub const RSS_ARTICLE_LIST_WIDTH: f32 = 380.0;
-    /// 搜尋外掛對話框的寬度。
-    pub const SEARCH_PLUGINS_WIDTH: f32 = 640.0;
+    /// 搜尋來源對話框的寬度。
+    pub const SEARCH_SOURCES_WIDTH: f32 = 640.0;
     /// 「製作 torrent」對話框：寬度、內容最高多高（超過就捲動）、多行輸入框的高度。
     pub const CREATOR_WIDTH: f32 = 640.0;
     pub const CREATOR_MAX_HEIGHT: f32 = 560.0;

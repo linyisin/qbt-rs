@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // 版面照 qBittorrent src/gui/search/searchwidget.ui 與 searchjobwidget.ui：上面一列是關鍵字、分類、
-// 外掛、搜尋／停止、搜尋外掛…；下面是每次搜尋的結果分頁（可以關閉），每個分頁有篩選列、
+// 來源、搜尋／停止、搜尋來源…；下面是每次搜尋的結果分頁（可以關閉），每個分頁有篩選列、
 // 結果表格（名稱、大小、種子、下載者、搜尋引擎、發布時間，點表頭排序）與「下載」「開啟說明頁」。
 // 數字欄位靠右、用等寬數字（CLAUDE.md §6）；搜尋狀態用圖示＋文字，不只靠顏色。
 
@@ -29,8 +29,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut page: Column<'_, Message> = column![top_bar(app)];
     if let Err(reason) = app.search_engine.readiness() {
         page = page.push(notice(reason));
-    } else if app.search_engine.plugins.is_empty() {
-        page = page.push(notice("還沒有安裝任何搜尋外掛。按「搜尋外掛…」從網址或本機檔案安裝。".into()));
+    } else if !app.search_engine.sources.iter().any(|s| s.enabled) {
+        page = page.push(notice("沒有啟用的搜尋來源。按「搜尋來源…」加入 Jackett、Prowlarr，或匯入設定檔。".into()));
     }
     let body: Element<'_, Message> = if app.search_page.jobs.is_empty() {
         empty()
@@ -105,17 +105,17 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                 tooltip::Position::Bottom,
             ),
             tip(
-                pick_list(app.search_plugin_choices(), Some(page.plugins.clone()), |p| msg(SearchMessage::Plugins(p)))
+                pick_list(app.search_source_choices(), Some(page.sources.clone()), |p| msg(SearchMessage::Sources(p)))
                     .text_size(size::TEXT_TABLE)
                     .font(theme::FONT_UI)
                     .width(Length::Fixed(pw))
                     .style(ps)
                     .menu_style(theme::pick_list_menu),
-                crate::platform::shortcuts("搜尋外掛（鍵盤：Ctrl+Shift+↑／↓）"),
+                crate::platform::shortcuts("搜尋來源（鍵盤：Ctrl+Shift+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
             action,
-            secondary_button("搜尋外掛…", Some(msg(SearchMessage::OpenPlugins))),
+            secondary_button("搜尋來源…", Some(msg(SearchMessage::OpenSources))),
         ]
         .spacing(size::SPACE_2)
         .align_y(Alignment::Center),
@@ -149,6 +149,7 @@ fn status_icon(job: &SearchJob) -> (Icon, IconTone) {
         JobStatus::Running => (Icon::Refresh, IconTone::Status(StatusGroup::Checking)),
         JobStatus::Finished => (Icon::Check, IconTone::Secondary),
         JobStatus::Aborted => (Icon::Pause, IconTone::Secondary),
+        JobStatus::Partial(_) => (Icon::Warning, IconTone::Status(StatusGroup::Stalled)),
         JobStatus::Failed(_) => (Icon::Warning, IconTone::Status(StatusGroup::Error)),
     }
 }
@@ -204,7 +205,7 @@ fn small_field<'a>(placeholder: &'a str, value: &'a str, on_input: fn(String) ->
 
 fn job_view(app: &App) -> Element<'_, Message> {
     let Some(job) = app.search_page.current() else { return space().into() };
-    let visible = job.visible(|s| app.search_engine_name(s));
+    let visible = job.visible();
 
     let (glyph, tone) = status_icon(job);
     let failed = matches!(job.status, JobStatus::Failed(_));
@@ -334,7 +335,7 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
     if visible.is_empty() {
         let text = match job.status {
             JobStatus::Running => "搜尋中，結果會陸續出現…",
-            _ if job.results.is_empty() => "沒有找到結果。可以換個關鍵字、分類，或改用其他外掛。",
+            _ if job.results.is_empty() => "沒有找到結果。可以換個關鍵字、分類，或改用其他來源。",
             _ => "沒有符合篩選條件的結果，可以放寬上面的篩選。",
         };
         return container(
@@ -360,7 +361,7 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
                 .align_x(Alignment::End),
             container(number(count(r.seeders))).width(Length::Fixed(72.0)).align_x(Alignment::End),
             container(number(count(r.leechers))).width(Length::Fixed(72.0)).align_x(Alignment::End),
-            container(label(app.search_engine_name(&r.site_url)))
+            container(label(ellipsize(&r.engine, 134.0, size::TEXT_TABLE, false).0.into_owned()))
                 .width(Length::Fixed(150.0))
                 .padding([0.0, size::SPACE_2]),
             container(number(format::format_timestamp(r.pub_date))).width(Length::Fixed(140.0)),
@@ -380,7 +381,7 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
     scrollable(list).height(Length::Fill).style(theme::scrollbar).into()
 }
 
-/// 分類名稱的中文（給外掛對話框用）。
+/// 分類名稱的中文（給來源對話框用）。
 pub fn categories_text(categories: &[String]) -> String {
     if categories.is_empty() {
         "—".into()
