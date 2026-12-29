@@ -18,6 +18,31 @@ $torrents = "$repo/rqbit/crates/librqbit/resources"
 $engine = '--data-dir', "$work\data", '--download-dir', "$work\downloads", '--no-dht', '--no-upnp', '--no-lsd'
 New-Item -ItemType Directory -Force $out, "$work\downloads" | Out-Null
 
+# Finds the window by its title: MainWindowHandle can also be winit's invisible helper window, which has none.
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Windows {
+    delegate bool Callback(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    public static IntPtr Of(int process) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, _) => {
+            uint owner; var title = new StringBuilder(200);
+            GetWindowThreadProcessId(window, out owner);
+            GetWindowText(window, title, title.Capacity);
+            if (owner == process && IsWindowVisible(window) && title.ToString().Contains("qbt-rs")) found = window;
+            return found == IntPtr.Zero;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static void Close(int process) { PostMessage(Of(process), 0x10, IntPtr.Zero, IntPtr.Zero); }
+}
+'@
+
 function Check($what, $ok) {
     if ($ok) { Write-Host "ok: $what"; return }
     Get-Content "$work\data\logs\*.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-Object -Last 15 | Write-Host
@@ -37,7 +62,7 @@ function HasWindow($process, $wanted) {
     for ($i = 0; $i -lt 20; $i++) {
         $process.Refresh()
         if ($process.HasExited) { return $false }
-        if (($process.MainWindowHandle -ne 0) -eq $wanted) { return $true }
+        if (([Windows]::Of($process.Id) -ne [IntPtr]::Zero) -eq $wanted) { return $true }
         Start-Sleep 1
     }
     return $false
@@ -62,7 +87,17 @@ Check 'the program has an icon and a version' ((Get-Item $installed).VersionInfo
 Run 'window with sample data' @('--seed', '1', '--screenshot', "$out\windows.png")
 Check 'screenshot' ((Get-Item "$out\windows.png").Length -gt 0)
 
-Run 'engine' ($engine + '--screenshot', "$out\windows-engine.png")
+# It should end about a second after the screenshot. If it doesn't, show what every thread is doing.
+$p = Start-Process $installed -ArgumentList ($engine + '--screenshot', "$out\windows-engine.png") -PassThru -NoNewWindow
+$null = $p.Handle
+for ($i = 0; $i -lt 60 -and -not (Test-Path "$out\windows-engine.png"); $i++) { Start-Sleep 1 }
+$cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+if (-not $p.WaitForExit(4000) -and (Test-Path $cdb)) {
+    & $cdb -p $p.Id -c '~*k 40; qd' | Out-File "$out\threads.txt" -Encoding utf8
+    Get-Content "$out\threads.txt" | Select-String 'qbt_rs!|Id: ' | Select-Object -First 150 | Write-Host
+}
+Check 'engine ends' ($p.WaitForExit(30000))
+Check "engine succeeds (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
 # Add without a dialog, and don't start.
 @'
 import sqlite3, sys
@@ -81,7 +116,7 @@ Check 'the first one is still running' (-not $first.HasExited)
 
 # Closing the window leaves it in the notification area; starting it again brings the window back.
 Check 'there is a window' (HasWindow $first $true)
-$null = $first.CloseMainWindow()
+[Windows]::Close($first.Id)
 Check 'the window closes, qbt-rs keeps running' (HasWindow $first $false)
 Run 'starting it again' $engine
 Check 'the window is back' (HasWindow $first $true)

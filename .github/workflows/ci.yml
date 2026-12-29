@@ -45,11 +45,6 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: 測試
-        run: cargo test --locked
-      - name: THIRD_PARTY_LICENSES.md 是最新的
-        if: runner.os == 'Linux'
-        run: cargo run --locked -p third-party-licenses -- --check
       # 單元測試碰不到的部分：真的安裝、開視窗、從系統開啟 torrent、結束、移除。
       # （cargo test 只建置測試用的執行檔。）
       - name: 建置
@@ -61,6 +56,11 @@ jobs:
       - name: 實際執行（macOS）
         if: runner.os == 'macOS'
         run: ./packaging/macos/smoke-test.sh target/debug/qbt-rs
+      - name: 測試
+        run: cargo test --locked
+      - name: THIRD_PARTY_LICENSES.md 是最新的
+        if: runner.os == 'Linux'
+        run: cargo run --locked -p third-party-licenses -- --check
       - name: 保存截圖與紀錄
         if: always() && runner.os != 'Linux'
         uses: actions/upload-artifact@v4
