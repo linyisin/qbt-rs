@@ -432,28 +432,11 @@ mod tests {
 
     #[test]
     fn existing_files_become_absolute() {
-        let dir = temp("abs");
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let file = dir.0.join("a.torrent");
-        std::fs::write(&file, b"x").unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        let relative = pathdiff(&file, &cwd);
-        let out = absolute_sources(&[relative, "magnet:?xt=urn:btih:abc".into(), "不存在.torrent".into()]);
-        assert_eq!(Path::new(&out[0]).canonicalize().unwrap(), file.canonicalize().unwrap());
-        assert!(Path::new(&out[0]).is_absolute());
+        // cargo 在套件的資料夾裡執行測試。
+        let out = absolute_sources(&["Cargo.toml".into(), "magnet:?xt=urn:btih:abc".into(), "不存在.torrent".into()]);
+        assert_eq!(Path::new(&out[0]), Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
         assert_eq!(out[1], "magnet:?xt=urn:btih:abc", "磁力連結照原樣");
         assert_eq!(out[2], "不存在.torrent", "不存在的照原樣（同 cmdoptions.cpp）");
-    }
-
-    /// 從 `base` 到 `path` 的相對路徑（測試用的簡單版本：用很多個 ..）。
-    fn pathdiff(path: &Path, base: &Path) -> String {
-        let ups = base.components().count() - 1;
-        let mut rel = PathBuf::new();
-        for _ in 0..ups {
-            rel.push("..");
-        }
-        rel.extend(path.components().filter(|c| matches!(c, std::path::Component::Normal(_))));
-        rel.display().to_string()
     }
 
     #[test]
