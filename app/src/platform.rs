@@ -91,6 +91,26 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
     }
 }
 
+/// 叫醒事件迴圈用的函式；要在主執行緒呼叫，拿到的函式可以在別的執行緒用。
+///
+/// winit 0.30 在 Windows 上有個問題：在「準備等待」的那一步要求結束時，它不會檢查就開始等下一個視窗訊息
+/// （`wait_for_messages`）。視窗都關掉之後不會再有訊息，程式就一直留在背景。送一個空訊息它就會醒來結束。
+pub fn event_loop_waker() -> impl Fn() + Send + 'static {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
+        // SAFETY: 沒有參數。
+        let main_thread = unsafe { GetCurrentThreadId() };
+        move || {
+            // SAFETY: 沒有指標參數；執行緒已經結束時只會失敗。
+            unsafe { PostThreadMessageW(main_thread, WM_NULL, 0, 0) };
+        }
+    }
+    #[cfg(not(windows))]
+    || {}
+}
+
 /// 執行外部程式時不要跳出黑色的主控台視窗（只有 Windows 會）。
 pub trait NoConsole {
     fn no_console(&mut self) -> &mut Self;

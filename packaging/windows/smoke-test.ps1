@@ -92,11 +92,12 @@ $p = Start-Process $installed -ArgumentList ($engine + '--screenshot', "$out\win
 $null = $p.Handle
 for ($i = 0; $i -lt 60 -and -not (Test-Path "$out\windows-engine.png"); $i++) { Start-Sleep 1 }
 $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-if (-not $p.WaitForExit(4000) -and (Test-Path $cdb)) {
+$quick = $p.WaitForExit(4000)
+if (-not $quick -and (Test-Path $cdb)) {
     & $cdb -p $p.Id -c '~*k 40; qd' | Out-File "$out\threads.txt" -Encoding utf8
     Get-Content "$out\threads.txt" | Select-String 'qbt_rs!|Id: ' | Select-Object -First 150 | Write-Host
 }
-Check 'engine ends' ($p.WaitForExit(30000))
+Check 'engine ends by itself' $quick
 Check "engine succeeds (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
 # Add without a dialog, and don't start.
 @'

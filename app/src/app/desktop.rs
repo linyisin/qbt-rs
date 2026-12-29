@@ -161,10 +161,14 @@ impl App {
     pub(super) fn exit_now(&mut self) -> Task<Message> {
         crate::log::log_msg("qbt-rs 已經可以結束", crate::log::MsgType::Info);
         crate::file_logger::flush();
-        // 沒有要保存的東西了，不讓還沒收尾的背景工作（例如等網路回應）把程式留在背景。
         if !cfg!(test) {
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(5));
+            let wake = crate::platform::event_loop_waker();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    wake();
+                }
+                // 沒有要保存的東西了，不讓還沒收尾的背景工作（例如等網路回應）把程式留在背景。
                 eprintln!("qbt-rs：背景工作沒有在 5 秒內收尾，直接結束");
                 std::process::exit(0);
             });
