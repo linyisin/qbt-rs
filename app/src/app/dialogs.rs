@@ -630,16 +630,8 @@ impl App {
     }
 
     fn submit_add_trackers(&mut self, id: &TorrentId, text: &str) -> Result<(), BackendError> {
-        // 一行一個；空行在 qBittorrent 是分層級，引擎不分層級，這裡略過。
-        let urls: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-        if urls.is_empty() {
-            Err(BackendError::new("沒有輸入 tracker", "請一行輸入一個 tracker 網址"))
-        } else {
-            match urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>() {
-                Err(e) => Err(e),
-                Ok(urls) => self.backend.execute(Command::AddTrackers { id: id.clone(), urls }),
-            }
-        }
+        let trackers = crate::backend::trackers::parse_input(text)?;
+        self.backend.execute(Command::AddTrackers { id: id.clone(), trackers })
     }
 
     fn submit_add_peers(&mut self, id: &TorrentId, text: &str) -> Result<(), BackendError> {

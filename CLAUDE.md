@@ -50,7 +50,7 @@ qbt-rs/
 - 狀態只有 `TorrentStatsState::{Initializing, Live, Paused, Error}`，qBittorrent 的 19 種要在 App 層推算。
 - `PeerStats` 只有 counters、state、conn_kind、client_name，沒有每個 peer 的進度。
 - 檔案只有 `included: bool`，沒有優先度。
-- Tracker 只存 URL，沒有狀態；scrape 沒實作。
+- Tracker 只存 URL，沒有狀態；scrape 沒實作。（fork 已補上狀態、scrape 與分層：`TrackerStatuses`、`TrackerList`。）
 - 沒有：加密連線（MSE/PE）、純 BT v2（只處理 hybrid 的 v1 相容層）、web seed、佇列、強制重新檢查、搬移儲存位置、超級做種、NAT-PMP、Fast extension。
 - 公開路徑：`librqbit::{TorrentStats, TorrentStatsState}`；`LiveStats.download_speed.mbps`。
 
@@ -73,6 +73,8 @@ qbt-rs/
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
 - 下載的資料經過 fork 的 `piece_writer.rs`：邊收邊算雜湊，累積到 1 MiB 或 piece 完成才寫，不讀回來檢查（2026-12-29）。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
+- tracker 清單一律用 fork 的 `TrackerList`（順序與層級，BEP 12），文字用 `backend/trackers.rs` 轉換（空行分隔層級）；不要改回 `HashSet<Url>`。誰該宣告由 `tracker_comms/src/tracker_tiers.rs` 的 `plan()` 決定，改規則先改它的測試表（2026-12-29）。
+- `--seed`／`--backend mock` 不能和 `--data-dir`、`--no-dht` 等引擎選項一起用（程式會拒絕）：以前後面的選項會默默換回真的引擎，截圖時就連上網路、請路由器開連接埠（2026-12-29）。
 - 不要新增定期寫入硬碟的東西；真的需要時，沒有變動就不寫，間隔以分鐘計。
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 

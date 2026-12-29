@@ -106,6 +106,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             options.add.extend(args.by_ref().map(|a| local_source(&a)));
             break;
         }
+        // 不能默默換回真的引擎：它會連上網路，也會請路由器開連接埠。
+        let engine_only = ["--download-dir", "--data-dir", "--port", "--no-upnp", "--no-dht", "--no-lsd"];
+        if options.backend == BackendChoice::Mock && engine_only.contains(&flag.as_str()) {
+            return Err(format!("假資料（--seed、--mock-count、--backend mock）用不到 {flag}，請拿掉其中一個"));
+        }
         let mut value = || args.next().ok_or_else(|| format!("{flag} 後面少了參數值，請參考 --help"));
         match flag.as_str() {
             "--backend" => {
@@ -235,7 +240,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "locked" => StartDialog::Locked,
                     "merge-trackers" => StartDialog::MergeTrackers,
                     "confirm-recheck" => StartDialog::ConfirmRecheck,
-                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、add-file、remove、settings、about、rss-downloader、search-sources、creator、share-limits、category、torrent-options、statistics、auto-confirm、lock-password、locked、merge-trackers 或 confirm-recheck")),
+                    "add-trackers" => StartDialog::AddTrackers,
+                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、add-file、remove、settings、about、rss-downloader、search-sources、creator、share-limits、category、torrent-options、statistics、auto-confirm、lock-password、locked、merge-trackers、confirm-recheck 或 add-trackers")),
                 });
             }
             "--settings-page" => {
@@ -526,6 +532,9 @@ mod tests {
         assert_eq!(config.data_dir, PathBuf::from("/tmp/data"));
         assert_eq!(config.listen_port, Some(51413));
         assert_eq!(parse(&["--backend", "mock"]).unwrap().unwrap().backend, BackendChoice::Mock);
+        for engine_only in [&["--seed", "7", "--data-dir", "x"][..], &["--backend", "mock", "--no-dht"]] {
+            assert!(parse(engine_only).unwrap_err().contains("假資料"), "不能默默換成真的引擎");
+        }
     }
 
     #[test]

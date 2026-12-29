@@ -23,10 +23,14 @@ fn download_settings_round_trip_through_settings() {
     assert!(!d.merge_trackers && d.confirm_merge_trackers, "同 qBittorrent：不合併 tracker、手動加入時詢問");
     assert_eq!(d.disk_options(), librqbit::storage::DiskOptions::default());
     assert!(!d.recheck_on_completion, "同 qBittorrent：完成時不重新檢查");
+    assert!(!d.announce_all_trackers && d.announce_all_tiers, "同 qBittorrent：每一層用一個 tracker");
+    assert_eq!(d.announce_rules(), librqbit::AnnounceRules::default());
     assert_eq!(d.torrent_file_size_limit(), 100 * 1024 * 1024, "同 qBittorrent：100 MiB");
     let changed = DownloadSettings {
         save_path: "/資料".into(),
         recheck_on_completion: true,
+        announce_all_trackers: true,
+        announce_all_tiers: false,
         torrent_file_size_limit_mib: 7,
         preallocate: true,
         append_extension: true,

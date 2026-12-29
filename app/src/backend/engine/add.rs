@@ -166,7 +166,8 @@ impl Shared {
             merge_trackers_on_duplicate: merge,
             torrent_file_size_limit: Some(size_limit),
             save_path,
-            trackers: (!extra_trackers.is_empty()).then_some(extra_trackers),
+            trackers: Some(extra_trackers.urls().map(|u| u.to_string()).collect()),
+            tracker_tiers: Some(extra_trackers.iter().map(|t| t.tier).collect()),
             excluded_file_names,
             only_files: request.only_files.clone(),
             // 同 qBittorrent：資料夾裡已經有的檔案先檢查，能用的部分就不必重新下載。
@@ -242,9 +243,8 @@ impl Shared {
                 if merge && !private {
                     // 合併後的 tracker 清單記進資料庫（重新啟動時照這份設定）。
                     let hash = handle.info_hash().as_string();
-                    let list: Vec<String> = handle.trackers().iter().map(std::string::ToString::to_string).collect();
                     if let Some(meta) = state.meta.get_mut(&hash) {
-                        meta.trackers = Some(list);
+                        meta.trackers = Some(handle.trackers());
                         state.save_meta(&hash);
                     }
                     return Ok(());

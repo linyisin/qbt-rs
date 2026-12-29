@@ -62,7 +62,6 @@ use crate::model::{
     TorrentId, TorrentSnapshot, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
 };
 
-pub(crate) use commands::edit_tracker_in;
 pub use config::EngineConfig;
 use {config::*, errors::*, session::*, settings::*, snapshot::*, state::*};
 
@@ -182,9 +181,9 @@ impl LibrqbitBackend {
         let previously_uploaded = setting("alltime_ul").unwrap_or(0);
         let previously_downloaded = setting("alltime_dl").unwrap_or(0);
         let downloads = load_download_settings(store.as_ref(), &config.download_dir);
-        let disk = downloads.disk_options();
+        let downloads_at_start = downloads.clone();
         let trackers_from_url = std::fs::read_to_string(config.data_dir.join(TRACKERS_FROM_URL_FILE))
-            .map(|text| parse_tracker_list(&text))
+            .map(|text| crate::backend::trackers::parse(&text))
             .unwrap_or_default();
         // 這次啟動實際用的：命令列的 --no-upnp／--no-dht／--no-lsd 優先。
         let net = effective_connection(&config, &connection);
@@ -272,7 +271,7 @@ impl LibrqbitBackend {
             match create_session_retrying(
                 &task.config,
                 &net,
-                disk,
+                &downloads_at_start,
                 port,
                 attempts,
                 random_port,

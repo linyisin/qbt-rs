@@ -92,7 +92,6 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **詢問**：從新增對話框加入時，「Torrent 已經存在」對話框問要不要合併；預設按鈕（Enter）跟著「合併 tracker」設定；私人 torrent 只告知不能合併。
   - **匯出 .torrent**：torrent 列表右鍵選單最後一項「匯出 .torrent…」（要有 metadata），輸入資料夾後每個選取的 torrent 存成「名稱.torrent」，已經有同名的加「 (1)」「 (2)」…；名稱裡不能當檔名的字元換成「_」（`toValidFileName`）。內容是目前的 tracker 與 web seed（同 qBittorrent，不一定和原本的檔案相同），info 原封不動，所以雜湊值相同。失敗的寫進執行紀錄。
   - **fork**：`AddTorrentOptions::merge_trackers_on_duplicate`、`Session::merge_trackers_into`、`ManagedTorrent::export_torrent_bytes`；加入時先找重複的 torrent（原本磁力連結要先向 peer 拿完 metadata 才發現重複）。
-  - **和 qBittorrent 不同**：tracker 沒有分層（tier），匯出時每個 tracker 自成一層。
   - **測試**：fork（不連網路：先認出重複、合併與不合併、自訂 tracker 不合併、私人不合併、匯出後雜湊值相同、tracker 與 web seed）；App 的引擎整合（預設不合併的說明、詢問、回答「是」後合併並記進資料庫、執行紀錄、匯出與同名檔案、資料夾不存在）、詢問框（Enter 的預設按鈕、否、私人）、設定保存與表單。截圖確認過深淺色主題（`--dialog merge-trackers`）。
 - [x] **預先配置、.!qB 副檔名、.unwanted 資料夾**（2026-12-26；對照 qBittorrent「選項 → 下載」的 `checkPreallocateAll`、`checkAppendqB`、`checkUnwantedFolder`，`TorrentImpl::makeActualPath`、`handleFileCompleted`、`manageActualFilePaths`）：
   - **設定**：「設定 → 下載 → 磁碟上的檔案」三個選項，預設都關閉（同 qBittorrent）。存在資料庫的設定（`preallocation`、`append_extension`、`unwanted_folder`），啟動時交給引擎（`SessionOptions::disk`）。
@@ -161,7 +160,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **新增 tracker**：一行一個，也可以輸入網址下載 µTorrent 相容的清單（用「一般用途」的 proxy 設定），接在現有內容後面。只接受 http://、https://、udp://（引擎支援的），已經有的不重複加入。**編輯**：新網址已經在清單裡時不改（同 qBittorrent）。
   - **引擎**：fork 新增 `Session::set_trackers`、`reannounce_trackers` 與 `ManagedTorrent::trackers`。執行中新增的 tracker 馬上開始宣告（原本沒有 tracker 的 torrent 也會另外開始），移除的在下一次宣告前停止、馬上從清單消失；重新宣告可以只針對選取的 tracker。
   - **保存**：librqbit 重新啟動時用 torrent 檔裡的 tracker，所以改過的清單存在 SQLite（資料庫第 9 版），啟動後再設定一次（同 HTTP 來源）。改動也寫進執行紀錄。
-  - **和 qBittorrent 不同**：引擎不分層級（qBittorrent 用空行分層級），新增的都在同一層；沒有 DHT／PeX／LSD 那三列。重新啟動後，原本 torrent 檔裡、已經被移除的 tracker 在改回清單前可能先宣告一次。
+  - **和 qBittorrent 不同**：沒有 DHT／PeX／LSD 那三列。（層級在 2026-12-29 補上，見下面「tracker 分層」。）
   - **測試**：fork 的 `tests/e2e_edit_trackers.rs`（本機假 tracker：執行中新增並靠它下載完成、再新增一個、只對選取的重新宣告、移除後不再宣告、加回來）；引擎整合（新增、格式錯誤、編輯成重複的、移除，重新啟動後還是改過的清單）；App 的選取、鍵盤、選單內容（停止時沒有重新宣告）、F2 編輯、Delete 移除、新增對話框的驗證與下載清單。截圖確認過深淺色主題。
 - [x] **保存介面設定**（2026-11-26；對照 qBittorrent 存在 qBittorrent.ini 的介面設定）：原本主題、單位、工具列等每次啟動都回到預設，現在存在資料資料夾的 `ui.json`（`ui_state.rs`），下次啟動還原。
   - **保存的項目**：主題、大小單位、減少動態效果、工具列／狀態列／篩選側欄／詳細面板的顯示、關閉視窗縮到通知區域、執行紀錄的「顯示」與訊息類型、列表的欄寬與顯示的欄、排序（主要與次要）、列表與詳細面板的比例、詳細面板的分頁、視窗大小、記錄檔的設定（2026-12-01）、在標題列顯示速度與鎖定密碼（2026-12-02）。
@@ -319,6 +318,14 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **做法**：`backend/category_paths.rs` 只算路徑；`backend/engine/moves.rs` 每次輪詢時才開始搬（使用者指定位置的也是，以前正在檢查時會被拒絕），正在檢查或搬移的先等，目的地又變了就搬完再搬一次。移除 torrent 時不再開始搬，正在搬的等搬完才移除。目的地有同名的檔案時不覆蓋、不搬，並說明原因。
   - **和 qBittorrent 不同**：改路徑時只處理算出來的位置真的會變的 torrent，包含子分類（qBittorrent 只看分類填的是不是絕對路徑，也不處理子分類）；開關「未完成的 torrent 放在另一個路徑」也照同一個選項決定（qBittorrent 一律搬）。還沒下載完、放在另一個路徑的 torrent 用「搬移儲存位置」時只改完成後要去的地方（同 qBittorrent `setSavePath`；以前會把未完成的檔案搬過去，完成後又搬回原本的儲存路徑）。
   - **測試**：路徑規則與受影響範圍的表；真的引擎與真的檔案的 9 個整合測試，每一步都檢查檔案實際在哪裡而且只有一份；介面流程。**沒有實測**：跨磁碟搬移很大的檔案。
+- **tracker 分層（2026-12-29，BEP 12）**：對照 libtorrent `torrent::announce_with_tracker`、`tracker_list.cpp`，與 qBittorrent `trackerentry.cpp`、`trackerlistwidget.cpp`。
+  - **規則**（預設同 qBittorrent）：每一層用一個 tracker，失敗時馬上換同一層的下一個；能用的排到那一層最前面，之後不再打擾失敗的。整層都失敗時各自照退避時間重試。「設定 → 進階」可以改成向同一層的所有 tracker 宣告，或只用第一個能用的層級，從下次宣告開始生效。對選取的 tracker 強制重新宣告時不管層級。
+  - **引擎**：清單從沒有順序的集合改成 `TrackerList`（順序與層級）。每個 torrent 一個排程（`tracker_comms.rs` 的 `Schedule`），由純函式 `tracker_tiers::plan` 決定現在要向誰宣告、下次什麼時候，取代原本每個 tracker 一個迴圈。磁力連結的 tracker 每個自成一層（同 libtorrent）。
+  - **介面**：右鍵選單「往上移一層」「往下移一層」（qBittorrent 是清單旁邊的兩個按鈕）；新增 tracker、自動新增的清單用空行分隔層級，接在現有的層級之後；還沒用到的 tracker 會說明是備用的。
+  - **保存與升級**：層級存進續傳資料與資料庫（第 12 版），匯出的 .torrent 也有。以前不分層、每個都宣告，所以改過的清單、「自動新增」的清單（沒有用空行分過的）與磁力連結產生的 torrent，升級後每個 tracker 自成一層，行為不變；.torrent 檔本來就有的層級照檔案。
+  - **和 qBittorrent 不同**：私人 torrent 一次只用一個 tracker，失敗才換下一個（BEP 27；qBittorrent 每一層都宣告）。換 tracker 時不中斷原本的 peer（BEP 27 要求中斷，libtorrent 也沒有做）。
+  - **順便修正**：私人 torrent 只會用第一個 tracker，它失敗就沒有別的可用；自動新增的 tracker 重新啟動後會消失；移除的 tracker 重新啟動後可能再宣告一次；檢查途中替沒有 tracker 的 torrent 加上 tracker，要停止再開始才會用到；有 tracker 的 session 沒有呼叫 `stop()` 就無法釋放。
+  - **測試**：規則的表（純函式）、排程、假 tracker 的端對端測試（換手、私人、換層、檢查途中新增、重新啟動、匯出）；和 libtorrent 2.1.1 互傳 8 個情境全部通過，傳輸速度與之前相同。**沒有實測**：公開網路上的 tracker。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。

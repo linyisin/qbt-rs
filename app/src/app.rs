@@ -540,6 +540,12 @@ impl App {
                 StartDialog::LockPassword => {
                     Some(Dialog::LockPassword { password: "密".into(), then_lock: true, show: false })
                 }
+                StartDialog::AddTrackers => app.current().map(|t| t.id.clone()).map(|id| Dialog::AddTrackers {
+                    id,
+                    text: creator::EditorText::default(),
+                    list_url: String::new(),
+                    downloading: false,
+                }),
                 StartDialog::ConfirmRecheck => {
                     Some(Dialog::ConfirmRecheck { ids: app.order.iter().take(3).cloned().collect() })
                 }

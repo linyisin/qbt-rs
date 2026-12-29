@@ -368,7 +368,7 @@ fn duplicate_add_merges_trackers_and_export() {
     });
     let trackers = |backend: &LibrqbitBackend| -> Vec<String> {
         let (_, handle) = backend.handle(&id).unwrap();
-        handle.trackers().iter().map(std::string::ToString::to_string).collect()
+        handle.trackers().urls().map(std::string::ToString::to_string).collect()
     };
     let magnet = AddSource::Url(format!("magnet:?xt=urn:btih:{hash}&tr=http%3A%2F%2Fb.invalid%2Fannounce"));
     let error =
@@ -802,8 +802,11 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
     let a = "udp://a.example.invalid:6969/announce".to_string();
     let b = "http://b.example.invalid/announce".to_string();
     let c = "https://c.example.invalid/announce".to_string();
-    backend.execute(Command::AddTrackers { id: id.clone(), urls: vec![a.clone(), b.clone()] }).unwrap();
-    assert!(backend.execute(Command::AddTrackers { id: id.clone(), urls: vec!["ftp://x/announce".into()] }).is_err());
+    let list = crate::backend::trackers::parse;
+    let add = |trackers| backend.execute(Command::AddTrackers { id: id.clone(), trackers });
+    add(list(&a)).unwrap();
+    // 接在現有的層級之後；下面改了網址，層級不變。
+    add(list(&format!("{b}\n\nhttp://d.example.invalid/x"))).unwrap();
     assert!(
         backend
             .execute(Command::EditTracker { id: id.clone(), old: b.clone(), new: a.clone() })
@@ -813,17 +816,19 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
         "改成已經有的網址"
     );
     backend.execute(Command::EditTracker { id: id.clone(), old: b, new: c.clone() }).unwrap();
-    backend.execute(Command::RemoveTrackers { id: id.clone(), urls: vec![a] }).unwrap();
-    let engine_trackers = |backend: &LibrqbitBackend| -> Vec<String> {
-        backend
-            .handle(&id)
-            .map(|(_, h)| h.trackers().iter().map(std::string::ToString::to_string).collect())
-            .unwrap_or_default()
+    let engine_trackers = |backend: &LibrqbitBackend| {
+        backend.handle(&id).map(|(_, h)| crate::backend::trackers::to_text(&h.trackers())).unwrap_or_default()
     };
-    assert_eq!(engine_trackers(&backend), vec![c.clone()]);
+    assert_eq!(engine_trackers(&backend), format!("{a}\n\n{c}\n\nhttp://d.example.invalid/x\n"));
+    backend.execute(Command::MoveTrackers { id: id.clone(), urls: vec![c.clone()], up: false }).unwrap();
+    backend.execute(Command::RemoveTrackers { id: id.clone(), urls: vec![a] }).unwrap();
+    // c 移到 d 那一層；移除 a 之後最上面的一層是空的。
+    let edited = format!("\n\n{c}\nhttp://d.example.invalid/x\n");
+    assert_eq!(engine_trackers(&backend), edited);
     wait_for("Tracker 分頁顯示新的清單", 10, || {
-        snapshot(&backend, &id)
-            .filter(|t| t.trackers.iter().map(|e| e.url.clone()).collect::<Vec<_>>() == vec![c.clone()])
+        snapshot(&backend, &id).filter(|t| {
+            t.trackers.iter().map(|e| (e.url.as_str(), e.tier)).eq([(c.as_str(), 2), ("http://d.example.invalid/x", 2)])
+        })
     });
     backend.execute(Command::ReannounceTrackers { id: id.clone(), urls: vec![c.clone()] }).unwrap();
 
@@ -856,9 +861,7 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
         20,
         || snapshot(&backend, &id).filter(|t| t.stopped == was_stopped),
     );
-    wait_for("重新啟動後 tracker 清單是改過的", 20, || {
-        (engine_trackers(&backend) == vec![c.clone()]).then_some(())
-    });
+    wait_for("重新啟動後 tracker 清單是改過的", 20, || (engine_trackers(&backend) == edited).then_some(()));
     piece_order(&backend, "重新啟動後依順序下載還在");
     assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
     assert_eq!(backend.encryption(), Some(EncryptionMode::Require), "加密模式的設定也要保存");

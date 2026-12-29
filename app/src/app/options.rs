@@ -140,6 +140,7 @@ pub enum StartDialog {
     MergeTrackers,
     /// 「確認重新檢查」（截圖用）。
     ConfirmRecheck,
+    AddTrackers,
 }
 
 impl Default for Options {

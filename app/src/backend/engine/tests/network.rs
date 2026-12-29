@@ -123,12 +123,15 @@ fn auto_trackers_are_added_to_new_downloads() {
         }))
         .unwrap();
     let t = wait_for("新增", 30, || backend.poll(0).changed.into_iter().find(|t| t.name == "清單測試.bin"));
-    let mut urls: Vec<String> = t.trackers.iter().map(|e| e.url.clone()).collect();
-    urls.sort();
+    let trackers: Vec<(&str, u32)> = t.trackers.iter().map(|e| (e.url.as_str(), e.tier)).collect();
     assert_eq!(
-        urls,
-        vec!["http://a.example/announce", "udp://b.example:1337/announce", "udp://from-url.example:6969/announce"],
-        "設定的清單與網址下載的清單都加上，重複的只加一次"
+        trackers,
+        [
+            ("http://a.example/announce", 0),
+            ("udp://b.example:1337/announce", 1),
+            ("udp://from-url.example:6969/announce", 2)
+        ],
+        "設定的清單與網址下載的清單都加上，各自的層級接在前面的之後，重複的只加一次"
     );
     assert_eq!(backend.auto_trackers(), Some(auto));
 
@@ -325,7 +328,7 @@ fn random_port_retries_when_taken() {
     let result = rt.block_on(create_session_retrying(
         &config,
         &net,
-        Default::default(),
+        &DownloadSettings::with_save_path(&config.download_dir.display().to_string()),
         taken,
         RANDOM_PORT_ATTEMPTS,
         || {
@@ -343,7 +346,7 @@ fn random_port_retries_when_taken() {
     let once = rt.block_on(create_session_retrying(
         &config,
         &net,
-        Default::default(),
+        &DownloadSettings::with_save_path(&config.download_dir.display().to_string()),
         taken,
         1,
         || unreachable!(),
@@ -376,7 +379,8 @@ fn tracker_status_comes_from_announce_and_scrape() {
         let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
         let options = librqbit::CreateTorrentOptions {
             name: None,
-            trackers: vec![ok.clone(), fail.clone()],
+            // 同一層：先用拒絕的，再換下一個。
+            trackers: vec![fail.clone(), ok.clone()],
             piece_length: Some(16 * 1024),
         };
         librqbit::create_torrent(&file, options, &spawner).await.unwrap()

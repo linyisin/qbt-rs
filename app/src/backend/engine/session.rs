@@ -33,7 +33,7 @@ pub(super) const RANDOM_PORT_ATTEMPTS: usize = 5;
 pub(super) async fn create_session_retrying(
     config: &EngineConfig,
     net: &ConnectionSettings,
-    disk: librqbit::storage::DiskOptions,
+    downloads: &DownloadSettings,
     mut port: u16,
     attempts: usize,
     mut pick: impl FnMut() -> u16,
@@ -42,7 +42,7 @@ pub(super) async fn create_session_retrying(
 ) -> Result<(Arc<Session>, u16), BackendError> {
     let mut tried = 1;
     loop {
-        match create_session(config, net, disk, port, protocol, encryption).await {
+        match create_session(config, net, downloads, port, protocol, encryption).await {
             Ok(session) => return Ok((session, port)),
             Err(error) if tried >= attempts => return Err(error),
             Err(error) => {
@@ -57,7 +57,7 @@ pub(super) async fn create_session_retrying(
 pub(super) async fn create_session(
     config: &EngineConfig,
     net: &ConnectionSettings,
-    disk: librqbit::storage::DiskOptions,
+    downloads: &DownloadSettings,
     port: u16,
     protocol: PeerProtocol,
     encryption: EncryptionMode,
@@ -104,7 +104,8 @@ pub(super) async fn create_session(
         disable_pex: !net.pex,
         anonymous_mode: net.anonymous,
         // .!qB 副檔名、.unwanted 資料夾、預先配置（「選項 → 下載」）。
-        disk,
+        disk: downloads.disk_options(),
+        announce_rules: downloads.announce_rules(),
         concurrent_init_limit: Some(net.max_checking.max(1) as usize),
         connect: Some(librqbit::ConnectionOptions {
             encryption: encryption_policy(encryption),

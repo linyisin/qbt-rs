@@ -10,6 +10,10 @@ pub enum TrackerCommand {
     Edit,
     Remove,
     Copy,
+    /// 往上（先用）或往下移一層。
+    MoveTier {
+        up: bool,
+    },
     ReannounceSelected,
     ReannounceAll,
 }

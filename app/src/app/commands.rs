@@ -58,6 +58,11 @@ impl App {
                     return iced::clipboard::write(selected.join("\n"));
                 }
             }
+            TrackerCommand::MoveTier { up } => {
+                if !selected.is_empty() {
+                    self.run(Command::MoveTrackers { id, urls: selected, up });
+                }
+            }
             TrackerCommand::ReannounceSelected => {
                 if !selected.is_empty() {
                     self.run(Command::ReannounceTrackers { id, urls: selected });

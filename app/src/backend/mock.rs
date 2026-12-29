@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use librqbit::{Tracker, TrackerList};
+
 use crate::format::MAX_ETA_SECS;
 use crate::model::{
     derive_state, ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, StateInputs, TorrentDetails,
@@ -20,9 +22,9 @@ use crate::model::{
 
 use super::category_paths::{self, CategoryPaths, Effect, PathRules};
 use super::{
-    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, ConnectionSettings,
-    Delta, DownloadSettings, EncryptionMode, IpFilterSettings, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings,
-    Revision, SpeedSettings, TorrentBackend, TorrentPreview, UploadSlots,
+    trackers, AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits,
+    ConnectionSettings, Delta, DownloadSettings, EncryptionMode, IpFilterSettings, PeerProtocol, PreviewFile,
+    PreviewFuture, QueueSettings, Revision, SpeedSettings, TorrentBackend, TorrentPreview, UploadSlots,
 };
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareStatus};
 
@@ -409,6 +411,23 @@ impl MockBackend {
     }
 }
 
+/// 假資料的 tracker 清單（和引擎同一個型別，編輯的規則才會一樣）。
+fn tracker_list(t: &TorrentSnapshot) -> TrackerList {
+    t.trackers.iter().filter_map(|e| Some(Tracker { url: e.url.parse().ok()?, tier: e.tier })).collect()
+}
+
+/// 換成新的清單；原本就有的保留狀態。
+fn set_trackers(t: &mut TorrentSnapshot, list: TrackerList) {
+    let old = std::mem::take(&mut t.trackers);
+    t.trackers = list
+        .into_iter()
+        .map(|new| {
+            let known = old.iter().find(|e| e.url == new.url.as_str()).cloned().unwrap_or_default();
+            TrackerEntry { url: new.url.into(), tier: new.tier, ..known }
+        })
+        .collect();
+}
+
 impl Inner {
     fn generate(seed: u64, count: usize) -> Inner {
         let mut inner = Inner {
@@ -540,7 +559,8 @@ impl Inner {
             let working = state == TrackerState::Working;
             snap.trackers.push(TrackerEntry {
                 url,
-                tier: tier as u32,
+                // 有三個的，後兩個同一層。
+                tier: tier.min(1) as u32,
                 updating: false,
                 state,
                 message,
@@ -949,6 +969,21 @@ impl Inner {
     }
 
     /// 對一批 torrent 做修改，並把它們標記為已變動。
+    fn edit_trackers(
+        &mut self,
+        id: TorrentId,
+        edit: impl FnOnce(TrackerList) -> Result<TrackerList, BackendError>,
+    ) -> Result<(), BackendError> {
+        let t = self.find(&id).ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了"))?;
+        let mut list = Some(edit(tracker_list(&t.snap))?);
+        self.modify(&[id], |t| {
+            if let Some(list) = list.take() {
+                set_trackers(&mut t.snap, list);
+            }
+        });
+        Ok(())
+    }
+
     fn modify(&mut self, ids: &[TorrentId], mut change: impl FnMut(&mut MockTorrent)) {
         self.revision += 1;
         let revision = self.revision;
@@ -1021,11 +1056,9 @@ impl Inner {
         torrent.snap.stopped = request.stopped;
         torrent.snap.share_limits = request.share_limits;
         // 同真實後端：自動加到新下載的 tracker。
-        for url in self.auto_trackers.trackers(&[]) {
-            if !torrent.snap.trackers.iter().any(|t| t.url == url) {
-                torrent.snap.trackers.push(crate::model::TrackerEntry { url, ..Default::default() });
-            }
-        }
+        let auto = self.auto_trackers.trackers(&TrackerList::default());
+        let list = trackers::add(tracker_list(&torrent.snap), auto);
+        set_trackers(&mut torrent.snap, list);
         torrent.snap.ratio_limit = request.share_limits.resolve(&self.share_limits).ratio.value();
         // 新增前選了檔案：檔案清單換成預覽時看到的那一份，沒勾的設成「不下載」。
         if let Some(selected) = &request.only_files {
@@ -1664,29 +1697,17 @@ impl TorrentBackend for MockBackend {
                 t.snap.pex_disabled = pex_disabled.unwrap_or(t.snap.pex_disabled);
                 t.snap.lsd_disabled = lsd_disabled.unwrap_or(t.snap.lsd_disabled);
             }),
-            Command::AddTrackers { id, urls } => {
-                let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
-                inner.modify(&[id], |t| {
-                    for url in &urls {
-                        if !t.snap.trackers.iter().any(|e| e.url == *url) {
-                            t.snap.trackers.push(crate::model::TrackerEntry { url: url.clone(), ..Default::default() });
-                        }
-                    }
-                });
+            Command::AddTrackers { id, trackers } => {
+                inner.edit_trackers(id, |list| Ok(trackers::add(list, trackers)))?;
             }
             Command::EditTracker { id, old, new } => {
-                let new = crate::backend::parse_tracker_url(&new)?;
-                let t = inner.find(&id).ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了"))?;
-                let mut list: Vec<String> = t.snap.trackers.iter().map(|e| e.url.clone()).collect();
-                crate::backend::engine::edit_tracker_in(&mut list, &old, new.clone())?;
-                inner.modify(&[id], |t| {
-                    if let Some(e) = t.snap.trackers.iter_mut().find(|e| e.url == old) {
-                        *e = crate::model::TrackerEntry { url: new.clone(), tier: e.tier, ..Default::default() };
-                    }
-                });
+                inner.edit_trackers(id, |list| trackers::edit(list, &old, &new))?;
             }
             Command::RemoveTrackers { id, urls } => {
-                inner.modify(&[id], |t| t.snap.trackers.retain(|e| !urls.contains(&e.url)))
+                inner.edit_trackers(id, |list| Ok(trackers::remove(list, &urls)))?;
+            }
+            Command::MoveTrackers { id, urls, up } => {
+                inner.edit_trackers(id, |list| Ok(trackers::move_tier(list, &urls, up)))?;
             }
             Command::ReannounceTrackers { id, urls } => inner.modify(&[id], |t| {
                 for e in t.snap.trackers.iter_mut().filter(|e| urls.contains(&e.url)) {

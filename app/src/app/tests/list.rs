@@ -437,6 +437,24 @@ fn tracker_list_menu_add_edit_remove() {
     assert_eq!(app.menu.map(|m| m.root), Some(MenuId::Trackers));
     let _ = app.update(key(Named::Escape));
 
+    // 換層：第一個在最上面一層，第二個可以往上移到同一層；全部都在最上面時不能再往上。
+    let tiers = |app: &App| -> Vec<u32> { app.current().unwrap().trackers.iter().map(|t| t.tier).collect() };
+    let up = |app: &App| {
+        menu_bar::entries(app, MenuId::Trackers).into_iter().find_map(|e| match e {
+            Entry::Action { title: "往上移一層（先使用）", message, .. } => Some(message),
+            _ => None,
+        })
+    };
+    assert_eq!(tiers(&app)[..2], [0, 1]);
+    let _ = app.update(up(&app).unwrap().expect("第二個可以往上"));
+    app.refresh();
+    assert_eq!(tiers(&app)[..2], [0, 0]);
+    assert_eq!(app.tracker_list.selected.len(), 2, "選取不變，可以連續移動");
+    assert!(up(&app).unwrap().is_none(), "都在最上面");
+    let _ = app.update(Message::Trackers(TrackerCommand::MoveTier { up: false }));
+    app.refresh();
+    assert_eq!(tiers(&app)[..2], [1, 1]);
+
     // F2：編輯鍵盤所在的那一個。
     let second = app.tracker_keys()[1].clone();
     let _ = app.update(key(Named::F2));
@@ -475,6 +493,10 @@ fn tracker_list_menu_add_edit_remove() {
     let keys = app.tracker_keys();
     assert!(keys.contains(&"https://add.example.org/announce".to_string()));
     assert_eq!(keys.iter().filter(|k| **k == existing).count(), 1);
+    let t = app.current().unwrap();
+    let last = t.trackers.last().unwrap();
+    assert_eq!(last.url, "https://add.example.org/announce");
+    assert!(t.trackers.iter().rev().skip(1).all(|t| t.tier < last.tier), "排在現有的層級之後");
 
     // 下載清單：結果接在後面。
     let _ = app.update(Message::Trackers(TrackerCommand::Add));
