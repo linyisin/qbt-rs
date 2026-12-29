@@ -359,6 +359,7 @@ fn main() -> iced::Result {
             }
         }
     }
+    limit_malloc_arenas();
     // iced 固定要「高效能」的顯示卡，有兩張顯示卡的筆電會因此叫醒獨立顯示卡；清單用省電的那張就夠了。
     // 使用者自己設了 WGPU_POWER_PREF 就照他的。
     if std::env::var_os("WGPU_POWER_PREF").is_none() {
@@ -366,16 +367,34 @@ fn main() -> iced::Result {
     }
     // 用 daemon：關掉視窗時程式可以繼續在通知區域執行，之後再開新視窗（Wayland 不能隱藏視窗，
     // 只能關掉再開）。視窗由 `App::boot` 開啟。
-    let mut application = iced::daemon(move || App::boot(options.clone()), App::update, App::view)
+    load_fonts();
+    iced::daemon(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
         .antialiasing(true)
-        .default_font(theme::FONT_UI);
+        .default_font(theme::FONT_UI)
+        .run()
+}
+
+/// 載入內嵌的字型。不用 iced 的 `font()`：它會把 11 MiB 的字型再複製一份到記憶體，這裡直接用執行檔裡的
+/// （沒用到的部分作業系統可以隨時收回）。
+fn load_fonts() {
+    use iced::advanced::graphics::text::{cosmic_text::fontdb::Source, font_system};
+    let mut fonts = font_system().write().unwrap_or_else(std::sync::PoisonError::into_inner);
     for font in theme::FONT_BYTES {
-        application = application.font(font);
+        fonts.raw().db_mut().load_font_source(Source::Binary(std::sync::Arc::new(font)));
     }
-    application.run()
+}
+
+/// glibc 預設最多替每個 CPU 執行緒開 8 塊記憶體區，用過的留在各區裡不容易還給系統。這裡的執行緒多半
+/// 閒著，少開幾塊省下十幾 MiB，速度量不出差別。
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: 只設定配置器的參數；在建立其他執行緒之前呼叫。
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
 }
 
 #[cfg(test)]

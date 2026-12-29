@@ -256,6 +256,12 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
+- **整體整理（2026-12-29）**：
+  - 拆檔：`app.rs`（7,867 行）與 `backend/engine.rs`（6,472 行）依主題分成多個檔案，最長的 `update()`、`refresh()`、`execute()`、`submit_dialog()` 拆成一件事一個函式。截圖和拆分前逐像素相同。對照表見 [development.md](development.md)「要改哪個檔案」。
+  - 錯誤修正（有測試）：搜尋外掛寫很多錯誤訊息或輸出不是 UTF-8 時會卡住；刪除分類時，名稱含 `_`、`%` 或只差大小寫的其他分類的子分類也被刪掉；proxy 設定無法使用時改成直接連線。
+  - 錯誤修正（沒有專屬測試）：讀取搜尋外掛與下載 .torrent 沒有時間限制；RSS 更新間隔填很大的數字會溢位；損壞的 GeoIP 資料庫；等待其他視窗的 socket 出錯一次就不再接受。
+  - 資源：搜尋功能用到時才執行 Python；設定不再每改一項就等磁碟（SQLite `synchronous = NORMAL`），沒有變動的 torrent 不再每 30 秒寫一次；詳細面板看不到時不取資料；內嵌字型不再複製一份；預設用省電的顯示卡（iced 固定選高效能的；`WGPU_POWER_PREF=high` 可以改回來）；fork 的速率每秒取樣一次（原本每 0.1 秒），閒置的 tracker 不再占著 HTTP 請求的記憶體。
+  - 量測（release，16 執行緒、雙顯示卡的筆電）：視窗開著、沒有 torrent 時的記憶體（PSS）204 → 149 MiB，其中程式自己獨占的 86 → 28 MiB；1000 個 torrent 全部執行、沒有 peer 時 209 → 152 MiB，CPU 2.4% → 0.4% 以下；5000 個 torrent 每秒的側欄計數與排序 7.1 → 4.7 ms。
 - **引擎檢查（2026-12-29）**：合併上游 main 的 5 個 commit，逐檔檢查 fork 的引擎與 `backend/engine.rs`。每一項都有測試或量測，除非另外註明。
   - 連線：一個傳入連線握手失敗，其他握手中的連線會停住，直到又有人連進來；它們還握著 session，讓 session 無法釋放（CI 上 `test_e2e_download_utp` 偶發失敗的原因：低資源環境下修正前 8 次失敗 7 次，修正後 8 次全過）。連進來的 peer 之後會用它自己的監聽埠連回去。記住的 peer 最多 3000 個（libtorrent 的 `max_peerlist_size`）。PEX 不再把區網位址傳給外部的 peer，也不再連「已離開」的 peer（沒有專屬測試）。
   - 上傳：支援 `cancel`；每個 peer 最多排 2000 個請求。調高速率限制的瞬間可能讓那個 torrent 的上傳永久停止（競爭條件，沒有專屬測試）。

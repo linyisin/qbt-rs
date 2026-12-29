@@ -65,6 +65,8 @@ qbt-rs/
 - fork 把 `librqbit-utp 0.7.0` 複製到 `rqbit/crates/librqbit-utp`（workspace 依賴改成 path），加上 LEDBAT 並設成預設（2026-12-26）；同步上游時不要被 crates.io 版本蓋掉。
 - iced 0.14 在 tokio runtime 裡呼叫 `boot`／`update`：可以用 `Handle::current()` 取得 runtime，但不能在裡面 `block_on`（會 panic），librqbit 的 async 呼叫一律 `spawn`。
 - 結束程式一定要走後端的 `shutdown()`（內部呼叫 `Session::stop()` 並等 `.bitv` 寫完）：直接 `iced::exit()` 會丟掉每個 torrent 最多 16 MiB 的已驗證進度，佇列也可能在關閉途中把 torrent 重新開始（2026-12-28 修正）。關機／睡眠前用 `flush()`。
+- 執行外部程式並讀 stdout 時，stderr 要同時讀（或導到 null）：管線滿了對方會停住。外部程式一律要有時間限制。
+- 內嵌字型用 `main.rs` 的 `load_fonts()`，不要用 iced 的 `.font()`（會把 11 MiB 複製到記憶體）。
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 

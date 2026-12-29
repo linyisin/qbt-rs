@@ -24,6 +24,23 @@ fn made_up_torrent(name: &str, files: usize, trackers: usize) -> Vec<u8> {
     out
 }
 
+fn proc_field(file: &str, pick: impl Fn(&str) -> Option<f64>) -> f64 {
+    std::fs::read_to_string(file).ok().and_then(|t| pick(&t)).unwrap_or(0.0)
+}
+
+/// 這個程序用的實體記憶體（只有 Linux 量得到）。
+fn resident_mib() -> u64 {
+    proc_field("/proc/self/statm", |t| t.split(' ').nth(1)?.parse::<f64>().ok().map(|p| p * 4096.0 / 1048576.0)) as u64
+}
+
+/// 這個程序用掉的 CPU 時間（秒；只有 Linux 量得到）。
+fn cpu_seconds() -> f64 {
+    proc_field("/proc/self/stat", |t| {
+        let fields: Vec<&str> = t.rsplit_once(')')?.1.split_whitespace().collect();
+        Some((fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?) / 100.0)
+    })
+}
+
 /// 量測大量 torrent 時的成本（不是檢查對錯，平常不跑）：
 /// `cargo test --release many_torrents -- --ignored --nocapture`
 #[test]
@@ -75,6 +92,19 @@ fn many_torrents_cost() {
         revision = backend.poll(revision).revision;
     }
     println!("輪詢一次：{:?}", started.elapsed() / POLLS);
+    println!("記憶體（全部停止）：{} MiB", resident_mib());
+    let all = QueueSettings { enabled: false, ..QueueSettings::default() };
+    backend.execute(Command::SetQueueSettings(all)).unwrap();
+    let ids: Vec<TorrentId> = backend.poll(0).changed.into_iter().map(|t| t.id).collect();
+    backend.execute(Command::Start(ids)).unwrap();
+    wait_for("全部開始", 60, || {
+        backend.poll(0).changed.iter().all(|t| !t.stopped && !t.state.is_checking()).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let (cpu, wall) = (cpu_seconds(), Instant::now());
+    std::thread::sleep(Duration::from_secs(5));
+    let used = (cpu_seconds() - cpu) / wall.elapsed().as_secs_f64() * 100.0;
+    println!("全部執行中（沒有 peer）：記憶體 {} MiB，CPU {used:.1}%", resident_mib());
     rt.block_on(backend.shutdown());
     drop(backend);
     let started = Instant::now();
