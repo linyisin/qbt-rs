@@ -1362,10 +1362,7 @@ impl App {
 
             Message::DismissNotice => self.notice = None,
             Message::Exit => return self.exit(),
-            Message::ExitNow => {
-                crate::file_logger::flush();
-                return iced::exit();
-            }
+            Message::ExitNow => return self.exit_now(),
             Message::RunAutoAction(action) => return self.run_auto_action(action),
             Message::WindowCloseRequested(id) => {
                 if self.tray.is_some() && self.settings.close_to_tray {

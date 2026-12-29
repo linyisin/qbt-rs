@@ -20,6 +20,7 @@ New-Item -ItemType Directory -Force $out, "$work\downloads" | Out-Null
 
 function Check($what, $ok) {
     if ($ok) { Write-Host "ok: $what"; return }
+    Get-Content "$work\data\logs\*.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-Object -Last 15 | Write-Host
     Copy-Item -Recurse "$work\data\logs" "$out\logs" -ErrorAction SilentlyContinue
     Get-Process qbt-rs -ErrorAction SilentlyContinue | Stop-Process -Force
     throw "failed: $what"
@@ -30,6 +31,16 @@ function Run($what, [string[]] $arguments, $seconds = 60) {
     $null = $p.Handle  # so that ExitCode is available afterwards
     Check "$what ends" ($p.WaitForExit($seconds * 1000))
     Check "$what succeeds (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
+}
+# Whether qbt-rs has a window ($true) or is only in the notification area ($false), within 20 seconds.
+function HasWindow($process, $wanted) {
+    for ($i = 0; $i -lt 20; $i++) {
+        $process.Refresh()
+        if ($process.HasExited) { return $false }
+        if (($process.MainWindowHandle -ne 0) -eq $wanted) { return $true }
+        Start-Sleep 1
+    }
+    return $false
 }
 function Added($count) {
     for ($i = 0; $i -lt 30; $i++) {
@@ -67,6 +78,13 @@ Check 'torrent on the command line is added' (Added 1)
 Run 'second instance' ($engine + "$torrents/ubuntu-21.04-live-server-amd64.iso.torrent")
 Check 'torrent of the second instance is added' (Added 2)
 Check 'the first one is still running' (-not $first.HasExited)
+
+# Closing the window leaves it in the notification area; starting it again brings the window back.
+Check 'there is a window' (HasWindow $first $true)
+$null = $first.CloseMainWindow()
+Check 'the window closes, qbt-rs keeps running' (HasWindow $first $false)
+Run 'starting it again' $engine
+Check 'the window is back' (HasWindow $first $true)
 
 # Updating works while it is running; so does removing it.
 & $Exe --install
