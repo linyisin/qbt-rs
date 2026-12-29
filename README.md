@@ -52,7 +52,7 @@
 
 ## 狀態
 
-qbt-rs 還在開發中。執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載；v0.1.0 只有 Linux 版，Windows 與 macOS 版從下一版開始提供，在那之前要從原始碼建置。
+qbt-rs 還在開發中。Windows、macOS、Linux 的執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載。
 
 | 平台 | 狀態 |
 |---|---|

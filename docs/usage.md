@@ -4,7 +4,7 @@
 
 ## 安裝
 
-三個平台都是把 qbt-rs 裝到使用者自己的資料夾，不需要系統管理員權限；執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載（v0.1.0 只有 Linux 版，Windows 與 macOS 版從下一版開始提供）。
+三個平台都是把 qbt-rs 裝到使用者自己的資料夾，不需要系統管理員權限；執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載（Windows 與 macOS 從 v0.2.0 開始提供）。
 
 ### Windows
 
