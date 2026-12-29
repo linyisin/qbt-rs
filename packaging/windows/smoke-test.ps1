@@ -109,18 +109,12 @@ if (-not $quick -and (Test-Path $cdb)) {
 Check 'engine ends by itself' $quick
 Check "engine succeeds (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
 # Add without a dialog, and don't start.
-@'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", [("show_add_dialog", "0"), ("add_stopped", "1")])
-db.commit()
-'@ | python - "$work\data\qbt-rs.sqlite"
-Check 'settings' ($LASTEXITCODE -eq 0)
+$adding = '--skip-dialog', '--add-stopped'
 
-$first = Start-Process $installed -ArgumentList ($engine + "$torrents/ubuntu-21.04-desktop-amd64.iso.torrent") -PassThru
+$first = Start-Process $installed -ArgumentList ($engine + $adding + "$torrents/ubuntu-21.04-desktop-amd64.iso.torrent") -PassThru
 Check 'torrent on the command line is added' (Added 1)
 # The second one hands its torrent to the first one and ends.
-Run 'second instance' ($engine + "$torrents/ubuntu-21.04-live-server-amd64.iso.torrent")
+Run 'second instance' ($engine + $adding + "$torrents/ubuntu-21.04-live-server-amd64.iso.torrent")
 Check 'torrent of the second instance is added' (Added 2)
 Check 'the first one is still running' (-not $first.HasExited)
 

@@ -123,7 +123,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
             vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("新增", Some(Message::DialogSubmit))],
         ),
         Dialog::RssDownloader(editor) => super::rss_rules::view(app, editor),
-        Dialog::SearchPlugins(d) => super::search_plugins::view(app, d),
+        Dialog::SearchSources(d) => super::search_sources::view(app, d),
         Dialog::Creator(form) => super::creator::view(app, form),
         Dialog::RssFeedOptions { url, interval, .. } => {
             let default_min = app.rss.settings.refresh_interval_min;
@@ -192,8 +192,8 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
 }
 
 /// 「進階」頁（對照 qBittorrent `AdvancedSettings`：只放 qbt-rs 做得到的項目）。
-fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
-    use crate::app::{AdvancedChange as A, DownloadsChange as D, SearchMessage, SearchSettingChange};
+fn advanced_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
+    use crate::app::{AdvancedChange as A, DownloadsChange as D};
     let a = &form.advanced;
     let mut torrents = column![section_title("Torrent")].spacing(size::SPACE_2);
     match &form.downloads {
@@ -235,24 +235,6 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         note("會接在視窗標題後面，方便分辨同時開著的多個 qbt-rs。"),
     ]
     .spacing(size::SPACE_2);
-    let detected = match &app.search_engine.python {
-        Some(p) => format!("目前使用：{}（Python {}.{}.{}）。", p.exe.display(), p.version.0, p.version.1, p.version.2),
-        None => "目前找不到可以用的 Python。".to_string(),
-    };
-    let python = column![
-        section_title("搜尋"),
-        labeled(
-            "Python 執行檔路徑",
-            input(
-                "自動尋找（python3 或 python）",
-                &form.search.python_path,
-                |v| { Message::Search(SearchMessage::Setting(SearchSettingChange::PythonPath(v))) },
-                false
-            ),
-        ),
-        note(format!("搜尋引擎用這個 Python 執行外掛；空白表示從 PATH 自動尋找。{detected}")),
-    ]
-    .spacing(size::SPACE_2);
     let network = column![
         section_title("網路"),
         // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
@@ -260,7 +242,7 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
     ]
     .spacing(size::SPACE_2);
-    column![torrents, confirms, instance, python, network].spacing(size::SPACE_4)
+    column![torrents, confirms, instance, network].spacing(size::SPACE_4)
 }
 
 /// 「Torrent 已經存在」（qBittorrent `GUIAddTorrentManager`）：問要不要合併新來源的 tracker；
@@ -1022,7 +1004,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         SettingsPage::BitTorrent => bittorrent_page(form),
         SettingsPage::Rss => column![rss_settings(form)],
         SettingsPage::Search => column![search_settings(form)],
-        SettingsPage::Advanced => advanced_page(app, form),
+        SettingsPage::Advanced => advanced_page(form),
     };
     // 左邊是頁面清單（同 qBittorrent 的選項對話框）；選取中的頁面用圖示＋accent 淡底，不只靠顏色。
     let mut pages: Col<'a, Message> = column![].spacing(1.0);
@@ -1819,7 +1801,7 @@ fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
             .padding(iced::Padding { left: size::SPACE_6, ..iced::Padding::ZERO }),
     );
     col.push(toggle("用於 RSS", p.rss, on, P::Rss))
-        .push(toggle("用於一般用途（搜尋外掛、tracker 清單、GeoIP 資料庫）", p.general, on, P::General))
+        .push(toggle("用於一般用途（搜尋、tracker 清單、GeoIP 資料庫）", p.general, on, P::General))
         .push(note(
             "DHT 與 UDP tracker 不經過 proxy。BitTorrent 的部分重新啟動 qbt-rs 後生效；RSS 與一般用途馬上生效。",
         ))
@@ -1978,7 +1960,7 @@ fn search_settings(form: &SettingsForm) -> Element<'_, Message> {
             set(SearchSettingChange::StoreResults(v))
         }));
     }
-    // 搜尋外掛的 proxy 同 qBittorrent：用「連線」頁的 proxy（一般用途）。
+    // 搜尋的 proxy 同 qBittorrent：用「連線」頁的 proxy（一般用途）。
     col.into()
 }
 

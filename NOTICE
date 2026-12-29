@@ -8,40 +8,34 @@ qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
    用途：介面與應用層行為的規格。app/ 之中參考 qBittorrent 原始碼改寫的檔案，
    檔頭保留原作者的版權聲明。
 
-2. qBittorrent 搜尋引擎腳本 nova3 — 同上
-   授權：BSD 3-Clause（各檔檔頭）
-   用途：app/assets/nova3/ 的五個 Python 檔原封不動複製自 qBittorrent
-   src/searchengine/nova3，內嵌在執行檔裡，執行時寫到資料夾、用 Python 執行。
-   版本與來源 commit 見 app/assets/nova3/README.md。
-
-3. libtorrent (rasterbar) — https://github.com/arvidn/libtorrent
+2. libtorrent (rasterbar) — https://github.com/arvidn/libtorrent
    授權：BSD 3-Clause（全文見 rqbit/LICENSE-libtorrent）
    用途：引擎缺少功能的參考實作。參考其實作的檔案保留它的版權聲明。
 
-4. rqbit / librqbit — https://github.com/ikatson/rqbit
+3. rqbit / librqbit — https://github.com/ikatson/rqbit
    授權：Apache-2.0（全文見 rqbit/LICENSE）
    用途：BT 引擎骨架，以 git submodule（rqbit/）方式引入 fork。
    依 Apache-2.0 第 4 條，fork 中修改過的檔案都加上修改說明，新增的檔案標明由 qbt-rs 新增。
    上游沒有 NOTICE 檔，所以沒有第 4(d) 條要轉載的內容。
 
-5. librqbit-utp — https://github.com/ikatson/librqbit-utp
+4. librqbit-utp — https://github.com/ikatson/librqbit-utp
    授權：Apache-2.0
    用途：0.7.0 版複製到 rqbit/crates/librqbit-utp，加上 LEDBAT 壅塞控制；
    修改過的檔案都加上修改說明。
 
-6. Noto Sans TC（思源黑體）— https://github.com/notofonts/noto-cjk
+5. Noto Sans TC（思源黑體）— https://github.com/notofonts/noto-cjk
    授權：SIL Open Font License 1.1（app/assets/fonts/NotoSansTC-LICENSE.txt）
    用途：內嵌的介面字型。
 
-7. JetBrains Mono — https://github.com/JetBrains/JetBrainsMono
+6. JetBrains Mono — https://github.com/JetBrains/JetBrainsMono
    授權：SIL Open Font License 1.1（app/assets/fonts/JetBrainsMono-OFL.txt）
    用途：內嵌的數字欄等寬字型。
 
-8. Lucide 圖示 — https://github.com/lucide-icons/lucide
+7. Lucide 圖示 — https://github.com/lucide-icons/lucide
    授權：ISC（app/assets/icons/LICENSE）
    用途：介面圖示（SVG 內嵌）。
 
-9. DB-IP IP to Country Lite — https://db-ip.com/
+8. DB-IP IP to Country Lite — https://db-ip.com/
    授權：Creative Commons Attribution 4.0（CC BY 4.0）
    用途：執行時下載，用來顯示 peer 的國家／地區；「關於」對話框標示出處。
    資料庫不包含在原始碼或執行檔裡。

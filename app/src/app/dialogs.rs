@@ -167,8 +167,8 @@ pub enum Dialog {
     },
     /// RSS 下載器（自動下載規則編輯器）。
     RssDownloader(Box<RuleEditor>),
-    /// 搜尋外掛（安裝、啟用、移除）。
-    SearchPlugins(PluginDialog),
+    /// 搜尋來源（加入、啟用、移除）。
+    SearchSources(SourceDialog),
     /// 製作 torrent。
     Creator(Box<CreatorForm>),
     /// RSS「Feed 選項」：網址與更新間隔（秒，0＝預設）。
@@ -221,6 +221,10 @@ pub enum Dialog {
         tags: Vec<String>,
     },
 }
+
+/// 命令列選項放進「要加入的 torrent」清單時的寫法；存在的檔案都是完整路徑，不會和它們混淆。
+pub const SKIP_DIALOG: &str = "@skip-dialog";
+pub const ADD_STOPPED: &str = "@add-stopped";
 
 impl App {
     /// 新增 torrent 的對話框（連結或檔案）開著時的內容。
@@ -347,11 +351,22 @@ impl App {
     /// `AddTorrentStopped`、`Application::processParams`）。
     pub(super) fn add_from_command_line(&mut self, sources: &[String]) {
         let downloads = self.backend.download_settings();
-        let show_dialog = downloads.as_ref().is_some_and(|d| d.show_add_dialog);
+        let mut show_dialog = downloads.as_ref().is_some_and(|d| d.show_add_dialog);
+        let mut stopped = downloads.as_ref().is_some_and(|d| d.add_stopped);
         for source in sources {
             let source = source.trim();
-            if source.is_empty() {
-                continue;
+            match source {
+                "" => continue,
+                // 命令列的 --skip-dialog、--add-stopped：排在這次要加入的 torrent 前面。
+                SKIP_DIALOG => {
+                    show_dialog = false;
+                    continue;
+                }
+                ADD_STOPPED => {
+                    stopped = true;
+                    continue;
+                }
+                _ => {}
             }
             if show_dialog {
                 self.queued_adds.push_back(source.to_string());
@@ -366,7 +381,7 @@ impl App {
                 save_path: String::new(),
                 category: String::new(),
                 tags: Vec::new(),
-                stopped: downloads.as_ref().is_some_and(|d| d.add_stopped),
+                stopped,
                 only_files: None,
                 share_limits: Default::default(),
                 content_layout: None,
@@ -409,20 +424,14 @@ impl App {
                 | Dialog::TorrentOptions(_)
                 | Dialog::LockPassword { .. }
         );
-        // 這兩個對話框顯示找到的 Python 與外掛。
-        let plugins = match dialog {
-            Dialog::SearchPlugins(_) if self.search_engine.plugins.is_empty() => self.load_search_plugins(),
-            Dialog::Settings(_) => {
-                self.prepare_search();
-                Task::none()
-            }
-            _ => Task::none(),
-        };
+        if matches!(dialog, Dialog::SearchSources(_)) {
+            self.show_search_notice();
+        }
         self.dialog = Some(dialog);
         if has_input {
             operation::focus(Id::new(DIALOG_INPUT_ID))
         } else {
-            plugins
+            Task::none()
         }
     }
 
@@ -462,7 +471,7 @@ impl App {
             Dialog::AddPeers { id, text } => self.submit_add_peers(id, &text.text()),
             Dialog::RssFeedOptions { path, url, interval } => self.submit_feed_options(path, url, interval),
             // 這幾個沒有「確定」（Enter 不做事），保持開啟。
-            Dialog::Creator(_) | Dialog::SearchPlugins(_) | Dialog::RssDownloader(_) => {
+            Dialog::Creator(_) | Dialog::SearchSources(_) | Dialog::RssDownloader(_) => {
                 self.dialog = Some(dialog.clone());
                 Ok(())
             }

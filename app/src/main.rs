@@ -65,7 +65,7 @@ const USAGE: &str = "\
                           啟動時開啟這個選單（除錯用）
   --page <transfers|search|rss|log>
                           啟動時顯示的分頁（除錯用；要先開啟搜尋引擎或 RSS 閱讀器）
-  --dialog <add-link|remove|settings|about|rss-downloader|search-plugins|creator|share-limits|category|torrent-options|statistics|auto-confirm|lock-password|locked>
+  --dialog <add-link|remove|settings|about|rss-downloader|search-sources|creator|share-limits|category|torrent-options|statistics|auto-confirm|lock-password|locked>
                           啟動時開啟這個對話框（除錯用；remove 要搭配 --select）
   --settings-page <behavior|downloads|connection|speed|bittorrent|rss|search|advanced>
                           設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
@@ -77,6 +77,8 @@ const USAGE: &str = "\
                           並設成 .torrent 檔與磁力連結的預設程式（--no-default 不改預設程式）
                           位置：Linux ~/.local、Windows %LOCALAPPDATA%\\Programs\\qbt-rs、macOS ~/Applications
   --uninstall             移除安裝的檔案（下載的檔案與 qbt-rs 的資料都保留）
+  --skip-dialog           直接加入命令列上的 torrent，不顯示新增對話框（同 qBittorrent）
+  --add-stopped           命令列上的 torrent 加入後不要開始（同 qBittorrent）
   --                      後面的都是要加入的 torrent，不是選項
   -h, --help              顯示這段說明";
 
@@ -221,7 +223,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "settings" => StartDialog::Settings,
                     "about" => StartDialog::About,
                     "rss-downloader" => StartDialog::RssDownloader,
-                    "search-plugins" => StartDialog::SearchPlugins,
+                    "search-sources" => StartDialog::SearchSources,
                     "creator" => StartDialog::Creator,
                     "share-limits" => StartDialog::ShareLimits,
                     "category" => StartDialog::Category,
@@ -232,7 +234,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "locked" => StartDialog::Locked,
                     "merge-trackers" => StartDialog::MergeTrackers,
                     "confirm-recheck" => StartDialog::ConfirmRecheck,
-                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-plugins、creator、share-limits、category、torrent-options、statistics、auto-confirm、lock-password、locked、merge-trackers 或 confirm-recheck")),
+                    other => return Err(format!("不認得對話框「{other}」，請改用 add-link、remove、settings、about、rss-downloader、search-sources、creator、share-limits、category、torrent-options、statistics、auto-confirm、lock-password、locked、merge-trackers 或 confirm-recheck")),
                 });
             }
             "--settings-page" => {
@@ -244,6 +246,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             }
             "--screenshot" => options.screenshot = Some(PathBuf::from(value()?)),
             "--no-tray" => options.tray = false,
+            // 排在 torrent 前面，才會套用到它們；在另一份正在執行時也會跟著交過去。
+            "--skip-dialog" => options.add.insert(0, app::SKIP_DIALOG.to_string()),
+            "--add-stopped" => options.add.insert(0, app::ADD_STOPPED.to_string()),
             other if other.starts_with("--") => {
                 return Err(format!("不認得選項「{other}」，請用 --help 查看可用的選項"))
             }
@@ -468,6 +473,13 @@ mod tests {
         assert_eq!(local_source("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
         assert_eq!(local_source("相對/路徑.torrent"), "相對/路徑.torrent");
         assert_eq!(parse(&["file:///tmp/a.torrent"]).unwrap().unwrap().add, vec!["/tmp/a.torrent"]);
+    }
+
+    #[test]
+    fn options_for_the_torrents_on_the_command_line() {
+        let options = parse(&["a.torrent", "--skip-dialog", "--add-stopped"]).unwrap().unwrap();
+        assert_eq!(options.add, vec![app::ADD_STOPPED, app::SKIP_DIALOG, "a.torrent"], "選項排在 torrent 前面");
+        assert_eq!(instance::absolute_sources(&options.add)[..2], options.add[..2], "交給另一份時照原樣");
     }
 
     #[test]

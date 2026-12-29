@@ -50,15 +50,10 @@ test -s "$out/macos.png"
 echo "── 引擎能啟動與正常結束"
 "$app/Contents/MacOS/qbt-rs" "${engine[@]}" --screenshot "$out/macos-engine.png"
 # 直接加入、不顯示對話框、加入後不開始。
-python3 - "$work/data/qbt-rs.sqlite" <<'PY'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", [("show_add_dialog", "0"), ("add_stopped", "1")])
-db.commit()
-PY
+adding=(--skip-dialog --add-stopped)
 
 echo "── 程式沒開時，從 Finder 開啟 .torrent 檔"
-open -a "$app" --stdout "$out/app.out" --stderr "$out/app.err" "$torrents/ubuntu-21.04-desktop-amd64.iso.torrent" --args "${engine[@]}"
+open -a "$app" --stdout "$out/app.out" --stderr "$out/app.err" "$torrents/ubuntu-21.04-desktop-amd64.iso.torrent" --args "${engine[@]}" "${adding[@]}"
 wait_until 30 added 1 || fail "啟動時開啟的 torrent 沒有加入"
 
 echo "── 程式開著時再開一個"

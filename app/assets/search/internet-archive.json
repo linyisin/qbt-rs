@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "internet-archive",
+  "name": "Internet Archive",
+  "url": "https://archive.org",
+  "categories": {
+    "all": "",
+    "books": " AND mediatype:texts",
+    "games": " AND collection:softwarelibrary",
+    "movies": " AND mediatype:movies",
+    "music": " AND mediatype:(audio OR etree)",
+    "pictures": " AND mediatype:image",
+    "software": " AND mediatype:software"
+  },
+  "search": {
+    "url": "https://archive.org/advancedsearch.php?q=title%3A({query})%20AND%20format%3A%22Archive%20BitTorrent%22{category}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=item_size&fl%5B%5D=publicdate&sort%5B%5D=downloads%20desc&rows=100&page={page}&output=json"
+  },
+  "results": {
+    "type": "json",
+    "rows": "response/docs",
+    "name": "{title}",
+    "link": "https://archive.org/download/{identifier}/{identifier}_archive.torrent",
+    "description": "https://archive.org/details/{identifier}",
+    "size": "{item_size}",
+    "date": "{publicdate}"
+  }
+}

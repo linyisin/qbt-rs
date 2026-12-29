@@ -48,7 +48,7 @@
 **RSS 與搜尋**
 
 - RSS 閱讀器（RSS 2.0、Atom）與自動下載規則，規則可以和 qBittorrent 互相匯入／匯出。
-- 搜尋引擎：直接使用 qBittorrent 的 nova3 腳本與搜尋外掛（需要 Python 3.13 以上）。
+- 搜尋引擎：內建 Internet Archive，可以接 Jackett、Prowlarr（Torznab），或用 JSON 設定檔加入網站；不需要 Python。
 
 ## 狀態
 
@@ -104,6 +104,7 @@ qbt-rs --help                        # 所有命令列選項
 - **分類沒有儲存路徑**：所以也沒有「自動 torrent 管理」。
 - **tracker 沒有分層（tier）**。
 - **沒有快取與效能統計**：這些來自 libtorrent 的磁碟快取，librqbit 沒有。
+- **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。
 - **無障礙**：iced 0.14 還沒有螢幕閱讀器支援；只有輸入框能用 Tab 取得焦點，其他元件靠快捷鍵與方向鍵操作。
 
 其他細節上的差異寫在[開發紀錄](docs/progress.md)各功能的「和 qBittorrent 不同」。
@@ -129,7 +130,7 @@ qbt-rs 以 [GNU General Public License v3.0 或更新版本](LICENSE)釋出。
 
 qbt-rs 參考或使用了下列作品，詳細的授權與用途見 [NOTICE](NOTICE)：
 
-- [qBittorrent](https://github.com/qbittorrent/qBittorrent)（GPL-2.0-or-later）：介面與行為的規格；參考它改寫的檔案保留原作者的版權聲明。搜尋腳本 nova3（BSD 3-Clause）原封不動內嵌。
+- [qBittorrent](https://github.com/qbittorrent/qBittorrent)（GPL-2.0-or-later）：介面與行為的規格；參考它改寫的檔案保留原作者的版權聲明。
 - [libtorrent](https://github.com/arvidn/libtorrent)（BSD 3-Clause）：引擎功能的參考實作。
 - [rqbit / librqbit](https://github.com/ikatson/rqbit)（Apache-2.0）：引擎骨架；fork 在 [linyisin/rqbit](https://github.com/linyisin/rqbit)，修改過的檔案都有修改說明。
 - [Noto Sans TC](https://github.com/notofonts/noto-cjk)、[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)（SIL OFL 1.1）、[Lucide](https://github.com/lucide-icons/lucide) 圖示（ISC）。

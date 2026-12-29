@@ -32,7 +32,6 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **連網測試**（2026-11-22，預設略過，要另外指定才跑）：
     - `QBT_ONLINE_TORRENT=…/debian-13.8.0-amd64-netinst.iso.torrent cargo test --release online_public_torrent -- --ignored --nocapture`：UPnP 關閉、DHT 開啟，從真的 swarm 下載到 50 MiB（約 11 秒、40 個左右的 peer），檢查 peer 的進度與旗標、可用空間、外部 IP、個別限速（512 KiB/s）、強制重新宣告，最後移除並刪除檔案。加上 `QBT_GEOIP_GZ=…` 會一起查 peer 的國家（實測全部查得到）。
     - `cargo test online_feeds -- --ignored`：DistroWatch（RSS 2.0、torrent 連結）、kernel.org（RSS 2.0）、GitHub releases（Atom）與網站圖示；Debian 新聞是 RSS 1.0（RDF），同 qBittorrent 的 `rss_parser.cpp` 不支援，要回報格式錯誤。
-    - `cargo test online_search_plugin -- --ignored`：從 qBittorrent 的外掛庫安裝 torrentscsv、用系統的 Python 搜尋、檢查更新。
     - `QBT_GEOIP_GZ=… cargo test --release real_dbip -- --ignored`、`cargo test real_download -- --ignored`：真的 DB-IP 資料庫與下載流程。用另外寫的 Python 讀取器交叉比對 2000 個隨機位址，結果完全相同。
     - 也找到並修正：tracker 的 HTTP 請求沒有逾時，連不上的 tracker 會一直停在「更新中」直到作業系統放棄連線；fork 改成 30 秒（libtorrent 的 `tracker_completion_timeout`）。Debian 的 tracker（bttracker.debian.org）測試當時從這裡連不上，peer 都是從 DHT 找到的。
 - [x] **里程碑 5**（已驗收，2026-12-26）：在 rqbit fork 補功能，順序見 CLAUDE.md。
@@ -234,7 +233,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
     - **Feed 選項**（feed 的右鍵選單，對照 qBittorrent 的 RSSFeedDialog）：網址與這個 feed 自己的更新間隔（秒，0＝用設定裡的預設），改間隔時下次更新時間跟著調整（同 `Session` 的 refreshIntervalChanged）。
     - **網站圖示**：同 qBittorrent `Feed::downloadIcon`，feed 第一次更新成功後下載 `網站/favicon.ico`，存成資料資料夾 `rss-icons/<uid>.ico`。iced 的點陣圖要另外開 image 功能，這裡自己解碼 ICO（PNG 或 1／4／8／24／32 位元 BMP）與 PNG，縮成 16×16 再轉成 SVG 顯示。
     - **搬移 feed**：qBittorrent 用拖放；iced 沒有拖放，改成右鍵選單的「移到資料夾…」（鍵盤也能用）。
-  - [x] 搜尋引擎（`app/src/search/`、`app/search_page.rs`、`ui/search.rs`、`ui/search_plugins.rs`，對照 qBittorrent `src/base/search` 與 `src/gui/search`）：
+  - [x] 搜尋引擎（這是原本用 nova3 的作法，2026-12-29 已經換掉，見上面「搜尋改成 Rust」；`app/src/search/`、`app/search_page.rs`、`ui/search.rs`、`ui/search_plugins.rs`，對照 qBittorrent `src/base/search` 與 `src/gui/search`）：
     - **nova3**：qBittorrent 的 Python 腳本不翻譯，原封不動內嵌在執行檔（`app/assets/nova3`，BSD 授權），啟動時寫到資料資料夾的 `nova3/`，磁碟上的版本比較舊才覆蓋。需要 Python 3.13 以上（同 qBittorrent）；找不到或版本太舊時，搜尋分頁會說明原因。
     - **搜尋**：`python -I -Xutf8=1 nova2.py <外掛> <分類> <關鍵字…>`，逐行解析結果（`SearchHandler::parseSearchResult`），三分鐘逾時；停止或關閉分頁時結束 Python 程序。
     - **下載結果**：磁力連結直接開啟「新增 torrent 連結」對話框；其他網址先用外掛的 `nova2dl.py` 下載 .torrent，再開啟「新增 torrent 檔案」對話框。
@@ -256,6 +255,14 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
+- **搜尋改成 Rust（2026-12-29）**：拿掉 qBittorrent 的 nova3（約 1,500 行 Python），使用者不需要安裝 Python；代價是不能用 .py 搜尋外掛（使用者決定）。
+  - **來源**（`app/src/search/`）：Torznab（`torznab.rs`，接 Jackett、Prowlarr；依 torznab.github.io 的規格）、JSON 設定檔（`definition.rs`，JSON 欄位或 CSS 選擇器；格式見 [search-sources.md](search-sources.md)）。內建只有 Internet Archive。
+  - 同時搜尋全部來源，結果陸續出現；一個來源失敗時其他的照樣顯示，並說明哪一個失敗。三分鐘上限、每個請求 45 秒、回應 10 MiB、每個來源 2000 筆。
+  - **安全**：設定檔只有資料；結果的連結只接受 http(s) 與磁力連結；主機不能由關鍵字決定；錯誤訊息不含網址（會有 API 金鑰）；`sources.json` 只有自己能讀，壞掉時改名保留。
+  - 下載自己處理轉址：Jackett 的下載連結常轉到磁力連結。
+  - 命令列加上 `--skip-dialog`、`--add-stopped`（同 qBittorrent），CI 的實際執行測試不再用 Python 改設定。
+  - 以前裝的 .py 外掛不刪除，第一次用搜尋時說明一次。
+  - **測試**：假的 Torznab／JSON／HTML 伺服器（成功、金鑰錯誤、轉址、一直轉址、轉到本機檔案、太大、HTTP 錯誤）、設定檔寫錯時的說明、來源的保存；連網測試用 Internet Archive。**沒有實測**：真的 Jackett 與 Prowlarr（沒有安裝）。
 - **跨平台（2026-12-29）**：Windows 與 macOS 從「有程式碼、沒執行過」改成由 CI 在真的系統上建置、測試、安裝並執行（`packaging/*/smoke-test.*`），發佈流程也產生三個平台的套件。
   - **Windows**：`--install`（`install/windows.rs`：開始選單、檔案關聯、「設定 → 應用程式」裡的移除，全部不需要系統管理員權限）；第二份用具名管道把 torrent 交給第一份（原本只顯示「已經在執行」）；發佈版不再多一個主控台視窗，執行 Python 等外部程式時也不會閃過黑色視窗；執行檔有圖示與版本資訊；網址改用 `ShellExecuteW` 開啟。
   - **macOS**：`--install`／`--export-app` 產生 `qbt-rs.app`（`install/macos.rs`）；從 Finder 或瀏覽器開啟 torrent（`macos_events.rs`；原本完全收不到，macOS 不是用命令列參數傳的）；⌘Q 與 Dock 的「結束」會先停好引擎（原本直接結束，會丟掉還沒記錄的進度；登出與關機時仍直接結束，否則會中止關機）；delete 鍵移除、選單顯示 ⌘（同 qBittorrent `Utils::KeySequence`）。

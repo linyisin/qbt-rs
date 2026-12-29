@@ -4,36 +4,35 @@
 // 行為對照 qBittorrent src/gui/search（searchwidget.cpp、searchjobwidget.cpp、searchsortmodel.cpp、
 // searchpluginselectdialog.cpp，2026-11-17 版）：
 // - 每次搜尋開一個結果分頁；分頁可以關閉（Ctrl+W），關閉時停止搜尋。
-// - 外掛選擇：只用啟用的外掛、全部外掛、或指定一個；分類清單是選到的外掛支援的分類聯集。
+// - 來源選擇：只用啟用的來源、全部來源、或指定一個；分類清單是選到的來源支援的分類聯集。
 // - 結果的篩選：「只看名稱符合的」（預設開啟，名稱要包含查詢的每個詞；整個查詢用雙引號包起來時
 //   當成一個詞）、種子數下限、大小範圍（`SearchSortModel::filterAcceptsRow`）。
-// - 雙擊結果（或按 Enter）下載：磁力連結直接開啟新增對話框；其他網址先交給外掛的 nova2dl 下載
-//   .torrent 檔，再開啟新增對話框（`SearchJobWidget::downloadTorrent`）。
-// - 外掛對話框（「搜尋外掛…」）：啟用／停用、移除、從網址或本機檔案安裝（`SearchPluginSelectDialog`）。
-// 和原版的差異：還沒有搜尋紀錄、不保存分頁、沒有檢查外掛更新；結果沒有「已開啟過」的顏色。
+// - 雙擊結果（或按 Enter）下載：磁力連結直接開啟新增對話框；其他網址先下載 .torrent 檔，再開啟新增
+//   對話框（`SearchJobWidget::downloadTorrent`）。
+// 和原版的差異：沒有 Python 外掛，改成「搜尋來源」（見 search/mod.rs）；結果沒有「已開啟過」的顏色。
 
 use iced::Task;
 
 use super::{App, Dialog, Message};
 use crate::backend::BackendError;
 use crate::search::storage::{self, SearchSettings, StoredTab, MAX_HISTORY_LENGTH};
-use crate::search::{PluginInfo, SearchEvent, SearchResult};
+use crate::search::{Fetched, SearchEvent, SearchOutcome, SearchResult, Torznab};
 
-/// 搜尋用哪些外掛（qBittorrent 的 selectPlugin 下拉選單）。
+/// 搜尋用哪些來源（qBittorrent 的 selectPlugin 下拉選單）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum PluginChoice {
+pub enum SourceChoice {
     #[default]
     Enabled,
     All,
     One(String, String),
 }
 
-impl std::fmt::Display for PluginChoice {
+impl std::fmt::Display for SourceChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PluginChoice::Enabled => f.write_str("只用啟用的外掛"),
-            PluginChoice::All => f.write_str("全部外掛"),
-            PluginChoice::One(_, full) => f.write_str(full),
+            SourceChoice::Enabled => f.write_str("只用啟用的來源"),
+            SourceChoice::All => f.write_str("全部來源"),
+            SourceChoice::One(_, full) => f.write_str(full),
         }
     }
 }
@@ -53,6 +52,8 @@ pub enum JobStatus {
     Running,
     Finished,
     Aborted,
+    /// 有些來源失敗，其他的有搜到。
+    Partial(String),
     Failed(String),
 }
 
@@ -98,7 +99,7 @@ pub struct SearchJob {
 
 impl SearchJob {
     /// 篩選與排序後要顯示的結果（索引）。
-    pub fn visible(&self, engine_name: impl Fn(&str) -> String) -> Vec<usize> {
+    pub fn visible(&self) -> Vec<usize> {
         let words: Vec<String> = {
             let p = self.pattern.trim();
             if p.len() > 2 && p.starts_with('"') && p.ends_with('"') {
@@ -128,7 +129,7 @@ impl SearchJob {
                 SearchColumn::Size => x.size.cmp(&y.size),
                 SearchColumn::Seeders => x.seeders.cmp(&y.seeders),
                 SearchColumn::Leechers => x.leechers.cmp(&y.leechers),
-                SearchColumn::Engine => engine_name(&x.site_url).cmp(&engine_name(&y.site_url)),
+                SearchColumn::Engine => x.engine.cmp(&y.engine),
                 SearchColumn::Published => x.pub_date.cmp(&y.pub_date),
             };
             if descending {
@@ -146,7 +147,8 @@ impl SearchJob {
             JobStatus::Finished if self.results.is_empty() => "搜尋完成，沒有找到結果".into(),
             JobStatus::Finished => "搜尋完成".into(),
             JobStatus::Aborted => "搜尋已停止".into(),
-            JobStatus::Failed(error) => format!("搜尋發生錯誤：{error}"),
+            JobStatus::Partial(error) => format!("搜尋完成，但有來源失敗：{error}"),
+            JobStatus::Failed(error) => format!("搜尋失敗：{error}"),
         }
     }
 }
@@ -155,7 +157,7 @@ impl SearchJob {
 pub struct SearchPageState {
     pub query: String,
     pub category: String,
-    pub plugins: PluginChoice,
+    pub sources: SourceChoice,
     pub jobs: Vec<SearchJob>,
     pub active: usize,
     next_id: u64,
@@ -171,24 +173,35 @@ impl SearchPageState {
     }
 }
 
-/// 外掛對話框的狀態。
+/// 「搜尋來源」對話框的狀態。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PluginDialog {
-    /// 要安裝的外掛：網址或本機 .py 檔的路徑。
-    pub source: String,
-    pub busy: bool,
+pub struct SourceDialog {
+    /// 新增 Torznab 伺服器的欄位。
+    pub name: String,
+    pub url: String,
+    pub api_key: String,
+    pub show_key: bool,
+    /// 要匯入的設定檔：網址或本機檔案的路徑。
+    pub import: String,
+    /// 正在做的事；做完之前不能再按。
+    pub busy: Option<SourceTask>,
     pub message: Option<Result<String, String>>,
-    /// 剛安裝、等外掛清單確認的外掛名稱。
-    pub pending: Option<String>,
-    /// 鍵盤游標所在的外掛（清單裡的第幾個）。
+    /// 鍵盤游標所在的來源（清單裡的第幾個）。
     pub cursor: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceTask {
+    Adding,
+    Importing,
+    Testing,
 }
 
 #[derive(Clone, Debug)]
 pub enum SearchMessage {
     QueryChanged(String),
     Category(CategoryChoice),
-    Plugins(PluginChoice),
+    Sources(SourceChoice),
     Start,
     Stop,
     Event(u64, SearchEvent),
@@ -196,30 +209,34 @@ pub enum SearchMessage {
     CloseTab(usize),
     SelectResult(usize),
     Download(usize),
-    Downloaded(Result<String, String>),
+    Downloaded(Result<Fetched, String>),
     OpenDescription(usize),
     SortBy(SearchColumn),
     NamesOnly(bool),
     MinSeeds(String),
     MinSize(String),
     MaxSize(String),
-    PluginsLoaded(Result<Vec<PluginInfo>, String>),
     ToggleWidget,
-    OpenPlugins,
-    TogglePlugin(String, bool),
-    Uninstall(String),
-    InstallSource(String),
-    Install,
-    InstallFetched(Result<(String, String), String>),
-    OpenPluginSite,
+    /// 「搜尋來源」對話框。
+    OpenSources,
+    ToggleSource(String, bool),
+    RemoveSource(String),
+    SourceName(String),
+    SourceUrl(String),
+    SourceKey(String),
+    ShowKey(bool),
+    AddTorznab,
+    TorznabChecked(Result<(Torznab, String), String>),
+    ImportPath(String),
+    Import,
+    ImportFetched(Result<String, String>),
+    TestSource(String),
+    SourceTested(Result<String, String>),
     /// 從搜尋紀錄選一筆。
     History(String),
-    /// 鍵盤（Ctrl+↑↓／Ctrl+Shift+↑↓）：換分類／換外掛。
+    /// 鍵盤（Ctrl+↑↓／Ctrl+Shift+↑↓）：換分類／換來源。
     CycleCategory(bool),
-    CyclePlugins(bool),
-    /// 外掛對話框的「檢查更新」與結果（versions.txt）。
-    CheckUpdates,
-    UpdatesFetched(Result<String, String>),
+    CycleSources(bool),
     /// 設定對話框的搜尋欄位。
     Setting(SearchSettingChange),
 }
@@ -230,8 +247,6 @@ pub struct SearchForm {
     pub history_length: String,
     pub store_tabs: bool,
     pub store_results: bool,
-    /// Python 執行檔路徑（顯示在「進階」頁）。
-    pub python_path: String,
 }
 
 impl Default for SearchForm {
@@ -246,7 +261,6 @@ impl SearchForm {
             history_length: s.history_length.to_string(),
             store_tabs: s.store_tabs,
             store_results: s.store_results,
-            python_path: s.python_path.clone(),
         }
     }
 
@@ -260,7 +274,6 @@ impl SearchForm {
             history_length,
             store_tabs: self.store_tabs,
             store_results: self.store_tabs && self.store_results,
-            python_path: self.python_path.trim().to_string(),
         })
     }
 }
@@ -270,81 +283,73 @@ pub enum SearchSettingChange {
     HistoryLength(String),
     StoreTabs(bool),
     StoreResults(bool),
-    PythonPath(String),
-}
-
-/// 從網址下載外掛檔：回傳（檔名, 內容）。
-async fn fetch_plugin(url: String) -> Result<(String, String), String> {
-    let response = crate::search::http_client()
-        .get(&url)
-        .send()
-        .await
-        .map_err(|_| "連不上這個網址，請確認網址與網路連線".to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("網站回應錯誤（HTTP {}），請確認網址", response.status().as_u16()));
-    }
-    let name = url.rsplit('/').next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
-    let bytes = crate::net::read_limited(response, crate::search::MAX_DOWNLOAD_SIZE).await.map_err(|e| match e {
-        crate::net::ReadError::TooLarge => "這個檔案太大了，不像是搜尋外掛，請確認網址".to_string(),
-        crate::net::ReadError::Interrupted(_) => "下載到一半中斷了，請再試一次".to_string(),
-    })?;
-    Ok((name, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 impl App {
-    pub fn search_engine_name(&self, site: &str) -> String {
-        self.search_engine.plugin_by_site(site).map_or_else(|| site.to_string(), |p| p.full_name.clone())
-    }
-
-    /// 選到的外掛的名稱清單（傳給 nova2）。
-    fn selected_plugins(&self) -> Vec<String> {
-        match &self.search_page.plugins {
-            PluginChoice::Enabled => self.search_engine.enabled_plugins().iter().map(|p| p.name.clone()).collect(),
-            PluginChoice::All => self.search_engine.plugins.iter().map(|p| p.name.clone()).collect(),
-            PluginChoice::One(name, _) => vec![name.clone()],
+    /// 選到的來源的代碼。
+    fn selected_sources(&self) -> Vec<String> {
+        let sources = self.search_engine.sources.iter();
+        match &self.search_page.sources {
+            SourceChoice::Enabled => sources.filter(|s| s.enabled).map(|s| s.id.clone()).collect(),
+            SourceChoice::All => sources.map(|s| s.id.clone()).collect(),
+            SourceChoice::One(id, _) => vec![id.clone()],
         }
     }
 
-    /// 分類清單：「所有分類」加上選到的外掛支援的分類（`fillCatCombobox`）。
+    /// 分類清單：「所有分類」加上選到的來源支援的分類（`fillCatCombobox`）。
     pub fn search_categories(&self) -> Vec<CategoryChoice> {
-        let names = self.selected_plugins();
+        let selected = self.selected_sources();
         let mut categories: Vec<String> = self
             .search_engine
-            .plugins
+            .sources
             .iter()
-            .filter(|p| names.contains(&p.name))
-            .flat_map(|p| p.categories.iter().cloned())
+            .filter(|s| selected.contains(&s.id))
+            .flat_map(crate::search::Source::categories)
             .collect();
         categories.sort_by_key(|c| crate::search::category_name(c).to_string());
         categories.dedup();
         std::iter::once("all".to_string()).chain(categories).map(CategoryChoice).collect()
     }
 
-    pub fn search_plugin_choices(&self) -> Vec<PluginChoice> {
-        let mut list = vec![PluginChoice::Enabled, PluginChoice::All];
-        list.extend(self.search_engine.plugins.iter().map(|p| PluginChoice::One(p.name.clone(), p.full_name.clone())));
+    pub fn search_source_choices(&self) -> Vec<SourceChoice> {
+        let mut list = vec![SourceChoice::Enabled, SourceChoice::All];
+        list.extend(self.search_engine.sources.iter().map(|s| SourceChoice::One(s.id.clone(), s.name.clone())));
         list
     }
 
-    /// 要用到搜尋引擎時（顯示搜尋分頁、外掛或設定對話框）才準備；只做一次。
-    pub(super) fn prepare_search(&mut self) {
-        if let Err(error) = self.search_engine.prepare(&self.search_settings.python_path) {
-            self.notice = Some(error);
+    /// 第一次用到搜尋時（搜尋分頁、來源對話框）：說明以前的 Python 外掛不能再用。
+    pub(super) fn show_search_notice(&mut self) {
+        if let Some(text) = self.search_engine.take_notice() {
+            self.notice = Some(text);
         }
     }
 
-    pub(super) fn load_search_plugins(&mut self) -> Task<Message> {
-        self.prepare_search();
-        if self.search_engine.readiness().is_err() {
-            return Task::none();
-        }
-        Task::perform(self.search_engine.load_plugins_task(), |r| Message::Search(SearchMessage::PluginsLoaded(r)))
-    }
-
-    fn plugin_dialog(&mut self) -> Option<&mut PluginDialog> {
+    fn source_dialog(&mut self) -> Option<&mut SourceDialog> {
         match &mut self.dialog {
-            Some(Dialog::SearchPlugins(d)) => Some(d),
+            Some(Dialog::SearchSources(d)) => Some(d),
             _ => None,
+        }
+    }
+
+    /// 對話框裡開始做一件要等的事。
+    fn start_source_task(&mut self, task: SourceTask) {
+        if let Some(d) = self.source_dialog() {
+            d.busy = Some(task);
+            d.message = None;
+        }
+    }
+
+    /// 做完了：顯示結果。
+    fn finish_source_task(&mut self, result: Result<String, String>) {
+        // 選到的來源可能已經移除。
+        if let SourceChoice::One(id, _) = &self.search_page.sources {
+            if self.search_engine.get(id).is_none() {
+                self.search_page.sources = SourceChoice::Enabled;
+            }
+        }
+        if let Some(d) = self.source_dialog() {
+            d.busy = None;
+            d.message = Some(result);
         }
     }
 
@@ -353,29 +358,32 @@ impl App {
             return Task::none();
         };
         if result.file_url.to_ascii_lowercase().starts_with("magnet:") {
-            let mut dialog = self.new_add_dialog(true);
-            if let Dialog::AddLink(form) = &mut dialog {
-                form.source = result.file_url;
-            }
-            return self.open_dialog(dialog);
+            return self.open_fetched(Fetched::Magnet(result.file_url));
         }
-        let Some(plugin) = self.search_engine.plugin_by_site(&result.site_url).map(|p| p.name.clone()) else {
-            self.notice = Some("找不到這筆結果的搜尋外掛，可能已經移除了；請重新搜尋".into());
-            return Task::none();
-        };
-        self.notice = Some(format!("正在透過「{}」下載 torrent 檔…", self.search_engine_name(&result.site_url)));
-        Task::perform(self.search_engine.download_task(plugin, result.file_url), |r| {
-            Message::Search(SearchMessage::Downloaded(r))
-        })
+        self.notice = Some(format!("正在從「{}」下載 torrent 檔…", result.engine));
+        Task::perform(self.search_engine.download_task(&result), |r| Message::Search(SearchMessage::Downloaded(r)))
+    }
+
+    /// 用拿到的磁力連結或 .torrent 檔開啟新增對話框。
+    fn open_fetched(&mut self, fetched: Fetched) -> Task<Message> {
+        let link = matches!(fetched, Fetched::Magnet(_));
+        let mut dialog = self.new_add_dialog(link);
+        if let Dialog::AddLink(form) | Dialog::AddFile(form) = &mut dialog {
+            form.source = match fetched {
+                Fetched::Magnet(link) => link,
+                Fetched::File(path) => path.display().to_string(),
+            };
+        }
+        self.open_dialog(dialog)
     }
 
     pub(super) fn update_search(&mut self, message: SearchMessage) -> Task<Message> {
         match message {
             SearchMessage::QueryChanged(text) => self.search_page.query = text,
             SearchMessage::Category(c) => self.search_page.category = c.0,
-            SearchMessage::Plugins(choice) => {
-                self.search_page.plugins = choice;
-                // 新的外掛不支援目前的分類時，回到「所有分類」。
+            SearchMessage::Sources(choice) => {
+                self.search_page.sources = choice;
+                // 新的來源不支援目前的分類時，回到「所有分類」。
                 let category = self.search_page.category.clone();
                 if !self.search_categories().iter().any(|c| c.0 == category) {
                     self.search_page.category = "all".into();
@@ -391,9 +399,9 @@ impl App {
                     self.notice = Some(reason);
                     return Task::none();
                 }
-                let plugins = self.selected_plugins();
-                if plugins.is_empty() {
-                    self.notice = Some("沒有可以用的搜尋外掛，請按「搜尋外掛…」安裝或啟用外掛".into());
+                let sources = self.selected_sources();
+                if sources.is_empty() {
+                    self.notice = Some("沒有啟用的搜尋來源，請按「搜尋來源…」加入或啟用".into());
                     return Task::none();
                 }
                 // 同 qBittorrent `updateHistory`：新的關鍵字放到最後，超過長度丟掉最舊的。
@@ -410,7 +418,7 @@ impl App {
                 let id = self.search_page.next_id;
                 self.search_page.next_id += 1;
                 let (task, handle) =
-                    Task::run(self.search_engine.search(plugins, category, pattern.clone()), move |e| {
+                    Task::run(self.search_engine.search(&sources, category, pattern.clone()), move |e| {
                         Message::Search(SearchMessage::Event(id, e))
                     })
                     .abortable();
@@ -442,12 +450,13 @@ impl App {
                 if let Some(job) = self.search_page.jobs.iter_mut().find(|j| j.id == id) {
                     match event {
                         SearchEvent::Results(results) => job.results.extend(results),
-                        SearchEvent::Finished(result) => {
+                        SearchEvent::Finished(outcome) => {
                             job.handle = None;
                             if job.status == JobStatus::Running {
-                                job.status = match result {
-                                    Ok(()) => JobStatus::Finished,
-                                    Err(error) => JobStatus::Failed(error),
+                                job.status = match outcome {
+                                    SearchOutcome::Done => JobStatus::Finished,
+                                    SearchOutcome::Partial(error) => JobStatus::Partial(error),
+                                    SearchOutcome::Failed(error) => JobStatus::Failed(error),
                                 };
                             }
                             self.save_search_session();
@@ -480,47 +489,12 @@ impl App {
                     self.search_page.category = list[next].0.clone();
                 }
             }
-            SearchMessage::CyclePlugins(forward) => {
-                let list = self.search_plugin_choices();
+            SearchMessage::CycleSources(forward) => {
+                let list = self.search_source_choices();
                 if !list.is_empty() {
-                    let at = list.iter().position(|c| *c == self.search_page.plugins).unwrap_or(0);
+                    let at = list.iter().position(|c| *c == self.search_page.sources).unwrap_or(0);
                     let next = if forward { (at + 1) % list.len() } else { (at + list.len() - 1) % list.len() };
-                    return self.update_search(SearchMessage::Plugins(list[next].clone()));
-                }
-            }
-            SearchMessage::CheckUpdates => {
-                if let Some(Dialog::SearchPlugins(dialog)) = &mut self.dialog {
-                    dialog.busy = true;
-                    dialog.message = None;
-                }
-                return Task::perform(crate::search::fetch_versions(), |r| {
-                    Message::Search(SearchMessage::UpdatesFetched(r))
-                });
-            }
-            SearchMessage::UpdatesFetched(result) => {
-                let outcome =
-                    result.map(|text| crate::search::parse_versions(&text, &self.search_engine.installed_versions()));
-                let Some(Dialog::SearchPlugins(dialog)) = &mut self.dialog else { return Task::none() };
-                dialog.busy = false;
-                match outcome {
-                    Err(error) => dialog.message = Some(Err(error)),
-                    Ok((updates, invalid)) if updates.is_empty() => {
-                        dialog.message = Some(if invalid > 0 {
-                            Err(format!("更新資訊裡有 {invalid} 個外掛的資料格式不對，其他外掛都已經是最新版"))
-                        } else {
-                            Ok("所有外掛都已經是最新版".into())
-                        });
-                    }
-                    Ok((updates, _)) => {
-                        // 同 qBittorrent 的 PluginSelectDialog：有新版就直接更新（重新安裝）。
-                        let names: Vec<String> = updates.iter().map(|(n, v)| format!("{n} {v}")).collect();
-                        dialog.message = Some(Ok(format!("正在更新：{}", names.join("、"))));
-                        dialog.busy = true;
-                        return Task::batch(updates.into_iter().map(|(name, _)| {
-                            let url = format!("{}{name}.py", crate::search::UPDATE_URL);
-                            Task::perform(fetch_plugin(url), |r| Message::Search(SearchMessage::InstallFetched(r)))
-                        }));
-                    }
+                    return self.update_search(SearchMessage::Sources(list[next].clone()));
                 }
             }
             SearchMessage::Setting(change) => {
@@ -529,7 +503,6 @@ impl App {
                         SearchSettingChange::HistoryLength(v) => form.search.history_length = v,
                         SearchSettingChange::StoreTabs(v) => form.search.store_tabs = v,
                         SearchSettingChange::StoreResults(v) => form.search.store_results = v,
-                        SearchSettingChange::PythonPath(v) => form.search.python_path = v,
                     }
                 }
             }
@@ -540,16 +513,12 @@ impl App {
             }
             SearchMessage::Download(index) => return self.open_search_result(self.search_page.active, index),
             SearchMessage::Downloaded(result) => match result {
-                Ok(path) => {
+                Ok(fetched) => {
                     self.notice = None;
-                    let mut dialog = self.new_add_dialog(false);
-                    if let Dialog::AddFile(form) = &mut dialog {
-                        form.source = path;
-                    }
-                    return self.open_dialog(dialog);
+                    return self.open_fetched(fetched);
                 }
                 Err(error) => {
-                    self.notice = Some(format!("搜尋外掛沒辦法下載這個 torrent：{error}；可以改開說明頁手動下載"))
+                    self.notice = Some(format!("沒辦法下載這個 torrent：{error}；可以改開說明頁手動下載"));
                 }
             },
             SearchMessage::OpenDescription(index) => {
@@ -589,146 +558,118 @@ impl App {
                     job.filter.max_size = v;
                 }
             }
-            SearchMessage::PluginsLoaded(result) => match result {
-                Ok(plugins) => {
-                    let pending = self.plugin_dialog().and_then(|d| d.pending.take());
-                    if let Some(name) = &pending {
-                        // 同原版：nova2 認不得的外掛（匯入失敗、格式不對）不保留。
-                        let message = match plugins.iter().find(|p| &p.name == name) {
-                            Some(p) => Ok(format!("已經安裝「{}」（版本 {}）", p.full_name, p.version)),
-                            None => {
-                                self.search_engine.remove_failed_install(name);
-                                Err("這個外掛不支援或格式有誤，沒有安裝".to_string())
-                            }
-                        };
-                        if let Some(d) = self.plugin_dialog() {
-                            d.busy = false;
-                            if message.is_ok() {
-                                d.source.clear();
-                            }
-                            d.message = Some(message);
-                        }
-                    }
-                    self.search_engine.plugins = plugins;
-                    if let PluginChoice::One(name, _) = &self.search_page.plugins {
-                        if !self.search_engine.plugins.iter().any(|p| &p.name == name) {
-                            self.search_page.plugins = PluginChoice::Enabled;
-                        }
-                    }
-                }
-                Err(error) => self.notice = Some(format!("讀不到搜尋外掛清單：{error}")),
-            },
             SearchMessage::ToggleWidget => {
                 self.search_widget = !self.search_widget;
                 if !self.search_widget && self.page == super::Page::Search {
                     self.page = super::Page::Transfers;
                 }
                 self.save_search_widget();
-                if self.search_widget && self.search_engine.plugins.is_empty() {
-                    return self.load_search_plugins();
+            }
+            SearchMessage::OpenSources => return self.open_dialog(Dialog::SearchSources(SourceDialog::default())),
+            SearchMessage::ToggleSource(id, enabled) => {
+                if let Err(error) = self.search_engine.set_enabled(&id, enabled) {
+                    self.finish_source_task(Err(error));
                 }
             }
-            SearchMessage::OpenPlugins => return self.open_dialog(Dialog::SearchPlugins(PluginDialog::default())),
-            SearchMessage::TogglePlugin(name, enabled) => {
-                if let Err(error) = self.search_engine.set_enabled(&name, enabled) {
-                    self.notice = Some(error);
-                }
-            }
-            SearchMessage::Uninstall(name) => {
-                let full = self
-                    .search_engine
-                    .plugins
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map(|p| p.full_name.clone())
-                    .unwrap_or_else(|| name.clone());
-                let result = self.search_engine.uninstall(&name).map(|()| format!("已經移除「{full}」"));
-                if let Some(d) = self.plugin_dialog() {
-                    d.message = Some(result);
-                }
-            }
-            SearchMessage::InstallSource(text) => {
-                if let Some(d) = self.plugin_dialog() {
-                    d.source = text;
-                    d.message = None;
-                }
-            }
-            SearchMessage::Install => {
-                let Some(source) = self.plugin_dialog().map(|d| d.source.trim().to_string()) else {
-                    return Task::none();
+            SearchMessage::RemoveSource(id) => {
+                let Some(source) = self.search_engine.get(&id) else { return Task::none() };
+                let name = source.name.clone();
+                let result = if source.built_in {
+                    Err(format!("「{name}」是內建的來源，不能移除；不想用的話取消勾選就好"))
+                } else {
+                    self.search_engine.remove(&id).map(|()| format!("已經移除「{name}」"))
                 };
-                if source.is_empty() {
+                self.finish_source_task(result);
+            }
+            SearchMessage::SourceName(v) => self.source_dialog().into_iter().for_each(|d| d.name.clone_from(&v)),
+            SearchMessage::SourceUrl(v) => self.source_dialog().into_iter().for_each(|d| d.url.clone_from(&v)),
+            SearchMessage::SourceKey(v) => self.source_dialog().into_iter().for_each(|d| d.api_key.clone_from(&v)),
+            SearchMessage::ShowKey(v) => self.source_dialog().into_iter().for_each(|d| d.show_key = v),
+            SearchMessage::ImportPath(v) => self.source_dialog().into_iter().for_each(|d| d.import.clone_from(&v)),
+            SearchMessage::AddTorznab => {
+                let Some(d) = self.source_dialog() else { return Task::none() };
+                if d.busy.is_some() || d.url.trim().is_empty() {
                     return Task::none();
                 }
+                let (url, key) = (d.url.clone(), d.api_key.clone());
                 if let Err(reason) = self.search_engine.readiness() {
-                    if let Some(d) = self.plugin_dialog() {
-                        d.message = Some(Err(reason));
-                    }
+                    self.finish_source_task(Err(reason));
                     return Task::none();
                 }
-                if let Some(d) = self.plugin_dialog() {
-                    d.busy = true;
-                    d.message = None;
-                }
-                let lower = source.to_ascii_lowercase();
-                if lower.starts_with("http://") || lower.starts_with("https://") {
-                    return Task::perform(fetch_plugin(source), |r| Message::Search(SearchMessage::InstallFetched(r)));
-                }
-                let path = std::path::PathBuf::from(source.strip_prefix("file://").unwrap_or(&source));
-                let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let read = std::fs::read_to_string(&path)
-                    .map(|text| (file_name, text))
-                    .map_err(|_| "讀不到這個檔案，請確認路徑".to_string());
-                return self.update_search(SearchMessage::InstallFetched(read));
+                self.start_source_task(SourceTask::Adding);
+                return Task::perform(crate::search::check_torznab(url, key), |r| {
+                    Message::Search(SearchMessage::TorznabChecked(r))
+                });
             }
-            SearchMessage::InstallFetched(result) => {
-                let outcome = result.and_then(|(file, text)| self.search_engine.install(&file, &text));
-                match outcome {
-                    Ok(name) => {
-                        // 重新載入外掛清單，確認 nova2 認得這個外掛。
-                        if let Some(d) = self.plugin_dialog() {
-                            d.pending = Some(name);
-                        }
-                        return self.load_search_plugins();
-                    }
-                    Err(error) => {
-                        if let Some(d) = self.plugin_dialog() {
-                            d.busy = false;
-                            d.message = Some(Err(error));
-                        }
+            SearchMessage::TorznabChecked(result) => {
+                let name = self.source_dialog().map(|d| d.name.clone()).unwrap_or_default();
+                let result = result.and_then(|(torznab, title)| self.search_engine.add_torznab(&name, &title, torznab));
+                if result.is_ok() {
+                    if let Some(d) = self.source_dialog() {
+                        (d.name, d.url, d.api_key) = Default::default();
                     }
                 }
+                self.finish_source_task(result);
             }
-            SearchMessage::OpenPluginSite => {
-                return self
-                    .update(Message::Rss(super::RssMessage::OpenLink("https://plugins.qbittorrent.org".into())));
+            SearchMessage::Import => {
+                let Some(d) = self.source_dialog() else { return Task::none() };
+                let source = d.import.trim().to_string();
+                if d.busy.is_some() || source.is_empty() {
+                    return Task::none();
+                }
+                if crate::search::is_web_url(&source) {
+                    if let Err(reason) = self.search_engine.readiness() {
+                        self.finish_source_task(Err(reason));
+                        return Task::none();
+                    }
+                    self.start_source_task(SourceTask::Importing);
+                    return Task::perform(crate::search::fetch_definition(source), |r| {
+                        Message::Search(SearchMessage::ImportFetched(r))
+                    });
+                }
+                let read = crate::search::read_definition(std::path::Path::new(&crate::local_source(&source)));
+                return self.update_search(SearchMessage::ImportFetched(read));
             }
+            SearchMessage::ImportFetched(result) => {
+                let result = result.and_then(|text| self.search_engine.import(&text));
+                if result.is_ok() {
+                    self.source_dialog().into_iter().for_each(|d| d.import.clear());
+                }
+                self.finish_source_task(result);
+            }
+            SearchMessage::TestSource(id) => {
+                self.start_source_task(SourceTask::Testing);
+                return Task::perform(self.search_engine.test_task(&id), |r| {
+                    Message::Search(SearchMessage::SourceTested(r))
+                });
+            }
+            SearchMessage::SourceTested(result) => self.finish_source_task(result),
         }
         Task::none()
     }
 
-    /// 外掛對話框的按鍵（輸入框以外）：↑↓ 移動、空白鍵啟用／停用、Delete 移除。
-    pub(super) fn plugin_dialog_key(&mut self, key: &iced::keyboard::Key) -> Option<Task<Message>> {
+    /// 來源對話框的按鍵（輸入框以外）：↑↓ 移動、空白鍵啟用／停用、Delete 移除。
+    pub(super) fn source_dialog_key(&mut self, key: &iced::keyboard::Key) -> Option<Task<Message>> {
         use iced::keyboard::key::Named;
         use iced::keyboard::Key;
-        let count = self.search_engine.plugins.len();
-        let cursor = self.plugin_dialog()?.cursor.min(count.saturating_sub(1));
-        let plugin = self.search_engine.plugins.get(cursor).map(|p| (p.name.clone(), p.enabled));
+        let count = self.search_engine.sources.len();
+        let cursor = self.source_dialog()?.cursor.min(count.saturating_sub(1));
+        let source = self.search_engine.sources.get(cursor).map(|s| (s.id.clone(), s.enabled));
         match key.as_ref() {
             Key::Named(Named::ArrowDown | Named::ArrowUp) => {
                 let down = matches!(key.as_ref(), Key::Named(Named::ArrowDown));
-                if let Some(d) = self.plugin_dialog() {
+                if let Some(d) = self.source_dialog() {
                     d.cursor = if down { (cursor + 1).min(count.saturating_sub(1)) } else { cursor.saturating_sub(1) };
                 }
                 Some(Task::none())
             }
             Key::Named(Named::Space) => {
-                let (name, enabled) = plugin?;
-                Some(self.update_search(SearchMessage::TogglePlugin(name, !enabled)))
+                let (id, enabled) = source?;
+                Some(self.update_search(SearchMessage::ToggleSource(id, !enabled)))
             }
             Key::Named(Named::Delete) => {
-                let (name, _) = plugin?;
-                Some(self.update_search(SearchMessage::Uninstall(name)))
+                let (id, _) = source?;
+                Some(self.update_search(SearchMessage::RemoveSource(id)))
             }
             _ => None,
         }
@@ -741,11 +682,11 @@ impl App {
         if ctrl {
             let shift = self.modifiers().shift();
             return match key.as_ref() {
-                // iced 的下拉選單不能用鍵盤操作：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換外掛。
+                // iced 的下拉選單不能用鍵盤操作：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換來源。
                 Key::Named(Named::ArrowDown | Named::ArrowUp) => {
                     let forward = matches!(key.as_ref(), Key::Named(Named::ArrowDown));
                     Some(self.update_search(if shift {
-                        SearchMessage::CyclePlugins(forward)
+                        SearchMessage::CycleSources(forward)
                     } else {
                         SearchMessage::CycleCategory(forward)
                     }))
@@ -760,7 +701,7 @@ impl App {
             };
         }
         let job = self.search_page.current()?;
-        let visible = job.visible(|s| self.search_engine_name(s));
+        let visible = job.visible();
         let current = job.selected.and_then(|s| visible.iter().position(|&i| i == s));
         let target = match key.as_ref() {
             Key::Named(Named::ArrowDown) => current.map_or(0, |i| (i + 1).min(visible.len().saturating_sub(1))),
@@ -821,9 +762,7 @@ impl App {
             .map(|j| StoredTab { id: j.id.to_string(), pattern: j.pattern.clone(), results: j.results.clone() })
             .collect();
         let current = self.search_page.current().map(|j| j.id.to_string());
-        let names = |site: &str| self.search_engine.plugin_by_site(site).map(|p| p.name.clone()).unwrap_or_default();
-        if let Err(e) = storage::save_session(dir, &tabs, current.as_deref(), self.search_settings.store_results, names)
-        {
+        if let Err(e) = storage::save_session(dir, &tabs, current.as_deref(), self.search_settings.store_results) {
             eprintln!("無法儲存搜尋分頁：{e}");
         }
     }
@@ -831,12 +770,7 @@ impl App {
     /// 設定對話框按下完成：套用搜尋設定。
     pub(super) fn apply_search_settings(&mut self, settings: SearchSettings) -> Result<(), BackendError> {
         let changed_tabs = settings.store_tabs != self.search_settings.store_tabs;
-        // 換了 Python 路徑：馬上重新找（mock 模式不執行 Python）。
-        let changed_python = settings.python_path != self.search_settings.python_path;
         self.search_settings = settings;
-        if changed_python && self.search_data_dir.is_some() {
-            self.search_engine.python = crate::search::find_python(&self.search_settings.python_path);
-        }
         let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);
         self.search_history.drain(..excess);
         let Some(dir) = self.search_data_dir.clone() else { return Ok(()) };
@@ -851,17 +785,22 @@ impl App {
         Ok(())
     }
 
-    /// mock 模式的範例結果（截圖與介面測試用，不會執行 Python）。
+    /// mock 模式的範例結果（截圖與介面測試用，不連網路）。
     pub(super) fn search_demo(&mut self) {
         let site = "https://demo.example".to_string();
-        self.search_engine.plugins = vec![PluginInfo {
-            name: "demo".into(),
-            full_name: "範例搜尋引擎".into(),
-            url: site.clone(),
-            categories: vec!["movies".into(), "software".into()],
-            version: "1.0".into(),
-            enabled: true,
-        }];
+        let torznab = |id: &str, name: &str, enabled| crate::search::Source {
+            id: id.into(),
+            name: name.into(),
+            enabled,
+            built_in: false,
+            kind: crate::search::SourceKind::Torznab(Torznab {
+                url: format!("{site}/{id}"),
+                api_key: String::new(),
+                categories: vec!["movies".into(), "software".into()],
+            }),
+        };
+        self.search_engine.sources.push(torznab("demo", "範例搜尋引擎", true));
+        self.search_engine.sources.push(torznab("off", "停用的來源", false));
         let rows = [
             ("ubuntu 26.10 desktop amd64", 6_400_000_000i64, 1520, 88, 1_790_000_000),
             ("ubuntu 26.10 server amd64", 3_100_000_000, 610, 21, 1_790_100_000),
@@ -877,6 +816,8 @@ impl App {
                 size: *size,
                 seeders: *seeds,
                 leechers: *leech,
+                engine: "範例搜尋引擎".into(),
+                source: "demo".into(),
                 site_url: site.clone(),
                 desc_link: format!("{site}/{i}"),
                 pub_date: Some(*date),
@@ -902,16 +843,7 @@ mod tests {
     use super::*;
 
     fn result(name: &str, size: i64, seeders: i64) -> SearchResult {
-        SearchResult {
-            file_url: String::new(),
-            name: name.into(),
-            size,
-            seeders,
-            leechers: 0,
-            site_url: String::new(),
-            desc_link: String::new(),
-            pub_date: None,
-        }
+        SearchResult { name: name.into(), size, seeders, ..SearchResult::default() }
     }
 
     #[test]
@@ -930,17 +862,16 @@ mod tests {
             sort: (SearchColumn::Seeders, true),
             handle: None,
         };
-        let name = |_: &str| String::new();
-        assert_eq!(job.visible(name), vec![0, 1], "名稱要包含每個詞（不分大小寫、不管順序）");
+        assert_eq!(job.visible(), vec![0, 1], "名稱要包含每個詞（不分大小寫、不管順序）");
         job.pattern = "\"big bunny\"".into();
-        assert!(job.visible(name).is_empty(), "雙引號：整個詞組");
+        assert!(job.visible().is_empty(), "雙引號：整個詞組");
         job.filter.names_only = false;
-        assert_eq!(job.visible(name), vec![2, 0, 1], "種子多的在前");
+        assert_eq!(job.visible(), vec![2, 0, 1], "種子多的在前");
         job.filter.min_seeds = "10".into();
         job.filter.max_size = "1500".into();
-        assert_eq!(job.visible(name), vec![2]);
+        assert_eq!(job.visible(), vec![2]);
         job.filter = JobFilter { names_only: false, ..JobFilter::default() };
         job.sort = (SearchColumn::Size, false);
-        assert_eq!(job.visible(name), vec![1, 2, 0]);
+        assert_eq!(job.visible(), vec![1, 2, 0]);
     }
 }

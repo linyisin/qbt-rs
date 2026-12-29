@@ -276,7 +276,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
             // qBittorrent 只放在 RSS 分頁的按鈕；放進選單，鍵盤（Alt+T）也開得到。
             Entry::action("RSS 下載器…", "", Some(Message::Rss(RssMessage::OpenDownloader))),
             // 同上：qBittorrent 只放在搜尋分頁的按鈕。
-            Entry::action("搜尋外掛…", "", Some(Message::Search(SearchMessage::OpenPlugins))),
+            Entry::action("搜尋來源…", "", Some(Message::Search(SearchMessage::OpenSources))),
             Entry::Separator,
             // qBittorrent「工具 → 下載完成後」。
             Entry::Submenu {

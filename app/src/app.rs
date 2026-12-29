@@ -46,7 +46,8 @@ pub use rss_page::unix_ms;
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
 pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
 pub use search_page::{
-    JobStatus, PluginDialog, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange,
+    JobStatus, SearchColumn, SearchForm, SearchJob, SearchMessage, SearchPageState, SearchSettingChange, SourceDialog,
+    SourceTask,
 };
 pub use share_limits_form::{
     describe_minutes as share_limits_describe_minutes, describe_ratio as share_limits_describe_ratio,
@@ -225,6 +226,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// 從命令列開啟、還在等新增對話框的 torrent（一次顯示一個，同 qBittorrent 每個檔案一個對話框）。
     pub queued_adds: VecDeque<String>,
+    /// 啟動時命令列上的 --skip-dialog、--add-stopped。macOS 的檔案是啟動後才由系統交過來的，也要套用。
+    launch_options: Vec<String>,
     /// 等著詢問是否合併 tracker 的重複 torrent（有其他對話框開著時先排隊）。
     pub queued_duplicates: VecDeque<crate::backend::DuplicateTorrent>,
     pub menu: Option<MenuState>,
@@ -283,7 +286,7 @@ impl App {
             BackendChoice::Mock => Arc::new(MockBackend::new(options.seed, options.mock_count)),
             BackendChoice::Librqbit(config) => Arc::new(LibrqbitBackend::start(config.clone())),
         };
-        // 搜尋引擎：nova3 放在資料資料夾；mock 模式不執行 Python，用範例結果。
+        // 搜尋引擎：來源清單放在資料資料夾；mock 模式不連網路，用範例結果。
         let (search, search_widget) = match &options.backend {
             BackendChoice::Mock => (crate::search::SearchEngine::new(None), true),
             BackendChoice::Librqbit(config) => {
@@ -374,6 +377,7 @@ impl App {
             watch_ticks: 0,
             dialog: None,
             queued_adds: VecDeque::new(),
+            launch_options: options.add.iter().filter(|a| a.starts_with('@')).cloned().collect(),
             queued_duplicates: VecDeque::new(),
             menu: None,
             notice: None,
@@ -402,7 +406,6 @@ impl App {
             geoip_changed: false,
         };
         if matches!(options.backend, BackendChoice::Mock) {
-            app.prepare_search();
             app.search_demo();
         }
         if let Some(error) = rss_error {
@@ -504,7 +507,7 @@ impl App {
                 }
                 StartDialog::About => Some(Dialog::About),
                 StartDialog::RssDownloader => Some(Dialog::RssDownloader(Box::new(RuleEditor::new(&app.rss)))),
-                StartDialog::SearchPlugins => Some(Dialog::SearchPlugins(PluginDialog::default())),
+                StartDialog::SearchSources => Some(Dialog::SearchSources(SourceDialog::default())),
                 StartDialog::Creator => Some(Dialog::Creator(Box::default())),
                 StartDialog::Category => {
                     // 截圖檢查用：編輯第一個子分類（「預設」說明用父分類的設定）。
@@ -572,9 +575,6 @@ impl App {
             tasks.push(app.update(Message::AddLoadFiles));
         }
         tasks.push(app.next_queued_add());
-        if app.search_widget && !matches!(options.backend, BackendChoice::Mock) {
-            tasks.push(app.load_search_plugins());
-        }
         if startup_menu.is_some() {
             tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(800)).await }, |_| {
                 Message::Rss(RssMessage::OpenContextMenu)
@@ -1357,6 +1357,9 @@ impl App {
                 if available {
                     self.page = page;
                     self.refresh_details();
+                    if page == Page::Search {
+                        self.show_search_notice();
+                    }
                 }
             }
 
@@ -1399,7 +1402,8 @@ impl App {
             // 另一份 qbt-rs（例如從檔案管理員開啟 .torrent）送來的：叫出視窗並加入
             // （同 qBittorrent `Application::processMessage`、`processParams`）。
             Message::Instance(sources) => {
-                self.add_from_command_line(&sources);
+                let options = if cfg!(target_os = "macos") { self.launch_options.clone() } else { Vec::new() };
+                self.add_from_command_line(&[options, sources].concat());
                 self.refresh();
                 let show = self.open_window();
                 let next = self.next_queued_add();
