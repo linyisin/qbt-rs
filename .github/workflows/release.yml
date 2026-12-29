@@ -102,6 +102,14 @@ jobs:
           else
             cargo build --locked --release -p qbt-rs
           fi
+      # 測的是要發佈的執行檔，不是除錯版。
+      - name: 實際執行（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/smoke-test.ps1 target/release/qbt-rs.exe
+      - name: 實際執行（macOS）
+        if: runner.os == 'macOS'
+        run: ./packaging/macos/smoke-test.sh target/release/qbt-rs
       - name: 打包
         run: |
           mkdir -p "dist/$NAME"

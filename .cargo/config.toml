@@ -1,3 +1,7 @@
 [env]
 # Windows：aws-lc-sys 用附帶的組譯結果，不用另外安裝 NASM。其他平台不受影響。
 AWS_LC_SYS_PREBUILT_NASM = "1"
+
+# Windows：把 C 執行階段編進執行檔。不然沒裝過 Visual C++ 可轉散發套件的電腦會找不到 VCRUNTIME140.dll。
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

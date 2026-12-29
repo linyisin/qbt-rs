@@ -75,8 +75,17 @@ function Added($count) {
     return $false
 }
 
-& $Exe --install
-Check 'install' ($LASTEXITCODE -eq 0)
+# Start-Process: PowerShell doesn't wait for the release build otherwise, which is a window program.
+function Install($what) {
+    $p = Start-Process $Exe -ArgumentList '--install' -PassThru -NoNewWindow -Wait
+    Check $what ($p.ExitCode -eq 0)
+}
+# The program must not need files that aren't part of Windows.
+if ($Exe -match 'release') {
+    $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $Exe)))
+    Check 'no Visual C++ runtime needed' ($bytes -notmatch '(?i)vcruntime140')
+}
+Install 'install'
 Check 'files are installed' ((Test-Path $installed) -and (Test-Path $shortcut))
 $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
 Check "shortcut points to the program ($target)" ($target -eq $installed)
@@ -123,8 +132,7 @@ Run 'starting it again' $engine
 Check 'the window is back' (HasWindow $first $true)
 
 # Updating works while it is running; so does removing it.
-& $Exe --install
-Check 'install while running' ($LASTEXITCODE -eq 0)
+Install 'install while running'
 Stop-Process $first
 $first.WaitForExit()
 Run 'uninstall' @('--uninstall')
