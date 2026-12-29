@@ -186,6 +186,8 @@ impl LibrqbitBackend {
 
         let handles: Vec<Handle> =
             engine.session.with_torrents(|iter| iter.map(|(_, handle)| Arc::clone(handle)).collect());
+        let handles: Vec<Handle> =
+            handles.into_iter().filter(|h| !state.is_arriving(&h.info_hash().as_string())).collect();
         let mut finished = Vec::new();
         let items: Vec<Item> =
             handles.into_iter().map(|handle| self.read_torrent(engine, state, handle, tick, &mut finished)).collect();

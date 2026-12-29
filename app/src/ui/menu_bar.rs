@@ -921,7 +921,7 @@ fn item<'a>(entry: Entry, index: usize, active: bool, is_sub: bool) -> Element<'
             row![
                 check_slot(checked == Some(true), glyph, message.is_some()),
                 label(title).width(Length::Fill),
-                small(shortcut).style(theme::text_secondary),
+                small(crate::platform::shortcuts(shortcut)).style(theme::text_secondary),
             ]
             .spacing(size::SPACE_2)
             .align_y(Alignment::Center)

@@ -1562,7 +1562,7 @@ impl TorrentBackend for MockBackend {
                 if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
                     return Err(BackendError::new(
                         "儲存位置要是完整的資料夾路徑",
-                        "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑",
+                        format!("請輸入像「{}」這樣完整的路徑", crate::platform::example_path("下載")),
                     ));
                 }
                 inner.modify(&ids, |t| {

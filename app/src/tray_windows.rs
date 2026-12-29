@@ -90,7 +90,7 @@ fn notify_data(hwnd: HWND, icon: HICON, tooltip: &str) -> NOTIFYICONDATAW {
 /// 應用程式圖示 → HICON（32 位元 BGRA，AND 遮罩全 0，透明度用 alpha）。
 fn make_icon() -> HICON {
     let rgba = icon_rgba(ICON_SIZE);
-    let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [b, g, r, a]).collect();
     let mask = vec![0u8; (ICON_SIZE * ICON_SIZE / 8) as usize];
     // SAFETY: 兩個緩衝區的大小符合 ICON_SIZE × ICON_SIZE、1 與 32 位元。
     unsafe {
@@ -158,9 +158,8 @@ fn show_menu(hwnd: HWND) {
         DestroyMenu(menu);
         let chosen = chosen as usize;
         if chosen > 0 {
-            match entries.get(chosen - 1) {
-                Some(MenuEntry::Item { event, .. } | MenuEntry::Check { event, .. }) => send(*event),
-                _ => {}
+            if let Some(MenuEntry::Item { event, .. } | MenuEntry::Check { event, .. }) = entries.get(chosen - 1) {
+                send(*event);
             }
         }
     }

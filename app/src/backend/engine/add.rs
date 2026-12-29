@@ -42,6 +42,22 @@ pub(super) fn is_torrent_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
 }
 
+/// 一個還沒完成的新增要求；完成（不管成功或失敗）時自動扣掉。
+struct Adding(Arc<Shared>);
+
+impl Adding {
+    fn start(shared: &Arc<Shared>) -> Adding {
+        shared.lock().adding += 1;
+        Adding(Arc::clone(shared))
+    }
+}
+
+impl Drop for Adding {
+    fn drop(&mut self) {
+        self.0.lock().adding -= 1;
+    }
+}
+
 impl Shared {
     /// 新增 torrent。引擎還在啟動時先排隊，啟動完成後再加入（例如命令列帶進來的 torrent）。
     pub(super) fn add(self: &Arc<Self>, request: AddRequest) -> Result<(), BackendError> {
@@ -138,7 +154,9 @@ impl Shared {
 
         let session = Arc::clone(&engine.session);
         let shared = Arc::clone(self);
+        let adding = Adding::start(self);
         self.spawn(async move {
+            let _adding = adding;
             let response = session.add_torrent(add, Some(options)).await.map_err(|e| {
                 let detail = format!("{e:#}");
                 if detail.contains("no known way to resolve peers") {
@@ -209,6 +227,7 @@ impl Shared {
             }
             let hash = handle.info_hash().as_string();
             let mut state = shared.lock();
+            state.arriving.remove(&hash);
             state.meta.insert(
                 hash.clone(),
                 TorrentMeta {

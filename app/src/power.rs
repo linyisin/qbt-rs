@@ -133,9 +133,11 @@ pub fn run(action: AutoAction) -> Result<(), String> {
     }
     #[cfg(not(test))]
     {
+        use crate::platform::NoConsole;
         std::process::Command::new(program)
             .args(&args)
             .stdin(std::process::Stdio::null())
+            .no_console()
             .spawn()
             .map(crate::autorun::reap)
             .map_err(|e| format!("{program}：{e}"))

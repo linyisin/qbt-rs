@@ -102,7 +102,7 @@ fn mouse_selection_with_modifiers() {
     assert_eq!(app.selected_ids(), app.order[2..=5].to_vec());
 
     // Ctrl：切換單一列。
-    app.modifiers = Modifiers::CTRL;
+    app.modifiers = Modifiers::COMMAND;
     let _ = app.update(Message::RowPressed(c.clone()));
     assert_eq!(app.selection.len(), 5);
     let _ = app.update(Message::RowPressed(c.clone()));
@@ -520,7 +520,7 @@ fn peer_list_menu_ban_copy_and_add() {
     // 滑鼠：點一個、Ctrl 加一個、Shift 範圍。
     let _ = app.update(Message::PeerPressed(keys[0].clone()));
     assert_eq!(app.focus, FocusArea::Details);
-    app.modifiers = Modifiers::CTRL;
+    app.modifiers = Modifiers::COMMAND;
     let _ = app.update(Message::PeerPressed(keys[2].clone()));
     assert_eq!(app.peer_list.selected.len(), 2);
     app.modifiers = Modifiers::SHIFT;

@@ -58,6 +58,7 @@ pub struct TrayState {
 
 impl TrayState {
     /// tooltip 的內文（同 qBittorrent：下載、上傳各一行）。
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn tooltip(&self) -> String {
         format!("下載速度：{}\n上傳速度：{}", self.download, self.upload)
     }
@@ -210,6 +211,44 @@ pub fn icon_png(size: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Windows 的 .ico：檔頭、每個大小 16 bytes 的目錄，後面是 PNG（Vista 以後支援）。
+/// packaging/windows/qbt-rs.ico 就是這個內容，編譯時放進執行檔（build.rs）。
+#[cfg(test)]
+pub fn ico() -> Option<Vec<u8>> {
+    const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+    let images: Vec<(u32, Vec<u8>)> = SIZES.iter().map(|&s| Some((s, icon_png(s)?))).collect::<Option<_>>()?;
+    let mut out = vec![0, 0, 1, 0, images.len() as u8, 0];
+    let mut offset = 6 + 16 * images.len();
+    for (size, png) in &images {
+        // 256 寫成 0；1 個平面、每像素 32 位元。
+        let size = *size as u8;
+        out.extend_from_slice(&[size, size, 0, 0, 1, 0, 32, 0]);
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += png.len();
+    }
+    images.iter().for_each(|(_, png)| out.extend_from_slice(png));
+    Some(out)
+}
+
+/// macOS 的 .icns：檔頭，後面每個大小一段（4 個字元的類型、長度、PNG）。
+#[cfg(any(test, target_os = "macos"))]
+pub fn icns() -> Option<Vec<u8>> {
+    const SIZES: [(&[u8; 4], u32); 6] =
+        [(b"icp4", 16), (b"icp5", 32), (b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)];
+    let mut body = Vec::new();
+    for (kind, size) in SIZES {
+        let png = icon_png(size)?;
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&(png.len() as u32 + 8).to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let mut out = b"icns".to_vec();
+    out.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
+    out.extend_from_slice(&body);
+    Some(out)
+}
+
 /// 把應用程式圖示寫成 hicolor 圖示主題的結構：`dir/<n>x<n>/apps/qbt-rs.png`（安裝腳本用，
 /// 和視窗、通知區域的圖示是同一份程式畫的）。回傳寫出的檔案。
 pub fn export_icons(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
@@ -234,6 +273,8 @@ pub fn window_icon() -> Option<iced::window::Icon> {
 // ───────────────────────────── 平台實作 ─────────────────────────────
 
 pub use platform::TrayHandle;
+#[cfg(target_os = "macos")]
+pub use platform::{replace_method, type_encoding};
 
 #[cfg(target_os = "linux")]
 mod platform {
@@ -450,6 +491,41 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// packaging/windows/qbt-rs.ico 是不是現在的圖示。改了圖示之後，用 `QBT_RS_WRITE_ICO=1` 重新產生。
+    #[test]
+    fn windows_icon_file_is_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/windows/qbt-rs.ico");
+        if std::env::var_os("QBT_RS_WRITE_ICO").is_some() {
+            std::fs::write(&path, ico().unwrap()).unwrap();
+        }
+        let file = std::fs::read(&path).unwrap();
+        let count = usize::from(file[4]);
+        assert_eq!(count, 6);
+        for entry in file[6..6 + 16 * count].as_chunks::<16>().0 {
+            let number = |i: usize| u32::from_le_bytes([entry[i], entry[i + 1], entry[i + 2], entry[i + 3]]) as usize;
+            let png = &file[number(12)..number(12) + number(8)];
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            let size = reader.next_frame(&mut pixels).unwrap().width;
+            // 比畫素不比壓縮後的內容；浮點數在不同平台可能差 1。
+            let same = pixels.iter().zip(icon_rgba(size)).all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(same, "{size}px 的圖示和 icon_rgba 不同");
+        }
+    }
+
+    #[test]
+    fn icns_segments_fill_the_file() {
+        let file = icns().unwrap();
+        let length = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&file[..4], length(4)), (&b"icns"[..], file.len()));
+        let mut at = 8;
+        while at < file.len() {
+            assert_eq!(&file[at + 9..at + 12], b"PNG");
+            at += length(at + 4);
+        }
+        assert_eq!(at, file.len());
+    }
 
     #[test]
     fn template_icon_is_a_black_arrow() {

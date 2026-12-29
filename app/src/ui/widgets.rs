@@ -75,7 +75,7 @@ pub fn icon_button<'a>(glyph: Icon, hint: &'a str, on_press: Option<Message>) ->
         .padding(0)
         .style(theme::toolbar_button)
         .on_press_maybe(on_press);
-    tip(button, hint, tooltip::Position::Bottom)
+    tip(button, crate::platform::shortcuts(hint), tooltip::Position::Bottom)
 }
 
 /// 水平的 1px 分隔線。

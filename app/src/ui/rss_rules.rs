@@ -63,7 +63,7 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     // 匯入／匯出（qBittorrent 的 JSON 格式）。
     let mut io = column![row![
         small("匯入／匯出規則（JSON 檔的完整路徑）").style(theme::text_secondary),
-        text_input("/home/使用者/rss-rules.json", &editor.io_path)
+        text_input(&crate::platform::example_path("rss-rules.json"), &editor.io_path)
             .on_input(|v| msg(RuleMessage::IoPath(v)))
             .font(theme::FONT_UI)
             .size(size::TEXT_BODY)
@@ -94,9 +94,9 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
         None => {}
     }
     content = content.push(io);
-    content = content.push(note(
+    content = content.push(note(crate::platform::shortcuts(
         "鍵盤（輸入框以外）：↑↓ 移動、Shift+↑↓ 多選、Ctrl+A 全選、←→ 切換規則清單與 feed 清單、空白鍵勾選、Ctrl+N 新增規則、F2 重新命名、Delete 刪除、Esc 關閉。滑鼠：Ctrl＋按多選。",
-    ));
+    )));
     frame_sized(
         "RSS 下載器",
         content.into(),

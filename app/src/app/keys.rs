@@ -74,6 +74,7 @@ impl App {
     }
 
     pub(super) fn on_key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
+        let (key, modifiers) = crate::platform::normalize_key(key, modifiers);
         // 鎖住時只有鎖定畫面的輸入框（Enter 由輸入框自己送出），快捷鍵都不作用。
         if self.locked {
             return Task::none();
@@ -94,8 +95,8 @@ impl App {
         // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
         if self.dialog.is_some() {
             return match key {
-                // 設定對話框：Ctrl+Tab／Ctrl+Shift+Tab 換頁（頁面清單的按鈕不能用 Tab 移過去）。
-                Key::Named(Named::Tab) if ctrl && matches!(self.dialog, Some(Dialog::Settings(_))) => {
+                // 設定對話框：Ctrl+Tab／Ctrl+Shift+Tab 換頁（macOS 也是 Ctrl，⌘Tab 是切換程式；頁面清單的按鈕不能用 Tab 移過去）。
+                Key::Named(Named::Tab) if modifiers.control() && matches!(self.dialog, Some(Dialog::Settings(_))) => {
                     if let Some(Dialog::Settings(form)) = &mut self.dialog {
                         form.page = form.page.step(!shift);
                     }

@@ -147,12 +147,33 @@ impl App {
         if std::mem::replace(&mut self.exiting, true) {
             return Task::none();
         }
+        // 記下開始與停好的時間：結束得很慢時看得出卡在哪一步。
+        crate::log::log_msg("開始結束 qbt-rs", crate::log::MsgType::Info);
         self.save_ui_state();
         self.backend.save_before_exit();
         crate::file_logger::flush();
         self.menu = None;
         let close = self.window.take().map_or_else(Task::none, window::close);
         Task::batch([close, Task::perform(self.backend.shutdown(), |()| Message::ExitNow)])
+    }
+
+    /// 引擎已經停好、資料都寫進磁碟了：真的結束。
+    pub(super) fn exit_now(&mut self) -> Task<Message> {
+        crate::log::log_msg("qbt-rs 已經可以結束", crate::log::MsgType::Info);
+        crate::file_logger::flush();
+        if !cfg!(test) {
+            let wake = crate::platform::event_loop_waker();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    wake();
+                }
+                // 沒有要保存的東西了，不讓還沒收尾的背景工作（例如等網路回應）把程式留在背景。
+                eprintln!("qbt-rs：背景工作沒有在 5 秒內收尾，直接結束");
+                std::process::exit(0);
+            });
+        }
+        iced::exit()
     }
 
     /// 主視窗的設定。關閉鈕由 App 處理（可能只是縮到通知區域）。

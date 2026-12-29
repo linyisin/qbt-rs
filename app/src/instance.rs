@@ -12,7 +12,7 @@
 // 和原版不同：
 //   - 鎖用作業系統的檔案鎖（flock；程式當掉時系統會自己放開），不必像 QLockFile 處理殘留的鎖檔。
 //   - 內容是 JSON 字串陣列（原版用 "|" 接起來，路徑裡有 "|" 時會分錯）。
-//   - Windows 還沒有 IPC（標準函式庫沒有 named pipe）：拿不到鎖時只說明已經在執行，不轉送。
+//   - Windows 用具名管道（同 QLocalServer），名稱由資料資料夾的路徑算出來。
 //
 // qBittorrent 的原始版權聲明：
 //
@@ -79,13 +79,13 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use iced::Subscription;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// 一則訊息最大的長度（同 LocalPeer 的 MAX_MESSAGE_SIZE）。
 pub const MAX_MESSAGE_SIZE: usize = 65535;
@@ -105,12 +105,17 @@ pub enum Instance {
     Forwarded,
 }
 
+/// 等待其他份的地方：Unix 是已經開好的 socket；Windows 是管道的名稱（管道要在 tokio 裡建立）。
+#[cfg(unix)]
+type Listener = std::os::unix::net::UnixListener;
+#[cfg(windows)]
+type Listener = String;
+
 /// 第一份持有的鎖與等待中的 socket。鎖要一直留著，程式結束時由作業系統放開。
 #[derive(Debug)]
 pub struct Guard {
     _lock: File,
-    #[cfg(unix)]
-    listener: Option<std::os::unix::net::UnixListener>,
+    listener: Option<Listener>,
     /// 沒辦法等待其他份時的原因（給記錄檔用）；這時仍然當第一份執行，同 qBittorrent。
     pub warning: Option<String>,
 }
@@ -137,20 +142,44 @@ pub fn acquire(data_dir: &Path, sources: &[String]) -> Result<Instance, String> 
     }
 }
 
-/// 資料資料夾裡等待其他份連線的 socket。
+/// 資料資料夾裡等待其他份連線的 socket。作業系統限制 socket 路徑的長度（Linux 108、macOS 104 bytes），
+/// 資料夾太深時改放在使用者自己的執行期資料夾。
 #[cfg(unix)]
 fn socket_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(SOCKET_FILE)
+    const MAX: usize = 100;
+    let path = data_dir.join(SOCKET_FILE);
+    if path.as_os_str().len() <= MAX {
+        return path;
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    runtime.join(unique_name(data_dir))
+}
+
+/// 每個資料資料夾一個管道。
+#[cfg(any(windows, test))]
+fn pipe_name(data_dir: &Path) -> String {
+    format!(r"\\.\pipe\{}", unique_name(data_dir))
+}
+
+/// 由資料資料夾的路徑算出的名稱。Windows 的路徑不分大小寫；用 FNV-1a 是因為新舊版本要算出同一個名稱
+/// （標準函式庫的雜湊不保證）。
+fn unique_name(data_dir: &Path) -> String {
+    let path = data_dir.canonicalize().unwrap_or_else(|_| PathBuf::from(data_dir));
+    let hash = path
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("qbt-rs-{hash:016x}")
 }
 
 #[cfg(unix)]
 fn listen(lock: File, data_dir: &Path) -> Guard {
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
     let path = socket_path(data_dir);
     // 鎖在我們手上，留下來的 socket 檔一定是上次沒清掉的（同 LocalPeer 的 AddressInUseError 處理）。
     let _ = std::fs::remove_file(&path);
-    match UnixListener::bind(&path) {
+    match Listener::bind(&path) {
         Ok(listener) => {
             // 只有自己能連（同 QLocalServer::UserAccessOption）。
             let warning = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
@@ -158,65 +187,84 @@ fn listen(lock: File, data_dir: &Path) -> Guard {
                 .map(|e| format!("無法限制「{}」的權限：{e}", path.display()));
             Guard { _lock: lock, listener: Some(listener), warning }
         }
-        Err(e) => Guard {
-            _lock: lock,
-            listener: None,
-            warning: Some(format!(
-                "無法在「{}」等待其他視窗開啟的 torrent（{e}）；從檔案管理員開啟的 torrent 要等這一份結束後才加得進來",
-                path.display()
-            )),
-        },
+        Err(e) => Guard { _lock: lock, listener: None, warning: Some(listen_warning(&path.display().to_string(), &e)) },
     }
 }
 
-#[cfg(not(unix))]
-fn listen(lock: File, _data_dir: &Path) -> Guard {
-    Guard { _lock: lock, warning: None }
+#[cfg(windows)]
+fn listen(lock: File, data_dir: &Path) -> Guard {
+    Guard { _lock: lock, listener: Some(pipe_name(data_dir)), warning: None }
 }
 
+fn listen_warning(at: &str, e: &std::io::Error) -> String {
+    format!("無法在「{at}」等待其他視窗開啟的 torrent（{e}）；從檔案管理員開啟的 torrent 要等這一份結束後才加得進來")
+}
+
+/// 連到第一份。對方可能剛啟動、還沒開始等待：隔 250 毫秒再試一次（同 LocalPeer::sendMessage）。
 #[cfg(unix)]
-fn forward(data_dir: &Path, sources: &[String]) -> Result<(), String> {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-    let busy = || {
-        format!(
-            "qbt-rs 已經在執行（資料資料夾「{}」），但它沒有回應。請等它啟動完成後再試一次；一直這樣的話，請結束那一份再重新開啟",
-            data_dir.display()
-        )
-    };
-    let body = encode(sources).ok_or_else(|| "要加入的 torrent 太多，請分幾次開啟".to_string())?;
+fn connect(data_dir: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
     let path = socket_path(data_dir);
-    // 對方可能剛啟動、還沒開始等待：隔 250 毫秒再試一次（同 LocalPeer::sendMessage）。
-    let mut stream = None;
-    for attempt in 0..2 {
-        match UnixStream::connect(&path) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) if attempt == 0 => std::thread::sleep(Duration::from_millis(250)),
-            Err(_) => {}
+    let stream = std::os::unix::net::UnixStream::connect(&path).or_else(|_| {
+        std::thread::sleep(Duration::from_millis(250));
+        std::os::unix::net::UnixStream::connect(&path)
+    })?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    Ok(stream)
+}
+
+/// 連到第一份。Windows 的管道要等介面跑起來才建立，也可能正忙著接另一份，所以一直試到時間到。
+#[cfg(windows)]
+fn connect(data_dir: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::{
+        Storage::FileSystem::SECURITY_IDENTIFICATION,
+        UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
+    };
+    // 使用者剛點了檔案，這一份有權把視窗叫到前面：把這個權利讓給第一份。
+    // SAFETY: 沒有指標參數。
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let name = pipe_name(data_dir);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        // SECURITY_IDENTIFICATION：萬一管道是別的程式開的，它也不能冒用我們的身分。
+        match OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(&name) {
+            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            result => return result,
         }
     }
-    let mut stream = stream.ok_or_else(busy)?;
-    stream.set_read_timeout(Some(TIMEOUT)).map_err(|_| busy())?;
-    stream.set_write_timeout(Some(TIMEOUT)).map_err(|_| busy())?;
-    stream.write_all(&(body.len() as u32).to_be_bytes()).map_err(|_| busy())?;
-    stream.write_all(&body).map_err(|_| busy())?;
-    let mut ack = [0u8; ACK.len()];
-    stream.read_exact(&mut ack).map_err(|_| busy())?;
-    if ack != ACK {
-        return Err(busy());
-    }
-    Ok(())
 }
 
-#[cfg(not(unix))]
-fn forward(data_dir: &Path, _sources: &[String]) -> Result<(), String> {
-    Err(format!(
-        "qbt-rs 已經在執行（資料資料夾「{}」）。這個平台還不能把 torrent 交給執行中的那一份，請從它的「檔案」選單加入",
-        data_dir.display()
-    ))
+/// 送一則訊息並等 "ack"。
+fn exchange(mut stream: impl Read + Write, body: &[u8]) -> std::io::Result<()> {
+    // 一次寫完：Windows 的管道把每次寫入當成一段。
+    let mut message = (body.len() as u32).to_be_bytes().to_vec();
+    message.extend_from_slice(body);
+    stream.write_all(&message)?;
+    let mut ack = [0u8; ACK.len()];
+    stream.read_exact(&mut ack)?;
+    if ack == ACK {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::InvalidData.into())
+    }
+}
+
+fn forward(data_dir: &Path, sources: &[String]) -> Result<(), String> {
+    let body = encode(sources).ok_or_else(|| "要加入的 torrent 太多，請分幾次開啟".to_string())?;
+    let (done, result) = std::sync::mpsc::channel();
+    let dir = data_dir.to_path_buf();
+    // 在另一個執行緒做，時間到就放棄：Windows 的管道沒有逾時設定。
+    std::thread::spawn(move || {
+        let _ = done.send(connect(&dir).and_then(|stream| exchange(stream, &body)));
+    });
+    match result.recv_timeout(TIMEOUT * 2) {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(format!(
+            "qbt-rs 已經在執行（資料資料夾「{}」），但它沒有回應。請等它啟動完成後再試一次；一直這樣的話，請結束那一份再重新開啟",
+            data_dir.display()
+        )),
+    }
 }
 
 /// 訊息內容：JSON 字串陣列。太長時回傳 None。
@@ -255,7 +303,6 @@ static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// 留住鎖；之後 `subscription` 會開始接收其他份送來的參數。
 pub fn install(guard: Guard) {
-    #[cfg(unix)]
     LISTENING.store(guard.listener.is_some(), std::sync::atomic::Ordering::Relaxed);
     *GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guard);
 }
@@ -270,22 +317,20 @@ pub fn subscription() -> Subscription<Vec<String>> {
     Subscription::run(run)
 }
 
-#[cfg(unix)]
 fn run() -> impl iced::futures::Stream<Item = Vec<String>> {
     use iced::futures::SinkExt;
     iced::stream::channel(16, async |mut output| {
-        let listener = GUARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-            .and_then(|g| g.listener.take())
-            .and_then(|l| l.set_nonblocking(true).ok().map(|()| l))
-            .and_then(|l| tokio::net::UnixListener::from_std(l).ok());
+        let listener =
+            GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut().and_then(|g| g.listener.take());
         let Some(listener) = listener else {
             return;
         };
         let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(serve(listener, sender));
+        tokio::spawn(async move {
+            if let Err(e) = serve(listener, sender).await {
+                crate::log::log_msg(listen_warning("ipc", &e), crate::log::MsgType::Warning);
+            }
+        });
         while let Some(sources) = received.recv().await {
             if output.send(sources).await.is_err() {
                 break;
@@ -294,32 +339,57 @@ fn run() -> impl iced::futures::Stream<Item = Vec<String>> {
     })
 }
 
-#[cfg(not(unix))]
-fn run() -> impl iced::futures::Stream<Item = Vec<String>> {
-    iced::futures::stream::empty()
-}
+type Sender = tokio::sync::mpsc::UnboundedSender<Vec<String>>;
 
-/// 接受連線；每個連線讀一則訊息、回 "ack"，把內容交給 `sender`。
+/// 接受連線；每個連線讀一則訊息、回 "ack"，把內容交給 `sender`。只有一開始就無法等待時才會結束。
 #[cfg(unix)]
-pub async fn serve(listener: tokio::net::UnixListener, sender: tokio::sync::mpsc::UnboundedSender<Vec<String>>) {
+async fn serve(listener: Listener, sender: Sender) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::UnixListener::from_std(listener)?;
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            // 例如暫時開不了更多檔案：等一下再繼續接受。
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
-        };
-        let sender = sender.clone();
-        tokio::spawn(async move {
-            if let Ok(Ok(Some(sources))) = tokio::time::timeout(TIMEOUT, receive(stream)).await {
-                let _ = sender.send(sources);
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(handle(stream, sender.clone()));
             }
-        });
+            // 例如暫時開不了更多檔案：等一下再繼續接受。
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
     }
 }
 
-#[cfg(unix)]
-async fn receive(mut stream: tokio::net::UnixStream) -> std::io::Result<Option<Vec<String>>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+/// 同上。一個具名管道物件只服務一個連線，所以接到一個就先開好下一個。
+#[cfg(windows)]
+async fn serve(name: Listener, sender: Sender) -> std::io::Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    // first_pipe_instance：名稱已經被別的程式占用時失敗，不和它共用。預設只接受本機的連線，
+    // 預設的權限只有自己與系統管理員能寫入。
+    let mut server = ServerOptions::new().first_pipe_instance(true).create(&name)?;
+    loop {
+        let connected = server.connect().await;
+        let next = loop {
+            match ServerOptions::new().create(&name) {
+                Ok(next) => break next,
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        };
+        let stream = std::mem::replace(&mut server, next);
+        if connected.is_ok() {
+            tokio::spawn(handle(stream, sender.clone()));
+        }
+    }
+}
+
+/// 處理一個連線。
+async fn handle(mut stream: impl AsyncRead + AsyncWrite + Unpin, sender: Sender) {
+    let received = tokio::time::timeout(TIMEOUT, receive(&mut stream)).await;
+    if let Ok(Ok(Some(sources))) = received {
+        let _ = sender.send(sources);
+        // 等對方讀完 "ack" 關掉連線：Windows 的管道先關的話，對方可能讀不到。
+        let _ = tokio::time::timeout(TIMEOUT, stream.read_u8()).await;
+    }
+}
+
+async fn receive(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> std::io::Result<Option<Vec<String>>> {
     let len = stream.read_u32().await? as usize;
     if len > MAX_MESSAGE_SIZE {
         // 太長的丟掉（同 LocalPeer::receivedConnection）。
@@ -362,44 +432,47 @@ mod tests {
 
     #[test]
     fn existing_files_become_absolute() {
-        let dir = temp("abs");
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let file = dir.0.join("a.torrent");
-        std::fs::write(&file, b"x").unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        let relative = pathdiff(&file, &cwd);
-        let out = absolute_sources(&[relative, "magnet:?xt=urn:btih:abc".into(), "不存在.torrent".into()]);
-        assert_eq!(Path::new(&out[0]).canonicalize().unwrap(), file.canonicalize().unwrap());
-        assert!(Path::new(&out[0]).is_absolute());
+        // cargo 在套件的資料夾裡執行測試。
+        let out = absolute_sources(&["Cargo.toml".into(), "magnet:?xt=urn:btih:abc".into(), "不存在.torrent".into()]);
+        assert_eq!(Path::new(&out[0]), Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
         assert_eq!(out[1], "magnet:?xt=urn:btih:abc", "磁力連結照原樣");
         assert_eq!(out[2], "不存在.torrent", "不存在的照原樣（同 cmdoptions.cpp）");
     }
 
-    /// 從 `base` 到 `path` 的相對路徑（測試用的簡單版本：用很多個 ..）。
-    fn pathdiff(path: &Path, base: &Path) -> String {
-        let ups = base.components().count() - 1;
-        let mut rel = PathBuf::new();
-        for _ in 0..ups {
-            rel.push("..");
-        }
-        rel.push(path.strip_prefix("/").unwrap());
-        rel.display().to_string()
+    #[test]
+    fn pipe_names() {
+        let dir = temp("pipe");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let name = pipe_name(&dir.0);
+        assert!(name.starts_with(r"\\.\pipe\qbt-rs-"), "{name}");
+        assert_eq!(name, pipe_name(&dir.0.join(".")), "同一個資料夾算出同一個名稱");
+        assert_ne!(name, pipe_name(&std::env::temp_dir()));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn second_instance_forwards_to_the_first() {
-        let dir = temp("forward");
+        forwards_in(temp("forward")).await;
+    }
+
+    #[tokio::test]
+    async fn long_data_dir_works_too() {
+        let mut dir = temp("long");
+        dir.0.push("很深的資料夾".repeat(8));
+        forwards_in(dir).await;
+    }
+
+    async fn forwards_in(dir: TempDir) {
         let Instance::First(mut guard) = acquire(&dir.0, &[]).unwrap() else { panic!("第一份要拿到鎖") };
         assert!(guard.warning.is_none(), "{:?}", guard.warning);
-        let mode =
-            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(socket_path(&dir.0)).unwrap().permissions());
-        assert_eq!(mode & 0o777, 0o600, "只有自己能連");
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(socket_path(&dir.0)).unwrap().permissions();
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600, "只有自己能連");
+        }
 
         let listener = guard.listener.take().unwrap();
-        listener.set_nonblocking(true).unwrap();
         let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(serve(tokio::net::UnixListener::from_std(listener).unwrap(), sender));
+        let server = tokio::spawn(serve(listener, sender));
 
         // 第二份（同一個資料資料夾）：拿不到鎖，把參數交出去。
         let data_dir = dir.0.clone();
@@ -417,22 +490,23 @@ mod tests {
         assert_eq!(received.recv().await.unwrap(), Vec::<String>::new());
 
         // 太長、格式不對的訊息丟掉，連線也不回 ack。
-        {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut s = tokio::net::UnixStream::connect(socket_path(&dir.0)).await.unwrap();
-            s.write_all(b"\0\0\0\x08not json").await.unwrap();
-            let mut buf = Vec::new();
-            s.read_to_end(&mut buf).await.unwrap();
-            assert!(buf.is_empty());
-        }
+        let data_dir = dir.0.clone();
+        tokio::task::spawn_blocking(move || {
+            for bad in [&b"not json"[..], &[b' '; MAX_MESSAGE_SIZE + 1]] {
+                assert!(exchange(connect(&data_dir).unwrap(), bad).is_err());
+            }
+        })
+        .await
+        .unwrap();
+        assert!(received.try_recv().is_err());
 
         // 第一份結束（鎖放開）之後，下一份又是第一份；留下來的 socket 檔不影響。
+        server.abort();
         drop(guard);
         let Instance::First(again) = acquire(&dir.0, &[]).unwrap() else { panic!("鎖放開後要能再拿到") };
         assert!(again.warning.is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn locked_but_nobody_answers() {
         let dir = temp("silent");

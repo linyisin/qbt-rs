@@ -213,6 +213,8 @@ impl LibrqbitBackend {
             limits,
             duplicates: Vec::new(),
             pending_adds: Vec::new(),
+            adding: 0,
+            arriving: HashMap::new(),
             queue,
             share_limits,
             upload_slots,

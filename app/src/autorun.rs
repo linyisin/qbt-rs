@@ -41,6 +41,8 @@
 
 use std::process::{Command, Stdio};
 
+use crate::platform::NoConsole;
+
 /// 代換變數用的 torrent 資料。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunInfo {
@@ -188,6 +190,7 @@ pub fn run(template: &str, info: &RunInfo) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .no_console()
         .spawn()
         .map_err(|e| format!("{program}：{e}"))?;
     reap(child);

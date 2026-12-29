@@ -750,14 +750,7 @@ impl LibrqbitBackend {
     pub(super) fn move_torrents(&self, ids: Vec<TorrentId>, save_path: String) -> Result<(), BackendError> {
         let target = PathBuf::from(save_path.trim());
         if save_path.trim().is_empty() || !target.is_absolute() {
-            return Err(BackendError::new(
-                "搬移的目的地要是完整的資料夾路徑",
-                if cfg!(windows) {
-                    "請輸入像「D:\\下載\\影片」這樣的路徑"
-                } else {
-                    "請輸入像「/home/使用者/下載/影片」這樣、以 / 開頭的路徑"
-                },
-            ));
+            return Err(BackendError::new("搬移的目的地要是完整的資料夾路徑", super::errors::folder_hint()));
         }
         for id in &ids {
             let (engine, handle) = self.handle(id)?;

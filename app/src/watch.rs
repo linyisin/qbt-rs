@@ -122,7 +122,7 @@ pub fn check(folders: &[WatchedFolder], i: usize) -> Result<(), crate::backend::
         if !Path::new(path).is_absolute() {
             return Err(BackendError::new(
                 format!("監視的資料夾「{path}」不是完整路徑"),
-                "請輸入從根目錄開始的路徑，例如 /home/使用者/torrents",
+                format!("請輸入完整的路徑，例如 {}", crate::platform::example_path("torrents")),
             ));
         }
         if folders[..i].iter().any(|g| Path::new(g.path.trim()) == Path::new(path)) {
@@ -138,7 +138,7 @@ pub fn check(folders: &[WatchedFolder], i: usize) -> Result<(), crate::backend::
         if !save.is_empty() && !Path::new(save).is_absolute() {
             return Err(BackendError::new(
                 format!("「{path}」的儲存路徑不是完整路徑"),
-                "請輸入從根目錄開始的路徑，或留空使用預設儲存路徑",
+                "請輸入完整的路徑，或留空使用預設儲存路徑",
             ));
         }
     }
@@ -347,7 +347,7 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::write(dir.0.join("說明.txt"), "略過").unwrap();
         let mut state = WatchState::default();
-        let (found, log) = scan(&[folder(&dir.0, false)], "/下載", &mut state);
+        let (found, log) = scan(&[folder(&dir.0, false)], &crate::platform::abs("/下載"), &mut state);
         assert_eq!(found.len(), 3);
         assert_eq!(found.iter().filter(|f| matches!(f, Found::Magnet { category, save_path, .. } if category == "監視" && save_path.is_empty())).count(), 2);
         assert!(found.iter().any(|f| matches!(f, Found::Torrent { name, .. } if name == "影片")));
@@ -363,17 +363,17 @@ pub(crate) mod tests {
         std::fs::write(&file, b"d4:info").unwrap();
         let mut state = WatchState::default();
         for _ in 0..MAX_FAILED_RETRIES {
-            let (found, _) = scan(&[folder(&dir.0, false)], "/下載", &mut state);
+            let (found, _) = scan(&[folder(&dir.0, false)], &crate::platform::abs("/下載"), &mut state);
             assert!(found.is_empty());
             assert!(file.exists(), "還在等它寫完");
         }
-        let (_, log) = scan(&[folder(&dir.0, false)], "/下載", &mut state);
+        let (_, log) = scan(&[folder(&dir.0, false)], &crate::platform::abs("/下載"), &mut state);
         assert!(!file.exists());
         assert!(dir.0.join("下載中.torrent.qbt_rejected").exists());
         assert_eq!(log.len(), 1);
         // 寫完了就加入。
         std::fs::write(&file, torrent_bytes()).unwrap();
-        let (found, _) = scan(&[folder(&dir.0, false)], "/下載", &mut state);
+        let (found, _) = scan(&[folder(&dir.0, false)], &crate::platform::abs("/下載"), &mut state);
         assert_eq!(found.len(), 1);
     }
 
@@ -384,15 +384,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("a.torrent"), torrent_bytes()).unwrap();
         let mut state = WatchState::default();
-        let (found, _) = scan(&[folder(&dir.0, false)], "/下載", &mut state);
+        let (found, _) = scan(&[folder(&dir.0, false)], &crate::platform::abs("/下載"), &mut state);
         assert!(found.is_empty(), "沒有勾包含子資料夾");
-        let (found, _) = scan(&[folder(&dir.0, true)], "/下載", &mut state);
-        assert!(matches!(&found[0], Found::Torrent { save_path, .. } if save_path == "/下載/影集/第一季"), "{found:?}");
+        let (found, _) = scan(&[folder(&dir.0, true)], &crate::platform::abs("/下載"), &mut state);
+        assert!(
+            matches!(&found[0], Found::Torrent { save_path, .. } if *save_path == crate::platform::abs("/下載/影集/第一季")),
+            "{found:?}"
+        );
         // 子資料夾本身也是監視資料夾：交給它自己。
         std::fs::write(sub.join("b.torrent"), torrent_bytes()).unwrap();
         let mut sub_folder = folder(&sub, false);
         sub_folder.save_path = "/別處".into();
-        let (found, _) = scan(&[folder(&dir.0, true), sub_folder], "/下載", &mut state);
+        let (found, _) = scan(&[folder(&dir.0, true), sub_folder], &crate::platform::abs("/下載"), &mut state);
         assert_eq!(found.len(), 1);
         assert!(matches!(&found[0], Found::Torrent { save_path, .. } if save_path == "/別處"));
     }

@@ -219,7 +219,7 @@ fn rule_editor_is_usable_from_the_keyboard() {
     // ← 回到規則清單；Ctrl+N 新增、Delete 刪除。
     let _ = app.update(key(Named::ArrowLeft));
     assert!(!editor(&app).focus_feeds);
-    let _ = app.update(key_with(Key::Character("n".into()), Modifiers::CTRL));
+    let _ = app.update(key_with(Key::Character("n".into()), Modifiers::COMMAND));
     assert!(matches!(editor(&app).inline, Some(RuleInline::New(_))));
     let _ = app.update(key(Named::Escape));
     let _ = app.update(key(Named::Delete));
@@ -265,7 +265,7 @@ fn search_page_switching_and_results_keyboard() {
     assert_eq!(app.search_page.current().unwrap().visible(std::string::ToString::to_string).len(), 2);
 
     // Ctrl+W 關閉分頁。
-    let _ = app.update(key_with(Key::Character("w".into()), Modifiers::CTRL));
+    let _ = app.update(key_with(Key::Character("w".into()), Modifiers::COMMAND));
     assert!(app.search_page.jobs.is_empty());
 }
 

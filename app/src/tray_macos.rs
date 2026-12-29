@@ -16,8 +16,7 @@
 // （點 Dock 圖示）、`qbtMenuAction:`（選單項目的動作）。AppKit 物件只能在主執行緒碰，所有操作都用
 // GCD 的主佇列（dispatch2）送過去。
 //
-// 這個平台在開發機上只做過型別檢查（cargo check --target aarch64-apple-darwin，用只含這個模組的暫存
-// crate），沒有在 macOS 上實際執行。
+// 開發機不是 Mac：CI 在 macOS 上建置與測試，但 Dock 與選單列的實際外觀沒有人看過。
 
 use super::*;
 use std::cell::RefCell;
@@ -226,7 +225,7 @@ unsafe extern "C-unwind" fn menu_action(_this: *mut AnyObject, _cmd: Sel, sender
 }
 
 /// 方法的型別編碼字串（回傳值、self、_cmd、參數）。
-fn type_encoding(ret: &Encoding, args: &[&Encoding]) -> CString {
+pub fn type_encoding(ret: &Encoding, args: &[&Encoding]) -> CString {
     let mut s = format!("{ret}{}{}", <*mut AnyObject>::ENCODING, Sel::ENCODING);
     for a in args {
         s.push_str(&a.to_string());
@@ -271,12 +270,18 @@ fn install_methods(class: &AnyClass) {
         ),
     ];
     for (sel, imp, types) in methods {
-        // SAFETY: class 是 delegate 的類別；class_replaceMethod 沒有這個方法時會新增（同原版
-        // overrideDockClickHandler）。
-        unsafe {
-            objc2::ffi::class_replaceMethod(class as *const AnyClass as *mut AnyClass, sel, imp, types.as_ptr());
-        }
+        // SAFETY: 上面每個函式的簽名都和 type encoding 相符。
+        unsafe { replace_method(class, sel, imp, &types) };
     }
+}
+
+/// 在 `class` 加上一個方法；已經有的話換掉（同原版 overrideDockClickHandler）。
+///
+/// # Safety
+/// `imp` 的簽名要和 `types` 相符。
+pub unsafe fn replace_method(class: &AnyClass, sel: Sel, imp: Imp, types: &std::ffi::CStr) {
+    // SAFETY: class 是已經註冊的類別；其他由呼叫的人保證。
+    unsafe { objc2::ffi::class_replaceMethod(class as *const AnyClass as *mut AnyClass, sel, imp, types.as_ptr()) };
 }
 
 /// 主執行緒：裝上 Dock 的方法、建立選單列圖示。

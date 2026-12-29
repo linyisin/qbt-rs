@@ -231,7 +231,7 @@ fn validate(form: &CreatorForm) -> Result<(PathBuf, PathBuf), String> {
     }
     let output = PathBuf::from(form.output.trim());
     if form.output.trim().is_empty() || !output.is_absolute() {
-        return Err("存檔位置要是完整的路徑，例如「/home/使用者/下載/名稱.torrent」".into());
+        return Err(format!("存檔位置要是完整的路徑，例如「{}」", crate::platform::example_path("下載/名稱.torrent")));
     }
     if output.exists() {
         return Err(format!("「{}」已經存在，請換一個檔名，或先把舊的檔案移走", output.display()));
@@ -455,8 +455,8 @@ mod tests {
 
     #[test]
     fn default_output_is_next_to_the_source() {
-        assert_eq!(default_output("/data/影片"), "/data/影片.torrent");
-        assert_eq!(default_output("/data/a.iso"), "/data/a.iso.torrent");
+        assert_eq!(default_output(&crate::platform::abs("/data/影片")), crate::platform::abs("/data/影片.torrent"));
+        assert_eq!(default_output(&crate::platform::abs("/data/a.iso")), crate::platform::abs("/data/a.iso.torrent"));
         assert_eq!(default_output(""), "");
     }
 

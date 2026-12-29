@@ -1,6 +1,9 @@
 // qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Windows 的發佈版是視窗程式，執行時不會多一個主控台視窗（除錯版保留，看得到訊息）。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod autorun;
 mod backend;
@@ -11,10 +14,13 @@ mod install;
 mod instance;
 mod ip_filter;
 mod log;
+#[cfg(target_os = "macos")]
+mod macos_events;
 mod mail;
 mod model;
 mod net;
 mod password;
+mod platform;
 mod power;
 mod rss;
 mod search;
@@ -65,10 +71,13 @@ const USAGE: &str = "\
                           設定對話框開在哪一頁（除錯用，搭配 --dialog settings）
   --screenshot <路徑>     畫面穩定後存成 PNG 再結束（除錯用）
   --export-icons <資料夾> 把應用程式圖示寫成 PNG（<資料夾>/<n>x<n>/apps/qbt-rs.png）後結束
+  --export-app <資料夾>   （macOS）在資料夾裡產生 qbt-rs.app 後結束
   --install [--no-default]
-                          （Linux）把這個執行檔裝到 ~/.local（不需要 sudo），加上應用程式選單項目與圖示，
+                          把這個執行檔裝到使用者自己的資料夾（不需要系統管理員權限），加上選單項目與圖示，
                           並設成 .torrent 檔與磁力連結的預設程式（--no-default 不改預設程式）
-  --uninstall             （Linux）移除安裝的檔案（下載的檔案與 qbt-rs 的資料都保留）
+                          位置：Linux ~/.local、Windows %LOCALAPPDATA%\\Programs\\qbt-rs、macOS ~/Applications
+  --uninstall             移除安裝的檔案（下載的檔案與 qbt-rs 的資料都保留）
+  --                      後面的都是要加入的 torrent，不是選項
   -h, --help              顯示這段說明";
 
 /// 目前選項裡的引擎設定；還沒有就用平台預設值。
@@ -90,6 +99,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     while let Some(flag) = args.next() {
         if flag == "-h" || flag == "--help" {
             return Ok(None);
+        }
+        if flag == "--" {
+            options.add.extend(args.by_ref().map(|a| local_source(&a)));
+            break;
         }
         let mut value = || args.next().ok_or_else(|| format!("{flag} 後面少了參數值，請參考 --help"));
         match flag.as_str() {
@@ -243,7 +256,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
 
 /// 命令列上的 `file://` 網址轉成本機路徑（.desktop 檔的 `%U` 可能給網址；同 qBittorrent
 /// `GUIAddTorrentManager::addTorrent` 的 `QUrl::toLocalFile`），其他照原樣。
-fn local_source(arg: &str) -> String {
+pub fn local_source(arg: &str) -> String {
     let Some(rest) = arg.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &arg[7..]) else {
         return arg.to_string();
     };
@@ -269,7 +282,12 @@ fn local_source(arg: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    let path = String::from_utf8_lossy(&out).into_owned();
+    // file:///C:/資料夾/a.torrent：Windows 的路徑前面沒有斜線。
+    match path.strip_prefix('/') {
+        Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => path,
+    }
 }
 
 /// `--export-icons <資料夾>`：寫出圖示就結束（不開視窗、不啟動引擎）。
@@ -284,60 +302,57 @@ fn export_icons_request(args: &[String]) -> Option<Result<std::path::PathBuf, St
 
 /// `--install`／`--uninstall`：安裝或移除就結束（不開視窗、不啟動引擎）。
 fn run_install(request: Result<install::Action, String>) -> Result<Vec<String>, String> {
-    if !cfg!(target_os = "linux") {
-        return Err("目前只有 Linux 能用 --install／--uninstall；其他系統請直接執行 qbt-rs".to_string());
+    install::run(request?, &current_exe()?)
+}
+
+fn current_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("找不到正在執行的 qbt-rs 在哪裡（{e}），請用完整路徑執行 qbt-rs"))
+}
+
+/// `--export-app <資料夾>`：產生 qbt-rs.app 就結束（發佈時打包用）。
+#[cfg(target_os = "macos")]
+fn export_app_request(args: &[String]) -> Option<Result<PathBuf, String>> {
+    let i = args.iter().position(|a| a == "--export-app")?;
+    let dir = args.get(i + 1).ok_or_else(|| "--export-app 後面少了資料夾，請參考 --help".to_string());
+    Some(dir.and_then(|dir| install::export_app(std::path::Path::new(dir), &current_exe()?)))
+}
+
+/// 開視窗之前就結束：顯示結果，失敗時結束碼不是 0。
+fn finish(result: Result<String, String>, failure_code: i32) -> iced::Result {
+    match result {
+        Ok(text) => platform::show_message(&text, false),
+        Err(text) => {
+            platform::show_message(&text, true);
+            std::process::exit(failure_code);
+        }
     }
-    let action = request?;
-    let paths = install::Paths::from_env(|k| std::env::var(k).ok())?;
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("找不到正在執行的 qbt-rs 在哪裡（{e}），請用完整路徑執行 qbt-rs --install"))?;
-    install::run(action, &paths, &exe)
+    Ok(())
 }
 
 fn main() -> iced::Result {
+    platform::attach_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(request) = install::request(&args) {
-        match run_install(request) {
-            Ok(lines) => {
-                for line in lines {
-                    println!("{line}");
-                }
-                return Ok(());
-            }
-            Err(message) => {
-                eprintln!("qbt-rs 安裝：{message}");
-                std::process::exit(1);
-            }
-        }
+        return finish(run_install(request).map(|lines| lines.join("\n")).map_err(|e| format!("qbt-rs 安裝：{e}")), 1);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(result) = export_app_request(&args) {
+        return finish(result.map(|app| app.display().to_string()), 1);
     }
     if let Some(request) = export_icons_request(&args) {
         let result = request.and_then(|dir| {
             tray::export_icons(&dir)
                 .map_err(|e| format!("無法寫入圖示到「{}」（{e}），請確認資料夾有寫入權限", dir.display()))
         });
-        match result {
-            Ok(files) => {
-                for file in files {
-                    println!("{}", file.display());
-                }
-                return Ok(());
-            }
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(2);
-            }
-        }
+        let list = |files: Vec<PathBuf>| files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n");
+        return finish(result.map(list), 2);
     }
     let options = match parse_args(args) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            println!("qbt-rs {}\n\n{USAGE}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            return finish(Ok(format!("qbt-rs {}\n\n{USAGE}", env!("CARGO_PKG_VERSION"))), 0);
         }
-        Err(message) => {
-            eprintln!("{message}");
-            std::process::exit(2);
-        }
+        Err(message) => return finish(Err(message), 2),
     };
     // 只執行一份（同 qBittorrent）：同一個資料資料夾已經有一份在執行時，把要加入的 torrent
     // 交給它就結束，不然兩份會同時寫同一個資料庫與續傳狀態。假資料不碰資料資料夾，不檢查。
@@ -353,10 +368,7 @@ fn main() -> iced::Result {
                 println!("qbt-rs 已經在執行，已經把要加入的 torrent 交給它（沒有的話就是把視窗叫出來）");
                 return Ok(());
             }
-            Err(message) => {
-                eprintln!("{message}");
-                std::process::exit(1);
-            }
+            Err(message) => return finish(Err(message), 1),
         }
     }
     limit_malloc_arenas();
@@ -368,6 +380,8 @@ fn main() -> iced::Result {
     // 用 daemon：關掉視窗時程式可以繼續在通知區域執行，之後再開新視窗（Wayland 不能隱藏視窗，
     // 只能關掉再開）。視窗由 `App::boot` 開啟。
     load_fonts();
+    #[cfg(target_os = "macos")]
+    macos_events::install();
     iced::daemon(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .theme(App::theme)
@@ -454,6 +468,13 @@ mod tests {
         assert_eq!(local_source("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
         assert_eq!(local_source("相對/路徑.torrent"), "相對/路徑.torrent");
         assert_eq!(parse(&["file:///tmp/a.torrent"]).unwrap().unwrap().add, vec!["/tmp/a.torrent"]);
+    }
+
+    #[test]
+    fn nothing_after_two_dashes_is_an_option() {
+        let options = parse(&["--no-tray", "--", "magnet:?xt=urn:btih:abc", "--data-dir", "x"]).unwrap().unwrap();
+        assert_eq!(options.add, vec!["magnet:?xt=urn:btih:abc", "--data-dir", "x"]);
+        assert!(!options.tray);
     }
 
     #[test]

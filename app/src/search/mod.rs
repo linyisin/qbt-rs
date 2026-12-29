@@ -20,10 +20,12 @@ pub mod storage;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use iced::futures::{SinkExt, Stream};
+
+use crate::platform::NoConsole;
 
 /// nova3 內嵌的檔案：（檔名, 內容）。
 const NOVA_FILES: [(&str, &str); 5] = [
@@ -68,9 +70,19 @@ pub fn parse_python_version(text: &str) -> Option<(u32, u32, u32)> {
 /// 那個版本，讓介面可以說明「版本太舊」。
 pub fn find_python(custom: &str) -> Option<PythonInfo> {
     let custom = custom.trim();
-    let candidates: Vec<&str> = if custom.is_empty() { vec!["python3", "python"] } else { vec![custom] };
+    let candidates: &[&str] = if !custom.is_empty() {
+        &[custom]
+    } else if cfg!(windows) {
+        // python.org 的安裝程式不一定改 PATH，但會裝 py；沒裝 Python 時 python3 是只會開啟商店的替身。
+        &["python", "py", "python3"]
+    } else if cfg!(target_os = "macos") {
+        // 從 Finder 啟動的程式 PATH 裡沒有 Homebrew；/usr/bin/python3 沒裝開發者工具時會跳出安裝視窗，放最後。
+        &["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3"]
+    } else {
+        &["python3", "python"]
+    };
     for exe in candidates {
-        let Ok(output) = std::process::Command::new(exe).arg("--version").stdin(Stdio::null()).output() else {
+        let Ok(output) = Command::new(exe).arg("--version").stdin(Stdio::null()).no_console().output() else {
             continue;
         };
         let text =
@@ -526,7 +538,7 @@ async fn run_to_end(
     mut command: tokio::process::Command,
     timeout: Duration,
 ) -> Result<Option<std::process::Output>, String> {
-    command.stdin(Stdio::null()).kill_on_drop(true);
+    command.stdin(Stdio::null()).kill_on_drop(true).no_console();
     match tokio::time::timeout(timeout, command.output()).await {
         Ok(output) => output.map(Some).map_err(|e| format!("無法執行 Python：{e}")),
         Err(_) => Ok(None),
@@ -569,6 +581,7 @@ async fn run_search(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        .no_console()
         .spawn()
         .map_err(|e| format!("無法執行 Python：{e}"))?;
     let stdout = child.stdout.take().ok_or("無法讀取搜尋結果")?;

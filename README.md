@@ -52,25 +52,29 @@
 
 ## 狀態
 
-qbt-rs 還在開發中。Linux 的執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載，其他平台要從原始碼建置。
+qbt-rs 還在開發中。Windows、macOS、Linux 的執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載。
 
 | 平台 | 狀態 |
 |---|---|
-| Linux | 主要的開發與測試平台（Wayland，CachyOS／COSMIC），有安裝指令 |
-| Windows、macOS | 有各平台的程式碼（通知區域、可用空間、關機等），還沒在這兩個平台實際建置與測試 |
+| Linux | 主要的開發與測試平台（Wayland，CachyOS／COSMIC） |
+| Windows、macOS 11 以後 | 每次修改都由 CI 在真的系統上建置、測試、安裝並開啟視窗；通知區域、右鍵選單等要用滑鼠的部分還沒有人實際操作過 |
 
 自動測試涵蓋大部分功能，另外有一份要用滑鼠或真的網路才能確認的[手動檢查清單](docs/manual-checks.md)。各功能的進度與已知限制見[開發紀錄](docs/progress.md)。
 
 ## 安裝
 
-**下載執行檔（Linux x86_64）**：從 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載 `qbt-rs-<版本>-linux-x86_64.tar.gz`，解壓縮後執行：
+從 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載（執行檔沒有數位簽章，Windows 與 macOS 第一次開啟的步驟見[使用說明](docs/usage.md#安裝)）：
+
+- **Windows**：`qbt-rs-<版本>-windows-x86_64.zip`，解壓縮後點兩下 `install.cmd`。
+- **macOS**：`qbt-rs-<版本>-macos-universal.dmg`，把 qbt-rs 拖到「應用程式」。
+- **Linux x86_64**：`qbt-rs-<版本>-linux-x86_64.tar.gz`，解壓縮後執行：
 
 ```sh
 tar xf qbt-rs-<版本>-linux-x86_64.tar.gz
 qbt-rs-<版本>-linux-x86_64/qbt-rs --install
 ```
 
-**從原始碼建置**：需要 Rust 1.95 以上，Linux 不需要額外的系統套件。
+**從原始碼建置**：需要 Rust 1.95 以上。Linux 不需要額外的系統套件；Windows 要 Visual Studio Build Tools 的 C++ 工作負載；macOS 要 Xcode Command Line Tools。
 
 ```sh
 git clone --recurse-submodules https://github.com/linyisin/qbt-rs
@@ -79,7 +83,7 @@ cargo build --release
 target/release/qbt-rs --install
 ```
 
-`--install` 會把 qbt-rs 裝到 `~/.local`（不需要 sudo），加上應用程式選單項目與圖示，並設成 .torrent 檔與磁力連結的預設程式（加 `--no-default` 就不改預設程式）。移除用 `qbt-rs --uninstall`，下載的檔案與資料都會保留。
+`--install` 會把 qbt-rs 裝到使用者自己的資料夾（不需要系統管理員權限），加上應用程式選單項目與圖示，並設成 .torrent 檔與磁力連結的預設程式（加 `--no-default` 就不改預設程式）。移除用 `qbt-rs --uninstall`，下載的檔案與資料都會保留。
 
 ## 使用
 

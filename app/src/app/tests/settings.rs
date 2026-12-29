@@ -200,7 +200,7 @@ fn downloads_settings_page() {
     set(&mut app, DownloadsChange::UnwantedFolder(false));
     set(&mut app, DownloadsChange::MergeTrackers(true));
     set(&mut app, DownloadsChange::ConfirmMergeTrackers(false));
-    set(&mut app, DownloadsChange::SavePath(" /資料/完成 ".into()));
+    set(&mut app, DownloadsChange::SavePath(format!(" {} ", crate::platform::abs("/資料/完成"))));
     set(&mut app, DownloadsChange::ExcludedEnabled(true));
     set(
         &mut app,
@@ -216,21 +216,21 @@ fn downloads_settings_page() {
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none());
     let saved = app.backend.download_settings().unwrap();
-    assert_eq!(saved.save_path, "/資料/完成");
+    assert_eq!(saved.save_path, crate::platform::abs("/資料/完成"));
     assert_eq!(saved.excluded_names, vec!["*.nfo".to_string(), "sample".to_string()], "空白行去掉");
     assert_eq!(saved.delete_torrent_file, TorrentFileDelete::Always);
     assert!(saved.preallocate && saved.append_extension && !saved.unwanted_folder, "磁碟選項");
     assert!(saved.merge_trackers && !saved.confirm_merge_trackers, "合併 tracker");
     // 新增對話框：預設路徑與「加入後不要開始」。
     let Dialog::AddLink(form) = app.new_add_dialog(true) else { panic!() };
-    assert_eq!(form.save_path, "/資料/完成");
+    assert_eq!(form.save_path, crate::platform::abs("/資料/完成"));
     assert!(!form.start);
 }
 
 #[test]
 fn lock_with_password() {
     let mut app = app(3);
-    let ctrl = Modifiers::CTRL;
+    let ctrl = Modifiers::COMMAND;
     // 還沒有密碼：Ctrl+L 先要求設定（同 qBittorrent），設好就鎖定。
     let _ = app.update(key_with(Key::Character("l".into()), ctrl));
     assert!(matches!(app.dialog, Some(Dialog::LockPassword { then_lock: true, .. })));
@@ -394,13 +394,13 @@ fn file_log_settings() {
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_some(), "資料夾不能空白");
 
-    set(&mut app, FileLogChange::Path(" /var/log/qbt-rs ".into()));
+    set(&mut app, FileLogChange::Path(format!(" {} ", crate::platform::abs("/var/log/qbt-rs"))));
     set(&mut app, FileLogChange::AgeType(AgeType::Days));
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none());
     let expected = crate::file_logger::FileLogSettings {
         enabled: true,
-        path: "/var/log/qbt-rs".into(),
+        path: crate::platform::abs("/var/log/qbt-rs"),
         backup: true,
         max_size: 2048 * 1024,
         delete_old: true,

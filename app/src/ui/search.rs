@@ -79,7 +79,7 @@ fn top_bar(app: &App) -> Element<'_, Message> {
     };
     container(
         row![
-            tip(query, "按 Enter 開始搜尋（Ctrl+F 跳到這裡）", tooltip::Position::Bottom),
+            tip(query, crate::platform::shortcuts("按 Enter 開始搜尋（Ctrl+F 跳到這裡）"), tooltip::Position::Bottom),
             // 搜尋紀錄（qBittorrent 用輸入框的自動完成；iced 沒有，改成下拉選單，新的在上）。
             tip(
                 pick_list(app.search_history.iter().rev().cloned().collect::<Vec<_>>(), None::<String>, |p| msg(
@@ -101,7 +101,7 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                     .width(Length::Fixed(cw))
                     .style(cs)
                     .menu_style(theme::pick_list_menu),
-                "分類（鍵盤：Ctrl+↑／↓）",
+                crate::platform::shortcuts("分類（鍵盤：Ctrl+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
             tip(
@@ -111,7 +111,7 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                     .width(Length::Fixed(pw))
                     .style(ps)
                     .menu_style(theme::pick_list_menu),
-                "搜尋外掛（鍵盤：Ctrl+Shift+↑／↓）",
+                crate::platform::shortcuts("搜尋外掛（鍵盤：Ctrl+Shift+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
             action,
