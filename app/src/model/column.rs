@@ -448,40 +448,34 @@ fn valid_first<T: Copy>(a: Option<T>, b: Option<T>, cmp: impl Fn(&T, &T) -> Orde
 /// 自然排序、不分大小寫（`Utils::Compare::NaturalCompare<Qt::CaseInsensitive>`）：
 /// 連續的數字當成整數比較，所以 `第2集` 排在 `第10集` 前面。
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let mut left = a.chars().peekable();
-    let mut right = b.chars().peekable();
-
+    /// 開頭連續的數字（去掉前面的 0）與剩下的文字。
+    fn number(text: &str) -> (&str, &str) {
+        let end = text.bytes().position(|c| !c.is_ascii_digit()).unwrap_or(text.len());
+        (text[..end].trim_start_matches('0'), &text[end..])
+    }
+    // 每秒會比較幾萬次，所以不配置記憶體，ASCII 字元直接比。
+    let (mut left, mut right) = (a, b);
     loop {
-        match (left.peek().copied(), right.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(l), Some(r)) if l.is_ascii_digit() && r.is_ascii_digit() => {
-                let take_number = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-                    let mut digits = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        digits.push(c);
-                        it.next();
-                    }
-                    digits
-                };
-                let ln = take_number(&mut left);
-                let rn = take_number(&mut right);
-                let lt = ln.trim_start_matches('0');
-                let rt = rn.trim_start_matches('0');
-                let ord = lt.len().cmp(&rt.len()).then_with(|| lt.cmp(rt));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
+        let (Some(l), Some(r)) = (left.chars().next(), right.chars().next()) else {
+            return left.len().cmp(&right.len());
+        };
+        if l.is_ascii_digit() && r.is_ascii_digit() {
+            let ((ln, left_rest), (rn, right_rest)) = (number(left), number(right));
+            let ord = ln.len().cmp(&rn.len()).then_with(|| ln.cmp(rn));
+            if ord != Ordering::Equal {
+                return ord;
             }
-            (Some(l), Some(r)) => {
-                let ord = l.to_lowercase().cmp(r.to_lowercase());
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-                left.next();
-                right.next();
+            (left, right) = (left_rest, right_rest);
+        } else {
+            let ord = if l.is_ascii() && r.is_ascii() {
+                l.to_ascii_lowercase().cmp(&r.to_ascii_lowercase())
+            } else {
+                l.to_lowercase().cmp(r.to_lowercase())
+            };
+            if ord != Ordering::Equal {
+                return ord;
             }
+            (left, right) = (&left[l.len_utf8()..], &right[r.len_utf8()..]);
         }
     }
 }

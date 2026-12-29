@@ -38,6 +38,10 @@ const NOVA_FILES: [(&str, &str); 5] = [
 pub const MIN_PYTHON: (u32, u32) = (3, 13);
 /// 搜尋最久跑多久。
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(180);
+/// 讀外掛清單最久跑多久（會執行每個外掛最外層的程式碼）。
+const PLUGIN_TIMEOUT: Duration = Duration::from_secs(60);
+/// 外掛的錯誤輸出只留最後這麼多（只顯示最後一行）。
+const MAX_STDERR: usize = 64 * 1024;
 /// Python 的隔離模式與 UTF-8 模式（`Utils::ForeignApps` 的兩個旗標）。
 const PYTHON_FLAGS: [&str; 2] = ["-I", "-Xutf8=1"];
 
@@ -316,21 +320,27 @@ pub struct SearchEngine {
     pub dir: Option<PathBuf>,
     pub plugins: Vec<PluginInfo>,
     disabled: BTreeSet<String>,
+    /// nova3 的檔案寫好了、Python 也找過了（見 `prepare`）。
+    prepared: bool,
 }
 
 impl SearchEngine {
-    /// 準備 nova3 資料夾（寫入內嵌的檔案）並找 Python。外掛清單要另外呼叫 `load_plugins`。
-    pub fn new(data_dir: Option<&Path>) -> (Self, Option<String>) {
+    /// 還沒準備好的引擎；要用的時候再呼叫 `prepare`（搜尋預設是關著的，不必每次啟動都執行 Python）。
+    pub fn new(data_dir: Option<&Path>) -> Self {
         let dir = data_dir.map(|d| d.join("nova3"));
-        let mut error = None;
-        if let Some(dir) = &dir {
-            if let Err(e) = install_nova(dir) {
-                error = Some(format!("無法建立搜尋引擎的資料夾「{}」：{e}", dir.display()));
-            }
-        }
         let disabled = dir.as_ref().map(|d| load_disabled(d)).unwrap_or_default();
-        let engine = SearchEngine { python: find_python(""), dir, plugins: Vec::new(), disabled };
-        (engine, error)
+        SearchEngine { python: None, dir, plugins: Vec::new(), disabled, prepared: false }
+    }
+
+    /// 第一次要用時：準備 nova3 資料夾（寫入內嵌的檔案）並找 Python（`python` 是設定裡指定的路徑）。
+    /// 外掛清單要另外呼叫 `load_plugins_task`。
+    pub fn prepare(&mut self, python: &str) -> Result<(), String> {
+        if std::mem::replace(&mut self.prepared, true) {
+            return Ok(());
+        }
+        self.python = find_python(python);
+        let Some(dir) = &self.dir else { return Ok(()) };
+        install_nova(dir).map_err(|e| format!("無法建立搜尋引擎的資料夾「{}」：{e}", dir.display()))
     }
 
     pub fn engines_dir(&self) -> Option<PathBuf> {
@@ -370,16 +380,11 @@ impl SearchEngine {
         let env = crate::net::current().search_env();
         async move {
             let (Some(python), Some(dir)) = (python, dir) else { return Ok(Vec::new()) };
-            let output = tokio::process::Command::new(&python.exe)
-                .envs(env)
-                .args(PYTHON_FLAGS)
-                .arg(dir.join("nova2.py"))
-                .arg("--capabilities")
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|e| format!("無法執行 Python：{e}"))?;
+            let mut command = tokio::process::Command::new(&python.exe);
+            command.envs(env).args(PYTHON_FLAGS).arg(dir.join("nova2.py")).arg("--capabilities");
+            let output = run_to_end(command, PLUGIN_TIMEOUT)
+                .await?
+                .ok_or("讀取搜尋外掛花太久，已經停止；可能是某個外掛有問題，請移除最近安裝的外掛再試一次")?;
             let xml = String::from_utf8_lossy(&output.stdout);
             let mut plugins: Vec<PluginInfo> = parse_capabilities(&xml)
                 .into_iter()
@@ -499,17 +504,11 @@ impl SearchEngine {
             let (Some(python), Some(dir)) = (python, dir) else {
                 return Err("搜尋引擎還沒準備好".to_string());
             };
-            let output = tokio::process::Command::new(&python.exe)
-                .envs(env)
-                .args(PYTHON_FLAGS)
-                .arg(dir.join("nova2dl.py"))
-                .arg(&plugin)
-                .arg(&url)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|e| format!("無法執行 Python：{e}"))?;
+            let mut command = tokio::process::Command::new(&python.exe);
+            command.envs(env).args(PYTHON_FLAGS).arg(dir.join("nova2dl.py")).arg(&plugin).arg(&url);
+            let output = run_to_end(command, SEARCH_TIMEOUT)
+                .await?
+                .ok_or("下載 .torrent 檔花太久，已經停止；網站可能暫時無法使用，請稍後再試")?;
             let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let parts: Vec<&str> = line.split(' ').collect();
             if output.status.success() && parts.len() == 2 {
@@ -520,6 +519,31 @@ impl SearchEngine {
             }
         }
     }
+}
+
+/// 執行到結束；超過時間就停止程序並回傳 `None`。
+async fn run_to_end(
+    mut command: tokio::process::Command,
+    timeout: Duration,
+) -> Result<Option<std::process::Output>, String> {
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    match tokio::time::timeout(timeout, command.output()).await {
+        Ok(output) => output.map(Some).map_err(|e| format!("無法執行 Python：{e}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 讀到結束，只留最後 `MAX_STDERR` bytes。
+async fn read_tail(mut from: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut tail = Vec::new();
+    let mut buf = [0u8; 8192];
+    while let Ok(n @ 1..) = from.read(&mut buf).await {
+        tail.extend_from_slice(&buf[..n]);
+        let excess = tail.len().saturating_sub(MAX_STDERR);
+        tail.drain(..excess);
+    }
+    tail
 }
 
 async fn run_search(
@@ -548,25 +572,29 @@ async fn run_search(
         .spawn()
         .map_err(|e| format!("無法執行 Python：{e}"))?;
     let stdout = child.stdout.take().ok_or("無法讀取搜尋結果")?;
-    let mut stderr = child.stderr.take();
-    let mut lines = BufReader::new(stdout).lines();
-    let read = async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(result) = parse_result(&line) {
+    let stderr = child.stderr.take().ok_or("無法讀取搜尋結果")?;
+    let results = async {
+        let mut stdout = BufReader::new(stdout);
+        let mut line = Vec::new();
+        // 逐行讀位元組：外掛可能輸出不是 UTF-8 的內容，那一行有問題不影響後面的。
+        while let Ok(1..) = stdout.read_until(b'\n', &mut line).await {
+            if let Some(result) = parse_result(String::from_utf8_lossy(&line).trim_end()) {
                 let _ = output.send(SearchEvent::Results(vec![result])).await;
             }
+            line.clear();
         }
     };
-    if tokio::time::timeout(SEARCH_TIMEOUT, read).await.is_err() {
-        let _ = child.kill().await;
+    // 錯誤輸出要同時讀：管線滿了外掛就會停下來等，搜尋永遠不會結束。
+    let run = async {
+        let ((), errors, status) = tokio::join!(results, read_tail(stderr), child.wait());
+        (errors, status)
+    };
+    let Ok((errors, status)) = tokio::time::timeout(SEARCH_TIMEOUT, run).await else {
+        // `kill_on_drop`：離開這個函式時程序就會被結束。
         return Err("搜尋超過三分鐘還沒結束，已經停止；可以減少同時使用的外掛再試一次".into());
-    }
-    let status = child.wait().await.map_err(|e| format!("搜尋程序異常結束：{e}"))?;
-    let mut errors = String::new();
-    if let Some(stderr) = stderr.as_mut() {
-        use tokio::io::AsyncReadExt;
-        let _ = stderr.read_to_string(&mut errors).await;
-    }
+    };
+    let status = status.map_err(|e| format!("搜尋程序異常結束：{e}"))?;
+    let errors = String::from_utf8_lossy(&errors);
     if status.success() {
         Ok(())
     } else {
@@ -635,7 +663,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qbt-rs-online-search-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let (mut engine, error) = SearchEngine::new(Some(&dir));
+        let mut engine = SearchEngine::new(Some(&dir));
+        let error = engine.prepare("").err();
         assert!(error.is_none(), "{error:?}");
         engine.readiness().expect("要有可以用的 Python");
         let source = rt.block_on(async {
@@ -690,6 +719,40 @@ mod tests {
         assert_eq!(invalid, 0);
         assert!(updates.iter().all(|(name, _)| name != "torrentscsv"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 外掛寫了一大堆錯誤訊息，結果裡還有不是 UTF-8 的行：搜尋照樣結束，其他結果都收得到。
+    #[test]
+    fn noisy_plugin_does_not_hang_the_search() {
+        use iced::futures::StreamExt;
+        let dir = std::env::temp_dir().join(format!("qbt-rs-noisy-search-{}", std::process::id()));
+        let mut engine = SearchEngine::new(Some(&dir));
+        engine.prepare("").unwrap();
+        if engine.python.is_none() {
+            eprintln!("沒有 Python，略過");
+            return;
+        }
+        // 換成假的 nova2：不必有外掛，也不連網路。
+        let script = r#"
+import sys
+sys.stderr.write("x" * 1_000_000 + "\n")
+line = b"magnet:?xt=urn:btih:%s|name|1|2|3|https://site\n"
+sys.stdout.buffer.write(line % b"a" + b"\xff\xfe|bad\n" + line % b"b")
+sys.stdout.flush()
+sys.stderr.write("last line\n")
+sys.exit(1)
+"#;
+        std::fs::write(dir.join("nova3").join("nova2.py"), script).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let events: Vec<SearchEvent> = rt.block_on(async {
+            let search = engine.search(vec!["x".into()], "all".into(), "y".into());
+            tokio::time::timeout(Duration::from_secs(20), search.collect()).await.expect("搜尋卡住了")
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let found = events.iter().filter(|e| matches!(e, SearchEvent::Results(_))).count();
+        assert_eq!(found, 2);
+        let Some(SearchEvent::Finished(Err(error))) = events.last() else { panic!("要回報錯誤：{events:?}") };
+        assert!(error.contains("last line"), "{error}");
     }
 
     #[test]
@@ -771,7 +834,8 @@ class fake(object):
     async fn real_nova2_with_a_fake_plugin() {
         let dir = std::env::temp_dir().join(format!("qbt-rs-search-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let (mut engine, error) = SearchEngine::new(Some(&dir));
+        let mut engine = SearchEngine::new(Some(&dir));
+        let error = engine.prepare("").err();
         assert!(error.is_none());
         if engine.readiness().is_err() {
             eprintln!("略過：這台沒有 Python {}.{} 以上的版本", MIN_PYTHON.0, MIN_PYTHON.1);
@@ -810,7 +874,7 @@ class fake(object):
         let _ = std::fs::remove_file(path);
 
         engine.set_enabled("fake", false).unwrap();
-        let (reloaded, _) = SearchEngine::new(Some(&dir));
+        let reloaded = SearchEngine::new(Some(&dir));
         assert!(reloaded.disabled.contains("fake"), "停用的外掛記下來了");
         engine.uninstall("fake").unwrap();
         assert!(!dir.join("nova3/engines/fake.py").exists());

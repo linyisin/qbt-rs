@@ -183,17 +183,22 @@ pub fn run(template: &str, info: &RunInfo) -> Result<(), String> {
         ),
         crate::log::MsgType::Normal,
     );
-    let mut child = Command::new(&program)
+    let child = Command::new(&program)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("{program}：{e}"))?;
+    reap(child);
+    Ok(())
+}
+
+/// 不等程序結束，結束後回收（避免殭屍行程）。
+pub fn reap(mut child: std::process::Child) {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
 }
 
 #[cfg(test)]

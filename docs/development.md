@@ -10,13 +10,13 @@
 ┌──────────────────────────── app/（qbt-rs，GPL-3.0-or-later）────────────────────────────┐
 │  iced 0.14（Elm 架構）                                                                  │
 │    ui/*         畫面（view）：選單列、工具列、側欄、列表、詳細面板、對話框、狀態列     │
-│    app.rs       狀態與 update：Message → 改狀態 → 對後端下 Command                     │
+│    app.rs、app/ 狀態與 update：Message → 改狀態 → 對後端下 Command                     │
 │    theme.rs     設計系統：所有色值、字級、尺寸、元件樣式                               │
 │    model/       與 GUI、引擎無關的資料與規則（TorrentState、Column、TorrentFilter…）   │
 │                                                                                         │
 │  backend/mod.rs   TorrentBackend trait（照 qBittorrent torrent.h／session.h 的子集）     │
 │    ├─ mock.rs     MockBackend：假資料，介面開發、截圖、UI 測試用                         │
-│    └─ engine.rs   LibrqbitBackend：真正的引擎                                            │
+│    └─ engine/     LibrqbitBackend：真正的引擎                                            │
 │         ├─ store.rs  App 層的 metadata（SQLite：分類、標籤、時間戳、設定）                │
 │         ├─ queue.rs  佇列（誰該執行，純邏輯，不改 fork）                                  │
 │         └─ rate.rs   速率平滑（libtorrent 的算法）                                        │
@@ -37,6 +37,23 @@
 - **每秒 Tick**：後端每秒產生快照並和上次比對，只有變動的 torrent 會更新；列表只畫看得見的列（`ui/torrent_table.rs`，自行實作）。
 - **結束**：一定要走後端的 `shutdown()`（內部呼叫 `Session::stop()`，等 `.bitv` 寫完）。直接 `iced::exit()` 會丟掉已驗證的進度。
 - **網路**：從網路讀內容一律用 `net::read_limited`，HTTP client 一律用 `net::client`（有逾時、照 proxy 設定）。
+
+### 要改哪個檔案
+
+| 要改的東西 | 檔案（都在 `app/src/`） |
+|---|---|
+| 新的訊息或操作 | `app/message.rs`，處理在 `app.rs` 的 `update()`；內容長的放進對應主題的檔案 |
+| 對話框的開啟、送出、取消 | `app/dialogs.rs`（每個對話框一個 `submit_*`） |
+| 設定頁的欄位與儲存 | `app/settings_form.rs`（`SettingsForm::change`、每一組設定一個 `submit_*`） |
+| 快捷鍵與鍵盤選單／列表選取 | `app/keys.rs`／`app/selection.rs` |
+| 視窗、通知區域、鎖定、結束 | `app/desktop.rs` |
+| 每秒取資料、側欄數量、排序 | `app/data.rs` |
+| 引擎每秒的輪詢（一個步驟一個函式） | `backend/engine/refresh.rs` |
+| 引擎的指令（一個指令一個函式） | `backend/engine/commands.rs`；設定類的在 `settings.rs` |
+| 新增 torrent／啟動 session／錯誤說明 | `backend/engine/add.rs`／`session.rs`／`errors.rs` |
+| librqbit 的狀態轉成列表的一列 | `backend/engine/snapshot.rs` |
+
+測試在 `app/tests/` 與 `backend/engine/tests/`，依主題分檔。
 
 ### 目錄
 
@@ -114,6 +131,8 @@ cargo fmt --all --check
   | `cargo test online_search_plugin -- --ignored` | 安裝 qBittorrent 的搜尋外掛並搜尋（需要 Python 3.13 以上） |
   | `QBT_GEOIP_GZ=<.mmdb.gz> cargo test --release real_dbip -- --ignored` | 真的 DB-IP 資料庫 |
 
+- **量測大量 torrent 的成本**：`cargo test --release many_torrents -- --ignored --nocapture`（1000 個 torrent 的加入、每秒輪詢、記憶體、CPU、重新啟動；不連網路）。介面每秒更新的成本：`cargo test --release tick_cost -- --ignored --nocapture`（5000 個 torrent）。
+
 - **和 libtorrent 互傳**：見 [tools/lt-interop/README.md](../tools/lt-interop/README.md)。改到 fork 的儲存、v2、piece 處理時要跑。
 - **需要人工操作的部分**（右鍵選單、拖曳、tooltip、真的網路）：見 [manual-checks.md](manual-checks.md)。
 
@@ -188,7 +207,7 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
 
 ## rqbit fork 的維護
 
-- fork 在 [linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支，以上游 `v9.1.0` 為基礎。先提交、推送 fork，再在外層提交 submodule 的新 commit。
+- fork 在 [linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支，已合併上游 main 到 `f23bacdd`（v9.1.0 之後 5 個 commit）；`crates/librqbit-utp` 另外挑了 librqbit-utp 的 `1776dba3`。先提交、推送 fork，再在外層提交 submodule 的新 commit。
 - 同步上游：
 
   ```sh
@@ -199,7 +218,7 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
   ```
 
 - 同步後一定要確認這些修改還在（都有測試，測試沒過就是被蓋掉了）：
-  - **新增 torrent 的編號**：開啟 JSON persistence 時，兩個同時新增的 torrent 會拿到同一個編號（第二個變成 `AlreadyManaged`）。fork 改用原子計數器（`session.rs`）；回歸測試是 qbt-rs 的 `concurrent_adds_get_distinct_ids`。
+  - **沒有卡住的傳入連線、續傳資料的檢查、取消請求等**：2026-12-29 引擎檢查的修正，測試在 `tests/e2e_regressions.rs`。
   - **librqbit-utp**：`crates/librqbit-utp` 是從 crates.io 0.7.0 複製進來的，workspace 依賴是 path，加上了 LEDBAT 並設成預設。不要被 crates.io 的版本蓋掉。
   - **沒選的檔案不建立**：`storage/filesystem/part_file.rs` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `.<info hash>.parts`。新的 storage／middleware 要轉發 `TorrentStorage::set_file_wanted()`，而且要在第一次讀取前呼叫；不要被上游「init 時建立所有檔案」的寫法蓋掉。
 - API 地雷：`SessionOptions::default()` 的 `listen` 是 `None`（會關掉外來連線與做種），一定要自己設定；v8 到 v9 的 API 有重新整理過，不要照抄 v8 時代的範例。

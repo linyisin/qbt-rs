@@ -302,7 +302,12 @@ fn run() -> impl iced::futures::Stream<Item = Vec<String>> {
 /// 接受連線；每個連線讀一則訊息、回 "ack"，把內容交給 `sender`。
 #[cfg(unix)]
 pub async fn serve(listener: tokio::net::UnixListener, sender: tokio::sync::mpsc::UnboundedSender<Vec<String>>) {
-    while let Ok((stream, _)) = listener.accept().await {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // 例如暫時開不了更多檔案：等一下再繼續接受。
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        };
         let sender = sender.clone();
         tokio::spawn(async move {
             if let Ok(Ok(Some(sources))) = tokio::time::timeout(TIMEOUT, receive(stream)).await {
