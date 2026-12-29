@@ -84,12 +84,18 @@ fn start_at(what: PickWhat, current: &str, fallback: &Path) -> (PathBuf, Option<
     (existing(path).unwrap_or_else(fallback), file)
 }
 
-/// 存檔的檔名沒有副檔名時補上。Windows 與 macOS 的對話框會自己補，Linux 不會。
+/// 存檔的檔名不是這種檔案的副檔名時補上（同 qBittorrent 製作 torrent 時）。Windows 與 macOS 的對話框會自己補，Linux 不會。
 ///
 /// 補上之後的檔案如果已經存在，系統問過的是「沒有副檔名的那個」能不能覆蓋，所以要請使用者重選。
 fn with_extension(path: PathBuf, kind: FileKind) -> Result<PathBuf, String> {
-    let (None, Some(extension)) = (path.extension(), kind.extensions.first()) else { return Ok(path) };
-    let path = path.with_extension(extension);
+    let known = |e: &std::ffi::OsStr| kind.extensions.iter().any(|k| e.eq_ignore_ascii_case(k));
+    let Some(extension) = kind.extensions.first().filter(|_| !path.extension().is_some_and(known)) else {
+        return Ok(path);
+    };
+    // 接在後面，不是取代：「ubuntu-26.10」的「.10」是名稱的一部分。
+    let mut path = path.into_os_string();
+    path.push(format!(".{extension}"));
+    let path = PathBuf::from(path);
     if path.exists() {
         return Err(format!("「{}」已經存在。要覆蓋的話，請再選一次並直接選那個檔案", path.display()));
     }
@@ -290,7 +296,8 @@ mod tests {
         let dir = TempDir::new("extension");
         let path = |name: &str| dir.0.join(name);
         assert_eq!(with_extension(path("規則"), JSON_FILES), Ok(path("規則.json")));
-        assert_eq!(with_extension(path("規則.txt"), JSON_FILES), Ok(path("規則.txt")), "使用者指定的不改");
+        assert_eq!(with_extension(path("ubuntu-26.10"), TORRENT_FILES), Ok(path("ubuntu-26.10.torrent")));
+        assert_eq!(with_extension(path("一.TORRENT"), TORRENT_FILES), Ok(path("一.TORRENT")));
         std::fs::write(path("規則.json"), b"x").unwrap();
         assert!(with_extension(path("規則"), JSON_FILES).unwrap_err().contains("已經存在"));
         assert_eq!(with_extension(path("規則.json"), JSON_FILES), Ok(path("規則.json")), "系統已經問過能不能覆蓋");
