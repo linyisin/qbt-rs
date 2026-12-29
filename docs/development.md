@@ -71,6 +71,7 @@
 | `ref/` | 參考原始碼（不納入版本控制，不要修改），見下方「參考原始碼」 |
 | `tools/third-party-licenses/` | 產生 `THIRD_PARTY_LICENSES.md` 的工具 |
 | `tools/lt-interop/` | 和 libtorrent 互傳的相容性測試（Python，手動執行） |
+| `tools/engine-bench/` | 和 libtorrent 比較引擎的速度、CPU、記憶體與硬碟讀寫（手動執行） |
 | `packaging/` | 各平台安裝用的檔案（.desktop、Info.plist、.ico、install.cmd）與 CI 用的實際執行測試（`smoke-test.*`） |
 | `docs/` | 使用說明、開發紀錄、手動檢查清單、截圖 |
 
@@ -144,6 +145,7 @@ cargo fmt --all --check
 - **量測大量 torrent 的成本**：`cargo test --release many_torrents -- --ignored --nocapture`（1000 個 torrent 的加入、每秒輪詢、記憶體、CPU、重新啟動；不連網路）。介面每秒更新的成本：`cargo test --release tick_cost -- --ignored --nocapture`（5000 個 torrent）。
 
 - **和 libtorrent 互傳**：見 [tools/lt-interop/README.md](../tools/lt-interop/README.md)。改到 fork 的儲存、v2、piece 處理時要跑。
+- **和 libtorrent 比較效能**：見 [tools/engine-bench/README.md](../tools/engine-bench/README.md)。改到 fork 的傳輸、儲存、檢查時，之前與之後各跑一次，有退步就不合併。
 - **需要人工操作的部分**（右鍵選單、拖曳、tooltip、真的網路）：見 [manual-checks.md](manual-checks.md)。
 
 ### 截圖與除錯用的啟動參數
@@ -238,7 +240,7 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
 
 1. 兩邊的 build、test、clippy、fmt 都通過（見上方「測試」）。
 2. `cargo run -p third-party-licenses -- --check` 通過。
-3. 改到 fork 的儲存或協定時，跑一次 lt-interop。
+3. 改到 fork 的儲存或協定時，跑一次 lt-interop 與 engine-bench。
 4. 照 [manual-checks.md](manual-checks.md) 做一遍會影響到的部分。
 5. 介面有改動時，用截圖確認深淺兩套主題。
 6. 版本號在 `app/Cargo.toml`。發佈說明寫在 `docs/releases/v<版本>.md`。

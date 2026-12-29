@@ -116,6 +116,7 @@ qbt-rs --help                        # 所有命令列選項
 | [docs/manual-checks.md](docs/manual-checks.md) | 手動檢查清單 |
 | [CLAUDE.md](CLAUDE.md) | 專案規範與設計系統 |
 | [tools/lt-interop/README.md](tools/lt-interop/README.md) | 和 libtorrent 的互傳測試 |
+| [tools/engine-bench/README.md](tools/engine-bench/README.md) | 和 libtorrent 比較引擎的效能 |
 
 ## 參與開發
 

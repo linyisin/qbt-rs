@@ -1,0 +1,18 @@
+[package]
+name = "engine-bench"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Measures the rqbit fork against libtorrent with qBittorrent's settings"
+publish = false
+
+[dependencies]
+anyhow = "1"
+# 和 app 用同樣的 feature，量到的才是 qbt-rs 實際用的引擎。
+librqbit = { path = "../../rqbit/crates/librqbit", default-features = false, features = ["rust-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
