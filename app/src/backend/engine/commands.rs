@@ -654,8 +654,9 @@ impl LibrqbitBackend {
                 }
                 state.save_meta(&hash);
             }
-            if std::path::Path::new(&target) != handle.save_path() {
-                self.move_now(&id, PathBuf::from(target))?;
+            // 正在搬去別的地方時，現在的位置不算數。
+            if std::path::Path::new(&target) != handle.save_path() || handle.is_moving() {
+                self.move_to(&id, PathBuf::from(target))?;
             }
         }
         Ok(())

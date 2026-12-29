@@ -4,9 +4,9 @@
 // 對照 qBittorrent `TorrentImpl::adjustStorageLocation`、`setAutoTMMEnabled`、`setCategory` 與
 // `SessionImpl::setCategoryOptions`、`setSavePath`。路徑的規則在 backend/category_paths.rs。
 //
-// 後端自己要搬的（自動管理、下載完成後搬到儲存路徑）先記在 `State::moves`，每次輪詢時才開始：
-// 正在檢查的等檢查完，正在搬的等搬完，不會同時搬同一個 torrent。這份清單不存檔，所以重新啟動不會搬
-// 任何檔案。使用者直接指定位置的（`Command::Move`）馬上搬，並取消還沒開始的。
+// 要搬的（使用者指定位置、自動管理、下載完成後搬到儲存路徑）都先記在 `State::moves`，每次輪詢時才開始：
+// 正在檢查的等檢查完，正在搬的等搬完（同 qBittorrent 的搬移佇列），不會同時搬同一個 torrent。每個
+// torrent 只記最後要去的地方。這份清單不存檔，所以重新啟動不會搬任何檔案。
 
 use super::refresh::Item;
 use super::*;
@@ -19,6 +19,8 @@ enum Target {
     Category,
     /// 下載完成後搬到儲存路徑。
     SavePath(String),
+    /// 使用者指定的位置。
+    Chosen(PathBuf),
 }
 
 /// 搬完要執行的「下載完成時」外部程式。
@@ -44,10 +46,6 @@ fn is_temporary(detail: &str) -> bool {
 fn move_error(detail: String) -> BackendError {
     if detail.contains("destination file already exists") {
         BackendError::new("目的地已經有同名的檔案，沒有搬移任何檔案", "請換一個資料夾，或先把那些檔案移走")
-    } else if detail.contains("being checked") {
-        BackendError::new("這個 torrent 正在檢查中，不能搬移", "請等檢查完成後再搬移")
-    } else if detail.contains("already being moved") {
-        BackendError::new("這個 torrent 正在搬移中", "請等目前的搬移完成")
     } else {
         BackendError::new(
             "無法搬移檔案，已經搬過去的檔案都搬回原處了",
@@ -219,6 +217,7 @@ impl LibrqbitBackend {
             let Some(target) = state.moves.get(&hash).map(|m| m.target.clone()) else { continue };
             let target = match target {
                 Target::SavePath(path) => PathBuf::from(path),
+                Target::Chosen(path) => path,
                 Target::Category => {
                     let rules = state.path_rules();
                     // 已經改成手動管理的不搬。
@@ -251,7 +250,13 @@ impl LibrqbitBackend {
             let shared = Arc::clone(&self.shared);
             self.shared.runtime.spawn(async move {
                 let moved = session.move_storage(&handle, target.clone()).await;
+                let still_here = session.get(TorrentIdOrHash::Hash(handle.info_hash()));
                 let mut state = shared.lock();
+                if !still_here.is_some_and(|h| Arc::ptr_eq(&h, &handle)) {
+                    // 搬的時候被移除了：不是搬移的問題，不用說。
+                    state.moves.remove(&hash);
+                    return;
+                }
                 shared.move_ended(&mut state, &hash, &handle, &target, moved.map_err(|e| format!("{e:#}")));
             });
         }
@@ -276,7 +281,8 @@ impl Shared {
     ) {
         let Some(pending) = state.moves.get_mut(hash) else { return };
         pending.running = false;
-        let finished = pending.after.is_some() || matches!(pending.target, Target::SavePath(_));
+        let chosen = matches!(pending.target, Target::Chosen(_));
+        let finished = !chosen && (pending.after.is_some() || matches!(pending.target, Target::SavePath(_)));
         if matches!(&result, Err(detail) if is_temporary(detail)) {
             // 下次輪詢再試。
             return;
@@ -292,12 +298,15 @@ impl Shared {
         let name = handle.name().unwrap_or_default();
         match result {
             Ok(()) => {
-                let (why, place) =
-                    if finished { ("下載完成的", "儲存路徑") } else { ("自動管理的", "分類的路徑") };
-                crate::log::log_msg(
-                    format!("已把{why} torrent「{name}」搬到{place}「{}」", target.display()),
-                    crate::log::MsgType::Normal,
-                );
+                let shown = target.display();
+                let text = if chosen {
+                    format!("已搬移 torrent「{name}」到「{shown}」")
+                } else if finished {
+                    format!("已把下載完成的 torrent「{name}」搬到儲存路徑「{shown}」")
+                } else {
+                    format!("已把自動管理的 torrent「{name}」搬到分類的路徑「{shown}」")
+                };
+                crate::log::log_msg(text, crate::log::MsgType::Normal);
                 if let Some((program, info)) = after {
                     if let Err(e) = crate::autorun::run(&program, &info) {
                         state.push_error(super::errors::external_program_error(e));
@@ -311,6 +320,7 @@ impl Shared {
                 )
                 .with_detail(detail),
             ),
+            Err(detail) if chosen => state.push_error(move_error(detail)),
             Err(detail) => {
                 let why = move_error(detail);
                 state.push_error(
@@ -345,33 +355,26 @@ impl LibrqbitBackend {
                 waits
             };
             if !waits {
-                self.move_now(id, target.clone())?;
+                self.move_to(id, target.clone())?;
             }
         }
         Ok(())
     }
 
-    /// 馬上搬，並取消後端自己還沒開始的搬移。
-    pub(super) fn move_now(&self, id: &TorrentId, target: PathBuf) -> Result<(), BackendError> {
-        let (engine, handle) = self.handle(id)?;
-        {
-            let mut state = self.shared.lock();
-            if state.moves.get(id.as_str()).is_some_and(|m| !m.running) {
-                state.moves.remove(id.as_str());
-            }
+    /// 搬到使用者指定的位置，取代還沒開始的搬移；正在檢查或搬移時等它做完。
+    pub(super) fn move_to(&self, id: &TorrentId, target: PathBuf) -> Result<(), BackendError> {
+        let (_, handle) = self.handle(id)?;
+        if matches!(handle.stats().state, TorrentStatsState::Initializing { .. }) || handle.is_moving() {
+            crate::log::log_msg(
+                format!(
+                    "torrent「{}」正在檢查或搬移，做完之後會搬到「{}」",
+                    handle.name().unwrap_or_default(),
+                    target.display()
+                ),
+                crate::log::MsgType::Info,
+            );
         }
-        let session = Arc::clone(&engine.session);
-        let name = handle.name().unwrap_or_default();
-        self.shared.spawn(async move {
-            let shown = target.display().to_string();
-            session
-                .move_storage(&handle, target)
-                .await
-                .map(|()| {
-                    crate::log::log_msg(format!("已搬移 torrent「{name}」到「{shown}」"), crate::log::MsgType::Normal);
-                })
-                .map_err(|e| move_error(format!("{e:#}")))
-        });
+        self.shared.lock().request_move(id.as_str(), Target::Chosen(target), None);
         Ok(())
     }
 }

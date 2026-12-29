@@ -97,8 +97,9 @@ impl Fixture {
         self.settled().id
     }
 
+    /// 輪詢一次；引擎說的任何錯誤都讓測試失敗（預期會出錯的地方自己呼叫 `poll`）。
     fn torrent(&self) -> Option<TorrentSnapshot> {
-        self.backend().poll(0);
+        assert_eq!(self.backend().poll(0).errors, vec![]);
         self.backend().shared.lock().snapshots.values().next().map(|(t, _)| t.clone())
     }
 
@@ -129,15 +130,6 @@ impl Fixture {
         found.retain(|p| p != &self.root.0);
         assert_eq!(found.len(), 1, "檔案要剛好有一份：{found:?}");
         found[0].strip_prefix(&self.root.0).unwrap().to_string_lossy().replace('\\', "/")
-    }
-
-    /// 等使用者要求的搬移做完；失敗時顯示引擎說的原因。
-    fn wait_until_in(&self, place: &str) {
-        wait_for(place, 20, || {
-            let errors = self.backend().poll(0).errors;
-            assert!(errors.is_empty(), "{errors:?}");
-            self.path(place).join(FILE).exists().then_some(())
-        });
     }
 
     /// (檔案在哪裡, 是不是自動管理)。
@@ -288,13 +280,18 @@ fn choosing_a_location_and_name_conflicts() {
     f.put_content("下載/書");
     let id = f.add("書", Some(true), "");
     f.run(Command::Move { ids: vec![id.clone()], save_path: f.text("別的地方") });
-    f.wait_until_in("別的地方");
     assert_eq!(f.now(), at("別的地方", false), "搬移儲存位置");
     f.run(Command::SetAutoManaged { ids: vec![id.clone()], enabled: true });
     assert_eq!(f.now(), at("下載/書", true));
     f.run(Command::SetLocation { ids: vec![id.clone()], save_path: f.text("第三個"), download_path: None });
-    f.wait_until_in("第三個");
     assert_eq!(f.now(), at("第三個", false), "Torrent 選項");
+
+    // 一個接一個，不等前一個檢查完、搬完：最後在最後指定的位置，中間不會被拒絕。
+    for place in ["甲", "乙", "丙", "第三個"] {
+        f.run(Command::Move { ids: vec![id.clone()], save_path: f.text(place) });
+        assert_eq!(f.backend().poll(0).errors, vec![]);
+    }
+    assert_eq!(f.now(), at("第三個", false), "連續搬移");
 
     std::fs::create_dir_all(f.path("下載/書")).unwrap();
     std::fs::write(f.path("下載/書").join(FILE), "使用者的另一個檔案").unwrap();
