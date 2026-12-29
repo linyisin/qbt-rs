@@ -666,6 +666,8 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
         .unwrap();
     let id = wait_for("加入", 20, || backend.poll(0).changed.into_iter().next().map(|t| t.id));
     let files = wait_for("檔案清單", 20, || Some(backend.files(&id)).filter(|f| f.len() == 3));
+    // 檢查途中不能改要下載的檔案。
+    wait_for("檢查完成", 20, || snapshot(&backend, &id).filter(|t| !t.state.is_checking()));
 
     // 新增前預覽：本機 .torrent 檔不用等網路。已經在清單裡的要說明，不能重複加入。
     drop(guard);

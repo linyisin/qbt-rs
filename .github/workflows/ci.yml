@@ -51,6 +51,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run --locked -p third-party-licenses -- --check
       # 單元測試碰不到的部分：真的安裝、開視窗、從系統開啟 torrent、結束、移除。
+      # （cargo test 只建置測試用的執行檔。）
+      - name: 建置
+        if: runner.os != 'Linux'
+        run: cargo build --locked -p qbt-rs
       - name: 實際執行（Windows）
         if: runner.os == 'Windows'
         run: ./packaging/windows/smoke-test.ps1 target/debug/qbt-rs.exe
