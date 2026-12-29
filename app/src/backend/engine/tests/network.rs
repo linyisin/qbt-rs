@@ -111,6 +111,7 @@ fn auto_trackers_are_added_to_new_downloads() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: download_dir.display().to_string(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -164,6 +165,7 @@ fn online_public_torrent() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -423,6 +425,7 @@ fn tracker_status_comes_from_announce_and_scrape() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -570,6 +573,7 @@ fn required_encryption_downloads_from_encrypted_seeder() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: true,
@@ -720,6 +724,7 @@ fn downloads_from_web_seed() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,

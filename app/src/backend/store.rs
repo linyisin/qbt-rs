@@ -15,11 +15,12 @@ use std::str::FromStr;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::category_paths::{CategoryDownloadPath, CategoryPaths};
 use super::BackendError;
 use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -83,6 +84,11 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE torrents ADD COLUMN dht_disabled INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE torrents ADD COLUMN pex_disabled INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE torrents ADD COLUMN lsd_disabled INTEGER NOT NULL DEFAULT 0;",
+    // 第 11 版：分類的路徑與自動 torrent 管理。download_path_mode：NULL 跟著上層、0 不用、1 用。
+    "ALTER TABLE categories ADD COLUMN save_path TEXT NOT NULL DEFAULT '';
+     ALTER TABLE categories ADD COLUMN download_path_mode INTEGER;
+     ALTER TABLE categories ADD COLUMN download_path TEXT NOT NULL DEFAULT '';
+     ALTER TABLE torrents ADD COLUMN auto_managed INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -138,6 +144,8 @@ pub struct TorrentMeta {
     pub dht_disabled: bool,
     pub pex_disabled: bool,
     pub lsd_disabled: bool,
+    /// 自動 torrent 管理：路徑由分類決定。
+    pub auto_managed: bool,
 }
 
 /// 分享率上限存成 qBittorrent 的數字：-2 預設、-1 不限制。
@@ -286,7 +294,8 @@ impl MetadataStore {
                         download_limit, upload_limit, total_downloaded, total_uploaded, web_seeds,
                         sequential, first_last_piece, super_seeding,
                         ratio_limit, seeding_time_limit, inactive_seeding_time_limit, share_limits_mode, share_limit_action,
-                        last_activity, move_on_finish, trackers, dht_disabled, pex_disabled, lsd_disabled
+                        last_activity, move_on_finish, trackers, dht_disabled, pex_disabled, lsd_disabled,
+                        auto_managed
                  FROM torrents",
             )
             .map_err(db_error)?;
@@ -331,6 +340,7 @@ impl MetadataStore {
                         dht_disabled: r.get(27)?,
                         pex_disabled: r.get(28)?,
                         lsd_disabled: r.get(29)?,
+                        auto_managed: r.get(30)?,
                     },
                 ))
             })
@@ -360,9 +370,9 @@ impl MetadataStore {
                                    sequential, first_last_piece, super_seeding,
                                    ratio_limit, seeding_time_limit, inactive_seeding_time_limit,
                                    share_limits_mode, share_limit_action, last_activity, move_on_finish, trackers,
-                                   dht_disabled, pex_disabled, lsd_disabled)
+                                   dht_disabled, pex_disabled, lsd_disabled, auto_managed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+                     ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
              ON CONFLICT(info_hash) DO UPDATE SET
                 name_override = excluded.name_override, category = excluded.category,
                 added_on = excluded.added_on, completed_on = excluded.completed_on,
@@ -378,7 +388,8 @@ impl MetadataStore {
                 share_limits_mode = excluded.share_limits_mode, share_limit_action = excluded.share_limit_action,
                 last_activity = excluded.last_activity, move_on_finish = excluded.move_on_finish,
                 trackers = excluded.trackers, dht_disabled = excluded.dht_disabled,
-                pex_disabled = excluded.pex_disabled, lsd_disabled = excluded.lsd_disabled",
+                pex_disabled = excluded.pex_disabled, lsd_disabled = excluded.lsd_disabled,
+                auto_managed = excluded.auto_managed",
             params![
                 info_hash,
                 meta.name_override,
@@ -409,7 +420,8 @@ impl MetadataStore {
                 meta.trackers.as_ref().map(|list| list.join("\n")),
                 meta.dht_disabled,
                 meta.pex_disabled,
-                meta.lsd_disabled
+                meta.lsd_disabled,
+                meta.auto_managed
             ],
         )
         .map_err(db_error)?;
@@ -565,6 +577,43 @@ impl MetadataStore {
         Ok(())
     }
 
+    /// 每個分類自己的路徑（全部是預設的不列出）。
+    pub fn category_paths(&self) -> Result<HashMap<String, CategoryPaths>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, save_path, download_path_mode, download_path FROM categories")
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                let download_path = match r.get::<_, Option<bool>>(2)? {
+                    None => CategoryDownloadPath::Default,
+                    Some(false) => CategoryDownloadPath::No,
+                    Some(true) => CategoryDownloadPath::Yes(r.get(3)?),
+                };
+                Ok((r.get::<_, String>(0)?, CategoryPaths { save_path: r.get(1)?, download_path }))
+            })
+            .map_err(db_error)?;
+        let all = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db_error)?;
+        Ok(all.into_iter().filter(|(_, paths)| *paths != CategoryPaths::default()).collect())
+    }
+
+    /// 設定分類的路徑（分類不存在時先建立，含父分類）。
+    pub fn set_category_paths(&mut self, name: &str, paths: &CategoryPaths) -> Result<()> {
+        self.create_category(name)?;
+        let (mode, download_path) = match &paths.download_path {
+            CategoryDownloadPath::Default => (None, ""),
+            CategoryDownloadPath::No => (Some(false), ""),
+            CategoryDownloadPath::Yes(path) => (Some(true), path.as_str()),
+        };
+        self.conn
+            .execute(
+                "UPDATE categories SET save_path = ?2, download_path_mode = ?3, download_path = ?4 WHERE name = ?1",
+                params![name, paths.save_path, mode, download_path],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     pub fn create_tag(&mut self, name: &str) -> Result<()> {
         self.conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", params![name]).map_err(db_error)?;
         Ok(())
@@ -652,6 +701,7 @@ mod tests {
             },
             last_activity: Some(1_763_000_100),
             move_on_finish: Some("/資料/完成".into()),
+            auto_managed: true,
             trackers: Some(vec![
                 "udp://tracker.example.org:6969/announce".into(),
                 "https://t.example.net/announce".into(),
@@ -727,6 +777,35 @@ mod tests {
         store.remove_category("tv").unwrap();
         assert_eq!(store.categories().unwrap(), ["TV", "TV/x", "aXb", "aXb/x"]);
         assert_eq!(store.load_all().unwrap()[HASH].category, "aXb/x");
+    }
+
+    #[test]
+    fn category_paths_round_trip() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        store.create_category("書籍").unwrap();
+        assert!(store.category_paths().unwrap().is_empty(), "全部預設的不列出");
+        let all = [
+            ("影片/電影", CategoryPaths { save_path: "/影片".into(), download_path: CategoryDownloadPath::Default }),
+            ("書籍", CategoryPaths { save_path: String::new(), download_path: CategoryDownloadPath::No }),
+            (
+                "軟體",
+                CategoryPaths { save_path: "程式".into(), download_path: CategoryDownloadPath::Yes(String::new()) },
+            ),
+            (
+                "音樂",
+                CategoryPaths { save_path: String::new(), download_path: CategoryDownloadPath::Yes("/暫存".into()) },
+            ),
+        ];
+        for (name, paths) in &all {
+            store.set_category_paths(name, paths).unwrap();
+        }
+        assert_eq!(store.category_paths().unwrap(), all.into_iter().map(|(n, p)| (n.to_string(), p)).collect());
+        assert!(store.categories().unwrap().contains(&"影片".to_string()), "父分類一併建立");
+        store.set_category_paths("書籍", &CategoryPaths::default()).unwrap();
+        assert!(!store.category_paths().unwrap().contains_key("書籍"));
+        // 改分享限制不會動到路徑。
+        store.set_category_share_limits("軟體", &ShareLimits::default()).unwrap();
+        assert!(store.category_paths().unwrap().contains_key("軟體"));
     }
 
     #[test]

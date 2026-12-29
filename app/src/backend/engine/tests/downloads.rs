@@ -34,6 +34,7 @@ fn start_retries_after_an_error() {
             .execute(Command::Add(AddRequest {
                 source,
                 save_path: String::new(),
+                auto_managed: None,
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
@@ -161,6 +162,7 @@ fn download_settings_move_finished_and_run_programs() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -275,6 +277,7 @@ fn disk_options_rename_files() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: true,
@@ -346,6 +349,7 @@ fn duplicate_add_merges_trackers_and_export() {
     let request = |source: AddSource, merge| AddRequest {
         source,
         save_path: String::new(),
+        auto_managed: None,
         category: String::new(),
         tags: vec![],
         stopped: true,
@@ -481,6 +485,7 @@ fn content_layout_and_stop_conditions() {
         backend.execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -574,6 +579,7 @@ fn adding_again_right_after_removing() {
             .execute(Command::Add(AddRequest {
                 source: AddSource::Bytes { name: "再一次".into(), data: data.clone() },
                 save_path: String::new(),
+                auto_managed: None,
                 category: category.into(),
                 tags: vec![],
                 stopped: true,
@@ -645,6 +651,7 @@ fn concurrent_adds_get_distinct_ids() {
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(path.display().to_string()),
                 save_path: String::new(),
+                auto_managed: None,
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
@@ -708,6 +715,7 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -897,6 +905,7 @@ fn add_with_save_path_and_move_storage() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: download_dir.display().to_string(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,
@@ -989,6 +998,7 @@ fn preview_and_add_only_selected_files() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,

@@ -330,6 +330,7 @@ impl App {
                         let request = AddRequest {
                             source: AddSource::File(created.output.display().to_string()),
                             save_path: created.save_path.display().to_string(),
+                            auto_managed: None,
                             category: String::new(),
                             tags: vec![],
                             stopped: false,

@@ -583,6 +583,7 @@ fn merge_trackers_dialog() {
         request: AddRequest {
             source: AddSource::Url("magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=x".into()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: Vec::new(),
             stopped: false,

@@ -17,6 +17,7 @@
  * Rust 介面設計：qbt-rs 作者，2026。
  */
 
+pub mod category_paths;
 pub mod disk;
 pub mod engine;
 pub mod mock;
@@ -384,6 +385,8 @@ pub struct DownloadSettings {
     pub confirm_merge_trackers: bool,
     /// 下載完成時重新檢查一次（qBittorrent「進階 → 完成時重新檢查 torrent」，預設關閉）。
     pub recheck_on_completion: bool,
+    /// 自動 torrent 管理與分類的路徑。
+    pub auto: category_paths::AutoManagement,
     /// .torrent 檔大小上限，MiB（qBittorrent `BitTorrent/TorrentFileSizeLimit`，預設 100 MiB）。
     pub torrent_file_size_limit_mib: u64,
 }
@@ -418,6 +421,7 @@ impl DownloadSettings {
             merge_trackers: false,
             confirm_merge_trackers: true,
             recheck_on_completion: false,
+            auto: category_paths::AutoManagement::default(),
             torrent_file_size_limit_mib: DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB,
         }
     }
@@ -484,8 +488,10 @@ impl Default for UploadSlots {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddRequest {
     pub source: AddSource,
-    /// 儲存路徑；空字串表示用預設路徑。
+    /// 儲存路徑；空字串表示用預設路徑，相對路徑接在它後面。
     pub save_path: String,
+    /// 自動管理（由分類決定路徑，不看 `save_path`）；`None` 照設定（qBittorrent `useAutoTMM`）。
+    pub auto_managed: Option<bool>,
     pub category: String,
     pub tags: Vec<String>,
     /// 加入後不要自動開始。
@@ -720,6 +726,16 @@ pub enum Command {
         category: String,
         limits: ShareLimits,
     },
+    /// 分類的儲存路徑與未完成的路徑（qBittorrent「編輯分類」）。
+    SetCategoryPaths {
+        category: String,
+        paths: category_paths::CategoryPaths,
+    },
+    /// 開關自動 torrent 管理。
+    SetAutoManaged {
+        ids: Vec<TorrentId>,
+        enabled: bool,
+    },
     /// 連線與 BitTorrent 的設定（下次啟動生效）。
     SetConnectionSettings(ConnectionSettings),
     /// 自動加到新下載的 tracker。
@@ -929,6 +945,16 @@ pub trait TorrentBackend: Send + Sync {
         None
     }
 
+    /// 每個分類自己的路徑（沒列出的分類都是預設）。
+    fn category_paths(&self) -> std::collections::HashMap<String, category_paths::CategoryPaths> {
+        std::collections::HashMap::new()
+    }
+
+    /// 決定儲存路徑的規則；後端沒有下載設定時回傳 `None`。
+    fn path_rules(&self) -> Option<category_paths::PathRules> {
+        self.download_settings().map(|d| category_paths::PathRules::new(&d, &self.category_paths()))
+    }
+
     /// 這次執行實際在用的監聽埠；還沒啟動或沒有監聽時回傳 `None`。
     fn listen_port(&self) -> Option<u16> {
         None
@@ -1010,6 +1036,40 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 執行指令。
     fn execute(&self, command: Command) -> Result<(), BackendError>;
+}
+
+/// 能當檔名的名稱（qBittorrent `Utils::Fs::toValidFileName`，pad 是「_」）：連續的保留字元換成一個
+/// 「_」；空字串、「.」、「..」換成「_」。Windows 另外去掉結尾的點與空白。
+pub fn valid_file_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return "_".into();
+    }
+    let reserved = |c: char| {
+        (c as u32) < 32
+            || c as u32 == 127
+            || c == '/'
+            || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+            || (cfg!(target_os = "macos") && c == ':')
+    };
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if reserved(c) {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    if cfg!(windows) {
+        out = out.trim_end_matches(['.', ' ']).to_string();
+    }
+    if out.is_empty() {
+        "_".into()
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]

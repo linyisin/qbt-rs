@@ -112,6 +112,12 @@ pub(super) struct State {
     pub(super) ip_filter_status: Option<String>,
     /// 每個分類自己的分享限制。
     pub(super) category_limits: HashMap<String, ShareLimits>,
+    /// 每個分類自己的路徑（全部是預設的不列出）。
+    pub(super) category_paths: HashMap<String, crate::backend::category_paths::CategoryPaths>,
+    /// 等著搬或正在搬的 torrent（見 moves.rs）。
+    pub(super) moves: super::moves::PendingMoves,
+    /// 使用者（或分享限制）已經要移除、還沒做完的：不再開始搬。
+    pub(super) leaving: HashSet<String>,
     /// 排程送出、還沒完成的開始／停止（避免重複送出）。
     pub(super) pending_ops: HashSet<String>,
     /// 整個 session 的平滑速率。

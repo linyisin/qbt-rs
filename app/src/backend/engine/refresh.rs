@@ -203,8 +203,9 @@ impl LibrqbitBackend {
         for (item, action, why) in update_snapshots(state, &items, &should_run) {
             self.apply_share_limit_action(engine, state, &item.hash, &item.handle, action, why);
         }
-        self.handle_finished(engine, state, &items, finished);
+        self.handle_finished(state, &items, finished);
         self.handle_added(state, &items);
+        self.start_moves(engine, state, &items);
         forget_removed(state, &items);
 
         if now.saturating_duration_since(state.last_flush) >= TIMES_FLUSH_EVERY {
@@ -265,7 +266,9 @@ impl LibrqbitBackend {
             TorrentStatsState::Live if !stats.finished => runtime.unchecked = true,
             _ => {}
         }
-        if let Some(raw) = stats.error.as_ref().filter(|e| !is_transient_engine_error(e)) {
+        // 搬移檔案的時候引擎會暫時回報錯誤，不是真的出錯。
+        let failed = stats.error.as_ref().filter(|e| !is_transient_engine_error(e) && !item.handle.is_moving());
+        if let Some(raw) = failed {
             if runtime.logged_error.as_ref() != Some(raw) {
                 eprintln!("torrent {} 的引擎錯誤：{raw}", item.hash);
                 runtime.logged_error = Some(raw.clone());
@@ -378,7 +381,7 @@ impl LibrqbitBackend {
     }
 
     /// 剛下載完成的 torrent：要搬到儲存路徑的先搬，再執行「完成時」的外部程式。
-    pub(super) fn handle_finished(&self, engine: &Engine, state: &mut State, items: &[Item], finished: Vec<String>) {
+    pub(super) fn handle_finished(&self, state: &mut State, items: &[Item], finished: Vec<String>) {
         for hash in finished {
             let Some(Item { handle, .. }) = items.iter().find(|i| i.hash == hash) else { continue };
             let program = state.downloads.run_on_finished_enabled.then(|| state.downloads.run_on_finished.clone());
@@ -396,36 +399,7 @@ impl LibrqbitBackend {
                     if let Some(info) = info.as_mut() {
                         info.retarget(&target);
                     }
-                    let session = Arc::clone(&engine.session);
-                    let handle = Arc::clone(handle);
-                    let shared = Arc::clone(&self.shared);
-                    self.shared.runtime.spawn(async move {
-                        let moved = session.move_storage(&handle, PathBuf::from(&target)).await;
-                        let mut state = shared.lock();
-                        match moved {
-                            Ok(()) => {
-                                crate::log::log_msg(
-                                    format!(
-                                        "已把下載完成的 torrent「{}」搬到儲存路徑「{target}」",
-                                        handle.name().unwrap_or_default()
-                                    ),
-                                    crate::log::MsgType::Normal,
-                                );
-                                if let (Some(program), Some(info)) = (program, info) {
-                                    if let Err(e) = crate::autorun::run(&program, &info) {
-                                        state.push_error(external_program_error(e));
-                                    }
-                                }
-                            }
-                            Err(e) => state.push_error(
-                                BackendError::new(
-                                    "下載完成了，但無法搬到儲存路徑，檔案還在未完成的資料夾",
-                                    "請確認儲存路徑可以寫入、空間足夠，再用「搬移儲存位置」手動搬移",
-                                )
-                                .with_detail(format!("{e:#}")),
-                            ),
-                        }
-                    });
+                    Self::move_finished(state, &hash, target, program.zip(info));
                 }
             }
         }
@@ -514,11 +488,14 @@ impl LibrqbitBackend {
                 let shared = Arc::clone(&self.shared);
                 let key = hash.to_string();
                 let removing = super::add::Removing::start(&self.shared);
+                state.leaving.insert(hash.to_string());
                 self.shared.spawn(async move {
                     let _removing = removing;
+                    shared.moves_done(&key).await;
                     let result = session.delete(TorrentIdOrHash::Hash(id), delete_files).await;
                     let mut state = shared.lock();
                     state.pending_ops.remove(&key);
+                    Shared::left(&mut state, &key, result.is_ok());
                     result.map_err(|e| {
                         BackendError::new(
                             "達到分享限制，但無法移除 torrent",

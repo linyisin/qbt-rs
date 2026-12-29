@@ -4,6 +4,7 @@
 use super::*;
 use crate::model::TorrentState;
 
+mod auto_management;
 mod dialogs;
 mod list;
 mod pickers;

@@ -593,6 +593,9 @@ fn torrent_entries(app: &App) -> Vec<Entry> {
         Entry::with_icon(Icon::Tracker, "強制重新宣告", "", on(Action::Reannounce, caps.reannounce)),
         Entry::Separator,
     ]);
+    // 不一致時顯示沒勾，按下去全部開啟。
+    let auto = any && !app.selection_any(|t| !t.auto_managed);
+    list.push(Entry::check("自動 torrent 管理", auto, Message::Do(Action::SetAutoManaged(!auto))));
     // 同 qBittorrent `TransferListWidget::displayListMenu`：選取的裡面有還沒下載完的才顯示；
     // 勾選狀態看那些還沒下載完的（qBittorrent 不一致時顯示半勾，這裡顯示沒勾，按下去全部開啟）。
     let unfinished: Vec<_> = app.selection_unfinished().collect();

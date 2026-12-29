@@ -82,6 +82,8 @@ pub enum Action {
     LimitDownload,
     LimitUpload,
     /// 依順序下載（開／關，套用到全部選取的 torrent）。
+    /// 開關自動 torrent 管理。
+    SetAutoManaged(bool),
     SetSequential(bool),
     /// 先下載首尾 piece（開／關）。
     SetFirstLastPiece(bool),
@@ -149,6 +151,7 @@ pub enum Message {
     DialogSource(String),
     DialogSavePath(String),
     DialogCategory(String),
+    DialogAutoManaged(bool),
     DialogStart(bool),
     DialogContentLayout(ContentLayout),
     DialogStopCondition(StopCondition),
@@ -184,6 +187,7 @@ pub enum Message {
     Tag(TagCommand),
     /// 分類對話框的名稱。
     CategoryName(String),
+    CategoryPaths(CategoryPathsChange),
     /// 分享限制表單（設定頁或「分享限制」對話框，看目前開的是哪一個）。
     ShareLimitChoice(ShareLimitKind, LimitChoice),
     ShareLimitValue(ShareLimitKind, String),

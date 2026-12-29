@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::backend::category_paths::Location;
 
 /// 新增來源 → librqbit 的 `AddTorrent`（連結格式不對或讀不到檔案時回報）。`limit` 是 .torrent 檔
 /// 大小上限（位元組，qBittorrent「進階 → .torrent 檔大小上限」）：本機檔案與讀進來的內容在這裡檢查，
@@ -98,15 +99,29 @@ impl Shared {
             // 同 qBittorrent：自動加到新下載的 tracker（fork 不會加到私人 torrent）。
             (state.auto_trackers.trackers(&state.trackers_from_url), state.downloads.clone())
         };
-        let final_path = match request.save_path.trim() {
-            "" => downloads.save_path.trim().to_string(),
-            path => path.to_string(),
+        let category = request.category.trim().trim_matches('/').to_string();
+        let rules = self.lock().path_rules();
+        // 沒有指定時：預設自動管理、而且沒有選路徑才自動（`SessionImpl::initLoadTorrentParams`）。
+        let chosen = request.save_path.trim();
+        let auto_managed = request.auto_managed.unwrap_or(chosen.is_empty() && downloads.auto.by_default);
+        let location = if auto_managed {
+            rules.location(&category, false)
+        } else {
+            let base = if downloads.auto.category_paths_in_manual { category.as_str() } else { "" };
+            // 完整的路徑會取代前面的；沒有填就是預設（或分類的）儲存路徑。
+            let save_path = match chosen {
+                "" => rules.save_path(base),
+                path => rules.save_path(base).join(path),
+            };
+            // 未完成的放在另一個路徑（qBittorrent `TempPathEnabled`）：完成後再搬到儲存路徑。
+            let own = || rules.download_path(base).or_else(|| rules.download_path(""));
+            match downloads.use_download_path.then(own).flatten() {
+                Some(now) if now != save_path => Location { now, when_finished: Some(save_path) },
+                _ => Location { now: save_path, when_finished: None },
+            }
         };
-        // 未完成的放在另一個路徑（qBittorrent `TempPathEnabled`）：完成後再搬到儲存路徑。
-        let download_path = downloads.download_path.trim().to_string();
-        let move_on_finish = (downloads.use_download_path && !download_path.is_empty() && download_path != final_path)
-            .then(|| final_path.clone());
-        let engine_path = if move_on_finish.is_some() { download_path } else { final_path };
+        let move_on_finish = location.when_finished.map(|p| p.display().to_string());
+        let engine_path = location.now.display().to_string();
         // 和 session 的資料夾相同時不傳，交給 librqbit 的預設行為。
         let save_path = (!engine_path.is_empty() && std::path::Path::new(&engine_path) != self.config.download_dir)
             .then_some(engine_path);
@@ -158,7 +173,6 @@ impl Shared {
             overwrite: true,
             ..AddTorrentOptions::default()
         };
-        let category = request.category.trim().to_string();
         let share_limits = request.share_limits;
         let tags: BTreeSet<String> =
             request.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
@@ -259,6 +273,7 @@ impl Shared {
                     user_stopped: Some(stopped),
                     share_limits,
                     move_on_finish,
+                    auto_managed,
                     ..TorrentMeta::default()
                 },
             );

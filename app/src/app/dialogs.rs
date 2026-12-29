@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::backend::category_paths::{CategoryDownloadPath, CategoryPaths, PathRules};
 
 /// 單行輸入對話框的用途。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +54,7 @@ impl PromptKind {
             PromptKind::NewCategory => "分類名稱，用 / 表示子分類，例如「影片/電影」",
             PromptKind::AddTag => "標籤名稱，多個標籤用逗號分隔",
             PromptKind::CreateTag => "標籤名稱（不能有逗號）",
-            PromptKind::Move => "新的資料夾路徑",
+            PromptKind::Move => "新的資料夾路徑；自動管理的 torrent 會改成手動管理",
             PromptKind::RssNewFeed => "RSS feed 的網址，例如 https://example.com/rss",
             PromptKind::RssNewFolder => "資料夾名稱",
             PromptKind::RssRename => "新的名稱",
@@ -82,6 +83,8 @@ pub struct AddForm {
     /// 連結或檔案路徑。
     pub source: String,
     pub save_path: String,
+    /// 自動管理：由分類決定路徑，不看 `save_path`。
+    pub auto_managed: bool,
     pub category: String,
     pub start: bool,
     /// 內容配置與停止條件（預設是設定裡的值）。
@@ -94,6 +97,53 @@ pub struct AddForm {
     /// 從命令列（或檔案管理員）開啟的 .torrent 檔：設定成「取消加入的也刪除」時，取消就刪除它
     /// （qBittorrent `TorrentFileGuard`）。使用者自己輸入的路徑不會刪除。
     pub opened_file: Option<String>,
+}
+
+/// 分類對話框的路徑欄位。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CategoryPathsForm {
+    pub save_path: String,
+    pub download: DownloadPathMode,
+    /// 選別的模式時留著，選回「使用」時還在（同 qBittorrent）。
+    pub download_path: String,
+}
+
+/// 「未完成的 torrent 放在另一個路徑」：預設（跟著上層分類或設定）、使用、不使用。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DownloadPathMode {
+    #[default]
+    Default,
+    Yes,
+    No,
+}
+
+#[derive(Clone, Debug)]
+pub enum CategoryPathsChange {
+    SavePath(String),
+    Download(DownloadPathMode),
+    DownloadPath(String),
+}
+
+impl CategoryPathsForm {
+    pub fn from_paths(paths: &CategoryPaths) -> Self {
+        let (download, download_path) = match &paths.download_path {
+            CategoryDownloadPath::Default => (DownloadPathMode::Default, String::new()),
+            CategoryDownloadPath::No => (DownloadPathMode::No, String::new()),
+            CategoryDownloadPath::Yes(path) => (DownloadPathMode::Yes, path.clone()),
+        };
+        CategoryPathsForm { save_path: paths.save_path.clone(), download, download_path }
+    }
+
+    pub fn paths(&self) -> CategoryPaths {
+        CategoryPaths {
+            save_path: self.save_path.trim().to_string(),
+            download_path: match self.download {
+                DownloadPathMode::Default => CategoryDownloadPath::Default,
+                DownloadPathMode::Yes => CategoryDownloadPath::Yes(self.download_path.trim().to_string()),
+                DownloadPathMode::No => CategoryDownloadPath::No,
+            },
+        }
+    }
 }
 
 /// 新增對話框裡的檔案清單。
@@ -187,7 +237,12 @@ pub enum Dialog {
     Category {
         name: String,
         editing: bool,
+        paths: CategoryPathsForm,
         form: ShareLimitsForm,
+    },
+    /// 開啟自動 torrent 管理前確認：檔案可能會搬走。
+    ConfirmAutoManaged {
+        ids: Vec<TorrentId>,
     },
     About,
     /// 統計（qBittorrent `StatsDialog`）。
@@ -321,12 +376,44 @@ impl App {
         }
     }
 
+    /// 手動管理的 torrent 預設的儲存路徑：設定成也用分類的路徑時是分類的，不然是預設的（qBittorrent
+    /// `SessionImpl::suggestedSavePath`）。
+    pub(super) fn suggested_save_path(&self, category: &str) -> String {
+        let by_category = self.backend.download_settings().is_some_and(|d| d.auto.category_paths_in_manual);
+        match self.backend.path_rules().filter(|_| by_category) {
+            Some(rules) => rules.save_path(category.trim()).display().to_string(),
+            None => self.backend.default_save_path(),
+        }
+    }
+
+    /// 路徑的規則換成 `after` 會影響幾個自動管理的 torrent、會怎麼處理；沒有影響是 `None`。
+    pub fn path_change_warning(&self, after: &PathRules, manual_instead: bool) -> Option<String> {
+        let before = self.backend.path_rules()?;
+        // 每次重畫都會算：同一個分類只算一次。
+        let mut moves: HashMap<&str, bool> = HashMap::new();
+        let count = self
+            .torrents
+            .values()
+            .filter(|t| t.auto_managed)
+            .filter(|t| *moves.entry(&t.category).or_insert_with(|| before.moves(after, &t.category)))
+            .count();
+        (count > 0).then(|| {
+            if manual_instead {
+                format!("{count} 個自動管理的 torrent 會改成手動管理，檔案留在原處")
+            } else {
+                format!("{count} 個自動管理的 torrent 會搬到新的位置")
+            }
+        })
+    }
+
     pub fn new_add_dialog(&self, link: bool) -> Dialog {
         let downloads = self.backend.download_settings();
+        let category = self.filter.category.clone().unwrap_or_default();
         let mut form = AddForm {
             source: String::new(),
-            save_path: self.backend.default_save_path(),
-            category: self.filter.category.clone().unwrap_or_default(),
+            save_path: self.suggested_save_path(&category),
+            auto_managed: downloads.as_ref().is_some_and(|d| d.auto.by_default),
+            category,
             // 「加入後不要開始下載」（qBittorrent `AddTorrentStopped`）是對話框的預設值。
             start: !downloads.as_ref().is_some_and(|d| d.add_stopped),
             content_layout: downloads.as_ref().map(|d| d.content_layout).unwrap_or_default(),
@@ -379,6 +466,7 @@ impl App {
                     AddSource::File(source.to_string())
                 },
                 save_path: String::new(),
+                auto_managed: None,
                 category: String::new(),
                 tags: Vec::new(),
                 stopped,
@@ -477,7 +565,10 @@ impl App {
                 Ok(())
             }
             Dialog::Settings(form) => self.submit_settings(form),
-            Dialog::Category { name, editing, form } => self.submit_category(name, *editing, form),
+            Dialog::Category { name, editing, paths, form } => self.submit_category(name, *editing, paths, form),
+            Dialog::ConfirmAutoManaged { ids } => {
+                self.backend.execute(Command::SetAutoManaged { ids: ids.clone(), enabled: true })
+            }
             Dialog::TorrentOptions(form) => self.submit_torrent_options(form),
             Dialog::ShareLimits { ids, form } => match form.parse() {
                 Ok(limits) => self.backend.execute(Command::SetShareLimits { ids: ids.clone(), limits }),
@@ -524,7 +615,8 @@ impl App {
         };
         self.backend.execute(Command::Add(AddRequest {
             source: if link { AddSource::Url(source) } else { AddSource::File(source) },
-            save_path: form.save_path.clone(),
+            save_path: if form.auto_managed { String::new() } else { form.save_path.clone() },
+            auto_managed: Some(form.auto_managed),
             category: form.category.trim().to_string(),
             tags: Vec::new(),
             stopped: !form.start,
@@ -588,7 +680,13 @@ impl App {
         }
     }
 
-    fn submit_category(&mut self, name: &str, editing: bool, form: &ShareLimitsForm) -> Result<(), BackendError> {
+    fn submit_category(
+        &mut self,
+        name: &str,
+        editing: bool,
+        paths: &CategoryPathsForm,
+        form: &ShareLimitsForm,
+    ) -> Result<(), BackendError> {
         let name = name.trim().to_string();
         // 同 qBittorrent `Session::isValidCategoryName`。
         let valid = !name.is_empty()
@@ -605,7 +703,12 @@ impl App {
             Err(BackendError::new("已經有這個分類了", "請換一個名稱再試一次"))
         } else {
             match form.parse() {
-                Ok(limits) => self.backend.execute(Command::SetCategoryShareLimits { category: name, limits }),
+                Ok(limits) => {
+                    // 路徑先檢查，有錯就什麼都不改。
+                    let paths = crate::backend::category_paths::checked(paths.paths())?;
+                    self.backend.execute(Command::SetCategoryShareLimits { category: name.clone(), limits })?;
+                    self.backend.execute(Command::SetCategoryPaths { category: name, paths })
+                }
                 Err(hint) => Err(BackendError::new("分享限制的數值不正確", hint)),
             }
         }

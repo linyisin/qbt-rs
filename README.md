@@ -100,7 +100,6 @@ qbt-rs --help                        # 所有命令列選項
 - **沒有 Web UI**：只做桌面程式，不提供遠端操作的網頁介面與 WebUI API。
 - **連線協定預設只用 TCP**：μTP 已經改成 LEDBAT，但還沒有在公開網路上長時間實測；可以在設定頁改成「TCP 和 μTP」。
 - **沒有拖放**：搬移 RSS feed 等操作改用右鍵選單。
-- **分類沒有儲存路徑**：所以也沒有「自動 torrent 管理」。
 - **tracker 沒有分層（tier）**。
 - **沒有快取與效能統計**：這些來自 libtorrent 的磁碟快取，librqbit 沒有。
 - **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。

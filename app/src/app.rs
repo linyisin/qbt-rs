@@ -550,6 +550,7 @@ impl App {
                     request: AddRequest {
                         source: AddSource::Url("magnet:?xt=urn:btih:0000000000000000000000000000000000000000".into()),
                         save_path: String::new(),
+                        auto_managed: None,
                         category: String::new(),
                         tags: Vec::new(),
                         stopped: false,
@@ -638,6 +639,7 @@ impl App {
             let request = AddRequest {
                 source,
                 save_path,
+                auto_managed: None,
                 category,
                 tags: Vec::new(),
                 stopped,
@@ -1165,8 +1167,19 @@ impl App {
                 }
             }
             Message::DialogCategory(text) => {
+                // 路徑還是建議的那一個（使用者沒改過）就跟著分類換。
+                let old = self.add_form().map(|f| f.category.clone()).unwrap_or_default();
+                let (before, after) = (self.suggested_save_path(&old), self.suggested_save_path(&text));
                 if let Some(form) = self.add_form() {
+                    if form.save_path == before {
+                        form.save_path = after;
+                    }
                     form.category = text;
+                }
+            }
+            Message::DialogAutoManaged(auto) => {
+                if let Some(form) = self.add_form() {
+                    form.auto_managed = auto;
                 }
             }
             Message::DialogStart(start) => {
@@ -1199,6 +1212,15 @@ impl App {
             Message::TorrentOptions(change) => self.change_torrent_options(change),
             Message::Category(command) => return self.category_command(command),
             Message::Tag(command) => return self.tag_command(command),
+            Message::CategoryPaths(change) => {
+                if let Some(Dialog::Category { paths, .. }) = &mut self.dialog {
+                    match change {
+                        CategoryPathsChange::SavePath(v) => paths.save_path = v,
+                        CategoryPathsChange::Download(v) => paths.download = v,
+                        CategoryPathsChange::DownloadPath(v) => paths.download_path = v,
+                    }
+                }
+            }
             Message::CategoryName(text) => {
                 if let Some(Dialog::Category { name, editing: false, .. }) = &mut self.dialog {
                     *name = text;

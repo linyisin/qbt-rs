@@ -279,6 +279,8 @@ pub struct TorrentSnapshot {
 
     pub save_path: String,
     pub download_path: String,
+    /// 自動 torrent 管理：儲存路徑由分類決定。
+    pub auto_managed: bool,
     /// 這個 torrent 關閉了 DHT／PeX／LSD（qBittorrent `isDHTDisabled` 等）。
     pub dht_disabled: bool,
     pub pex_disabled: bool,
@@ -340,6 +342,7 @@ impl TorrentSnapshot {
             next_announce_secs: 0,
             save_path: String::new(),
             download_path: String::new(),
+            auto_managed: false,
             dht_disabled: false,
             pex_disabled: false,
             lsd_disabled: false,

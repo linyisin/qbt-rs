@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::add::{add_torrent_source, is_torrent_file};
-use super::commands::valid_file_name;
 use super::*;
+use crate::backend::valid_file_name;
 
+mod auto_management;
 mod downloads;
 mod lifecycle;
 mod network;

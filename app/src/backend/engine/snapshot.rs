@@ -349,6 +349,7 @@ pub(super) fn build_snapshot(
         }
         None => t.save_path = handle.save_path().display().to_string(),
     }
+    t.auto_managed = meta.auto_managed;
     t.dht_disabled = meta.dht_disabled;
     t.pex_disabled = meta.pex_disabled;
     t.lsd_disabled = meta.lsd_disabled;

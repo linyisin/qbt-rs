@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::backend::category_paths::AutoManagement;
 
 /// 設定頁裡佇列區塊的輸入內容（數字先存成文字，送出時才檢查）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +182,8 @@ pub struct DownloadsForm {
     pub recheck_on_completion: bool,
     /// 「進階 → .torrent 檔大小上限」（MiB，文字）。
     pub size_limit: String,
+    /// 自動 torrent 管理。
+    pub auto: AutoManagement,
 }
 
 impl DownloadsForm {
@@ -214,6 +217,7 @@ impl DownloadsForm {
             confirm_merge_trackers: d.confirm_merge_trackers,
             recheck_on_completion: d.recheck_on_completion,
             size_limit: d.torrent_file_size_limit_mib.to_string(),
+            auto: d.auto,
         }
     }
 
@@ -263,6 +267,7 @@ impl DownloadsForm {
             merge_trackers: self.merge_trackers,
             confirm_merge_trackers: self.confirm_merge_trackers,
             recheck_on_completion: self.recheck_on_completion,
+            auto: self.auto,
             torrent_file_size_limit_mib: self
                 .size_limit_mib()
                 .unwrap_or(crate::backend::DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB),
@@ -332,6 +337,8 @@ pub enum DownloadsChange {
     ConfirmMergeTrackers(bool),
     /// 「進階 → 完成時重新檢查 torrent」。
     RecheckOnCompletion(bool),
+    /// 「儲存管理」的整組設定。
+    Auto(AutoManagement),
     /// 「進階 → .torrent 檔大小上限」。
     SizeLimit(String),
 }
@@ -712,6 +719,7 @@ impl SettingsForm {
                     DownloadsChange::ConfirmMergeTrackers(v) => form.confirm_merge_trackers = v,
                     DownloadsChange::RecheckOnCompletion(v) => form.recheck_on_completion = v,
                     DownloadsChange::SizeLimit(v) => form.size_limit = v,
+                    DownloadsChange::Auto(v) => form.auto = v,
                     DownloadsChange::ContentLayout(v) => form.content_layout = v,
                     DownloadsChange::StopCondition(v) => form.stop_condition = v,
                     DownloadsChange::ShowAddDialog(v) => form.show_add_dialog = v,
