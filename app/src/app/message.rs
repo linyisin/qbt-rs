@@ -154,6 +154,12 @@ pub enum Message {
     DialogStopCondition(StopCondition),
     DialogDeleteFiles(bool),
     DialogValue(String),
+    /// 按了路徑欄位的「瀏覽…」。
+    Pick(Pick),
+    /// 系統有檔案對話框：開啟它。
+    PickReady(Pick),
+    /// 檔案對話框關閉了（取消時沒有路徑），或是開不起來的原因。
+    Picked(Pick, Result<Vec<PathBuf>, String>),
     /// 讀取新增對話框裡那個來源的檔案清單。
     AddLoadFiles,
     AddPreviewLoaded(u64, Result<TorrentPreview, BackendError>),

@@ -14,9 +14,10 @@ use crate::model::StatusGroup;
 use crate::rss::rule::{is_valid_episode_filter, validate_expression, Rule};
 use crate::theme::{self, size, IconTone};
 
-use super::dialogs::{frame_sized, labeled, segment};
+use super::dialogs::{browse, frame_sized, labeled, segment};
 use super::icons::{icon, Icon};
 use super::widgets::{body, ellipsize, icon_button, label, note, primary_button, secondary_button, small, tip, vline};
+use crate::app::pickers::{Pick, PickWhat, JSON_FILES};
 
 fn msg(m: RuleMessage) -> Message {
     Message::RuleEditor(m)
@@ -61,6 +62,10 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
         .height(Length::Fixed(size::RULE_EDITOR_HEIGHT)),
     );
     // 匯入／匯出（qBittorrent 的 JSON 格式）。
+    let no_path = editor.io_path.trim().is_empty();
+    let pick = |title, what, then| {
+        Message::Pick(Pick::new(title, what, "", |p| msg(RuleMessage::IoPath(p))).and_then(msg(then)))
+    };
     let mut io = column![row![
         small("匯入／匯出規則（JSON 檔的完整路徑）").style(theme::text_secondary),
         text_input(&crate::platform::example_path("rss-rules.json"), &editor.io_path)
@@ -70,10 +75,33 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
             .padding([size::SPACE_1 + 2.0, size::SPACE_2])
             .width(Length::Fill)
             .style(theme::text_field),
-        secondary_button("匯入", (!editor.io_path.trim().is_empty()).then(|| msg(RuleMessage::Import))),
         secondary_button(
-            if editor.selection().is_empty() { "匯出全部" } else { "匯出選取的" },
-            (!editor.io_path.trim().is_empty()).then(|| msg(RuleMessage::Export)),
+            "瀏覽…",
+            Some(Message::Pick(Pick::new("選擇規則檔", PickWhat::File(Some(JSON_FILES)), &editor.io_path, |p| {
+                msg(RuleMessage::IoPath(p))
+            })))
+        ),
+        // 還沒填路徑時，直接從檔案對話框選（同 qBittorrent）。
+        secondary_button(
+            if no_path { "匯入…" } else { "匯入" },
+            Some(if no_path {
+                pick("匯入規則", PickWhat::File(Some(JSON_FILES)), RuleMessage::Import)
+            } else {
+                msg(RuleMessage::Import)
+            })
+        ),
+        secondary_button(
+            match (editor.selection().is_empty(), no_path) {
+                (true, true) => "匯出全部…",
+                (true, false) => "匯出全部",
+                (false, true) => "匯出選取的…",
+                (false, false) => "匯出選取的",
+            },
+            Some(if no_path {
+                pick("匯出規則", PickWhat::Save(JSON_FILES), RuleMessage::Export)
+            } else {
+                msg(RuleMessage::Export)
+            }),
         ),
     ]
     .spacing(size::SPACE_2)
@@ -355,12 +383,18 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
         labeled("分類", field(&rule.category, "不設定分類", |v| msg(RuleMessage::Category(v)), Length::Fill, false)),
         labeled(
             "儲存到",
-            field(
-                &rule.save_path,
-                "空白：使用預設的下載資料夾",
-                |v| msg(RuleMessage::SavePath(v)),
-                Length::Fill,
-                false
+            browse(
+                field(
+                    &rule.save_path,
+                    "空白：使用預設的下載資料夾",
+                    |v| msg(RuleMessage::SavePath(v)),
+                    Length::Fill,
+                    false
+                ),
+                true,
+                Pick::new("選擇儲存的資料夾", PickWhat::Folder, &rule.save_path, |p| msg(
+                    RuleMessage::SavePath(p)
+                ))
             )
         ),
         labeled(

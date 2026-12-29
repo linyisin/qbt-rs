@@ -6,6 +6,7 @@ use crate::model::TorrentState;
 
 mod dialogs;
 mod list;
+mod pickers;
 mod rss_and_search;
 mod settings;
 

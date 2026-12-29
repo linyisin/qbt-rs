@@ -428,6 +428,7 @@ impl App {
             self.show_search_notice();
         }
         self.dialog = Some(dialog);
+        self.pick_error = None;
         if has_input {
             operation::focus(Id::new(DIALOG_INPUT_ID))
         } else {

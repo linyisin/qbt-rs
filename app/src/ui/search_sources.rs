@@ -15,6 +15,7 @@ use super::dialogs::frame_sized;
 use super::icons::{icon, Icon};
 use super::search::categories_text;
 use super::widgets::{body, icon_button, label, note, primary_button, secondary_button, small, tip};
+use crate::app::pickers::{Pick, PickWhat, JSON_FILES};
 
 fn msg(m: SearchMessage) -> Message {
     Message::Search(m)
@@ -145,6 +146,9 @@ fn torznab_form(dialog: &SourceDialog) -> Element<'_, Message> {
 fn import_form(dialog: &SourceDialog) -> Element<'_, Message> {
     let importing = dialog.busy == Some(SourceTask::Importing);
     let ready = dialog.busy.is_none() && !dialog.import.trim().is_empty();
+    let pick = Pick::new("選擇搜尋來源的設定檔", PickWhat::File(Some(JSON_FILES)), &dialog.import, |p| {
+        msg(SearchMessage::ImportPath(p))
+    });
     column![
         small("匯入設定檔").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary),
         row![
@@ -155,6 +159,7 @@ fn import_form(dialog: &SourceDialog) -> Element<'_, Message> {
                 SearchMessage::ImportPath,
                 SearchMessage::Import,
             ),
+            secondary_button("瀏覽…", dialog.busy.is_none().then_some(Message::Pick(pick))),
             secondary_button(if importing { "匯入中…" } else { "匯入" }, ready.then(|| msg(SearchMessage::Import)),),
         ]
         .spacing(size::SPACE_2)
