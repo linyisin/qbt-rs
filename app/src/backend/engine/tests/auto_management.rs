@@ -104,11 +104,10 @@ impl Fixture {
     /// 等到檢查完，也沒有等著搬或正在搬的。
     fn settled(&self) -> TorrentSnapshot {
         wait_for("檢查與搬移都做完", 30, || {
+            // 先看有沒有等著搬的，再讀狀態：反過來的話，中間剛好搬完就會讀到搬之前的狀態。
+            let waiting = !self.backend().shared.lock().moves.is_empty();
             let t = self.torrent()?;
-            let moving = !self.backend().shared.lock().moves.is_empty() || t.state == TorrentState::Moving;
-            (!moving && !t.state.is_checking()).then_some(())?;
-            // 搬完之後的下一次輪詢才會顯示新的位置。
-            self.torrent()
+            (!waiting && t.state != TorrentState::Moving && !t.state.is_checking()).then_some(t)
         })
     }
 
@@ -129,6 +128,15 @@ impl Fixture {
         found.retain(|p| p != &self.root.0);
         assert_eq!(found.len(), 1, "檔案要剛好有一份：{found:?}");
         found[0].strip_prefix(&self.root.0).unwrap().to_string_lossy().replace('\\', "/")
+    }
+
+    /// 等使用者要求的搬移做完；失敗時顯示引擎說的原因。
+    fn wait_until_in(&self, place: &str) {
+        wait_for(place, 20, || {
+            let errors = self.backend().poll(0).errors;
+            assert!(errors.is_empty(), "{errors:?}");
+            self.path(place).join(FILE).exists().then_some(())
+        });
     }
 
     /// (檔案在哪裡, 是不是自動管理)。
@@ -279,12 +287,12 @@ fn choosing_a_location_and_name_conflicts() {
     f.put_content("下載/書");
     let id = f.add("書", Some(true), "");
     f.run(Command::Move { ids: vec![id.clone()], save_path: f.text("別的地方") });
-    wait_for("搬到別的地方", 20, || (f.file_is_in() == "別的地方").then_some(()));
+    f.wait_until_in("別的地方");
     assert_eq!(f.now(), at("別的地方", false), "搬移儲存位置");
     f.run(Command::SetAutoManaged { ids: vec![id.clone()], enabled: true });
     assert_eq!(f.now(), at("下載/書", true));
     f.run(Command::SetLocation { ids: vec![id.clone()], save_path: f.text("第三個"), download_path: None });
-    wait_for("搬到第三個", 20, || (f.file_is_in() == "第三個").then_some(()));
+    f.wait_until_in("第三個");
     assert_eq!(f.now(), at("第三個", false), "Torrent 選項");
 
     std::fs::create_dir_all(f.path("下載/書")).unwrap();
@@ -353,4 +361,38 @@ fn unfinished_torrents() {
     assert_eq!(paths(), (f.text("下載/書"), f.text("未完成/書"), true));
     f.run(Command::Move { ids: vec![id.clone()], save_path: f.text("別的地方") });
     assert_eq!(paths(), (f.text("別的地方"), f.text("未完成/書"), false));
+}
+
+/// 等著搬的時候移除，再用手動管理加入同一個：舊的搬移不能動到新的。
+#[test]
+fn a_waiting_move_does_not_outlive_its_torrent() {
+    let f = Fixture::new("auto-leftover");
+    f.put_content("自己選的");
+    let id = f.add("影片", Some(false), &f.text("自己選的"));
+    // 輪詢之間：開啟自動管理（還沒開始搬）就移除，保留檔案。
+    f.run(Command::SetAutoManaged { ids: vec![id.clone()], enabled: true });
+    f.run(Command::Remove { ids: vec![id], delete_files: false });
+    f.add("影片", Some(false), &f.text("自己選的"));
+    assert_eq!(f.now(), at("自己選的", false));
+}
+
+/// 換分類之後、還沒處理就下載完成：搬到新分類的位置。
+#[test]
+fn finishing_uses_the_latest_category() {
+    let f = Fixture::new("auto-finish");
+    f.set_downloads(|d| {
+        d.use_download_path = true;
+        d.download_path = f.text("未完成");
+    });
+    let id = f.add("影片", Some(true), "");
+    let hash = id.as_str().to_string();
+    f.run(Command::SetCategory { ids: vec![id], category: "書".into() });
+    {
+        let mut state = f.backend().shared.lock();
+        let old = state.meta[&hash].move_on_finish.clone().unwrap();
+        assert_eq!(old, f.text("下載/影片"), "還沒處理換分類");
+        LibrqbitBackend::move_finished(&mut state, &hash, old, None);
+        state.meta.get_mut(&hash).unwrap().completed_on = Some(1);
+    }
+    assert_eq!(f.settled().save_path, f.text("下載/書"));
 }

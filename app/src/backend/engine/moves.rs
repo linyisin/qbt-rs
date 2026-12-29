@@ -197,9 +197,10 @@ impl LibrqbitBackend {
         Ok(())
     }
 
-    /// 下載完成：搬到儲存路徑，搬完才執行外部程式。
+    /// 下載完成：搬到儲存路徑，搬完才執行外部程式。自動管理的重新算一次：剛換的分類可能還沒處理。
     pub(super) fn move_finished(state: &mut State, hash: &str, target: String, after: AfterMove) {
-        state.request_move(hash, Target::SavePath(target), after);
+        let auto = state.meta.get(hash).is_some_and(|m| m.auto_managed);
+        state.request_move(hash, if auto { Target::Category } else { Target::SavePath(target) }, after);
     }
 
     /// 開始可以搬的（每次輪詢）。
@@ -220,7 +221,11 @@ impl LibrqbitBackend {
                 Target::SavePath(path) => PathBuf::from(path),
                 Target::Category => {
                     let rules = state.path_rules();
-                    let Some(meta) = state.meta.get_mut(&hash) else { continue };
+                    // 已經改成手動管理的不搬。
+                    let Some(meta) = state.meta.get_mut(&hash).filter(|m| m.auto_managed) else {
+                        state.moves.remove(&hash);
+                        continue;
+                    };
                     // 完成過的不再搬回未完成的資料夾（qBittorrent `m_hasFinishedStatus`）。
                     let finished = item.stats.finished || meta.completed_on.is_some();
                     let location = rules.location(&meta.category, finished);
@@ -271,7 +276,7 @@ impl Shared {
     ) {
         let Some(pending) = state.moves.get_mut(hash) else { return };
         pending.running = false;
-        let finished = matches!(pending.target, Target::SavePath(_));
+        let finished = pending.after.is_some() || matches!(pending.target, Target::SavePath(_));
         if matches!(&result, Err(detail) if is_temporary(detail)) {
             // 下次輪詢再試。
             return;

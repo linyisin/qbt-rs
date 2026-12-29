@@ -533,6 +533,7 @@ impl LibrqbitBackend {
                     crate::log::MsgType::Normal,
                 );
                 state.meta.remove(&key);
+                state.moves.remove(&key);
                 state.persist(|store| store.remove(&key));
                 deleted
             });

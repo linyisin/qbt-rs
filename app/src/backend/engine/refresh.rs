@@ -501,6 +501,7 @@ impl LibrqbitBackend {
                         .with_detail(format!("{e:#}"))
                     })?;
                     state.meta.remove(&key);
+                    state.moves.remove(&key);
                     state.persist(|store| store.remove(&key));
                     Ok(())
                 });

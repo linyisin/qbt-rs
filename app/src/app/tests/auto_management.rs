@@ -140,3 +140,19 @@ fn torrent_options_switch_the_mode() {
     let t = app.torrent(&id).unwrap();
     assert_eq!((t.auto_managed, t.save_path.as_str()), (false, abs("/手動選的").as_str()));
 }
+
+/// 「換分類時改成手動」不會蓋掉在同一個對話框裡選的「自動」。
+#[test]
+fn torrent_options_change_category_and_mode_together() {
+    let (mut app, id) = with_selection();
+    let mut settings = app.backend.download_settings().unwrap();
+    settings.auto.manual_on_category_change = true;
+    app.run(Command::SetDownloadSettings(settings));
+    let _ = app.update(Message::Do(Action::TorrentOptions));
+    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::AutoManaged(true)));
+    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::Category("書".into())));
+    let _ = app.update(Message::DialogSubmit);
+    let _ = app.update(Message::Tick);
+    let t = app.torrent(&id).unwrap();
+    assert!(t.auto_managed && t.category == "書", "{} {}", t.auto_managed, t.category);
+}

@@ -173,6 +173,11 @@ impl App {
             ));
         }
 
+        // 分類要先改：「換分類時改成手動」的設定才不會蓋掉這裡選的管理方式。
+        if cur.category.trim() != init.category.trim() && !(form.category_mixed && cur.category.trim().is_empty()) {
+            self.backend
+                .execute(Command::SetCategory { ids: ids.clone(), category: cur.category.trim().to_string() })?;
+        }
         if let Some(enabled) = cur.auto_managed.filter(|_| cur.auto_managed != init.auto_managed) {
             self.backend.execute(Command::SetAutoManaged { ids: ids.clone(), enabled })?;
         }
@@ -198,10 +203,6 @@ impl App {
                     }
                 }
             }
-        }
-        if cur.category.trim() != init.category.trim() && !(form.category_mixed && cur.category.trim().is_empty()) {
-            self.backend
-                .execute(Command::SetCategory { ids: ids.clone(), category: cur.category.trim().to_string() })?;
         }
         if let Some(limit) = upload {
             self.backend.execute(Command::SetUploadLimit { ids: ids.clone(), limit })?;
