@@ -65,8 +65,9 @@ impl Fixture {
         self.backend().execute(command).unwrap();
     }
 
+    /// 「下載/影片」→ 完整路徑，用這個平台的分隔符號。
     fn path(&self, rel: &str) -> PathBuf {
-        self.root.0.join(rel)
+        rel.split('/').fold(self.root.0.clone(), |path, name| path.join(name))
     }
 
     fn text(&self, rel: &str) -> String {
