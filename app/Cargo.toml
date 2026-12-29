@@ -22,6 +22,8 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 png = "0.18"
 # 搜尋來源的設定檔：用 CSS 選擇器從網頁取出結果。
 scraper = { version = "0.29", default-features = false }
+# 系統的檔案對話框（app/pickers.rs）。Linux 走 xdg-desktop-portal，不需要 GTK。
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 # 解壓縮 IP 地理位置資料庫（.mmdb.gz）。已經是 librqbit 的依賴（lockfile 裡有）。
 flate2 = "1"
 # RSS（里程碑 6）。這幾個 crate 與版本都已經是 librqbit 的依賴，不會多編譯一份。
@@ -48,6 +50,8 @@ gethostname = "1"
 # 不需要 GTK 或 libappindicator。
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.4"
+# 問系統有沒有檔案對話框（app/pickers.rs）。ksni 已經依賴同一版。
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 
 # 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW。
 [target.'cfg(unix)'.dependencies]

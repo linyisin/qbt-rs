@@ -12,9 +12,10 @@ use crate::app::{App, CreatorForm, CreatorMessage, Message, PieceChoice, DIALOG_
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
-use super::dialogs::{check_box, frame_sized, labeled, segment};
+use super::dialogs::{browse, check_box, frame_sized, labeled, segment};
 use super::icons::{icon, Icon};
 use super::widgets::{note, primary_button, secondary_button, small};
+use crate::app::pickers::{Pick, PickWhat, TORRENT_FILES};
 
 fn msg(m: CreatorMessage) -> Message {
     Message::Creator(m)
@@ -117,14 +118,34 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     ]
     .spacing(size::SPACE_2);
 
+    let source_button = |caption, title, what| {
+        let pick = Pick::new(title, what, &form.path, |p| msg(CreatorMessage::Path(p)));
+        secondary_button(caption, (!busy).then_some(Message::Pick(pick)))
+    };
     let mut content: Column<'a, Message> = column![
         labeled(
             "要分享的檔案或資料夾（完整路徑）",
-            field(&crate::platform::example_path("影片/作品"), &form.path, CreatorMessage::Path, busy)
-                .id(DIALOG_INPUT_ID)
-                .into(),
+            row![
+                field(&crate::platform::example_path("影片/作品"), &form.path, CreatorMessage::Path, busy)
+                    .id(DIALOG_INPUT_ID),
+                // 同 qBittorrent：檔案和資料夾是系統不同的對話框，各一個按鈕。
+                source_button("選擇檔案…", "選擇要分享的檔案", PickWhat::File(None)),
+                source_button("選擇資料夾…", "選擇要分享的資料夾", PickWhat::Folder),
+            ]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center)
+            .into(),
         ),
-        labeled("存成（.torrent 檔的完整路徑）", field("", &form.output, CreatorMessage::Output, busy).into()),
+        labeled(
+            "存成（.torrent 檔的完整路徑）",
+            browse(
+                field("", &form.output, CreatorMessage::Output, busy),
+                !busy,
+                Pick::new("另存 torrent 檔案", PickWhat::Save(TORRENT_FILES), &form.output, |p| {
+                    msg(CreatorMessage::Output(p))
+                })
+            )
+        ),
         settings,
         fields,
     ]

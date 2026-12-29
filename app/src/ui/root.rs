@@ -122,7 +122,7 @@ fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> El
     if let Some(dialog) = &app.dialog {
         layers.push(opaque(
             mouse_area(
-                container(opaque(dialogs::view(app, dialog)))
+                container(opaque(dialogs::view_with_pick_error(app, dialog)))
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
                     .style(theme::scrim),

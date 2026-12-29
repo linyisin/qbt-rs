@@ -585,8 +585,19 @@ fn required_encryption_downloads_from_encrypted_seeder() {
     backend.execute(Command::SetDownloadLimit { ids: vec![id.clone()], limit: 12 * 1024 }).unwrap();
     backend.execute(Command::Start(vec![id.clone()])).unwrap();
     // 下載中的 peer：加密（E）、我方感興趣（D 或 d）、對方是做種者（進度 100%、相關性 > 0）。
+    // 這一步在 Windows 的 CI 上失敗過一次，原因不明：每 5 秒印出當時的狀態，失敗時看得到。
+    let mut next_report = Instant::now() + Duration::from_secs(5);
     let peer = wait_for("peer 的旗標與進度", 30, || {
-        backend.peers(&id).into_iter().find(|p| p.flags.contains('E') && p.progress.is_some())
+        let peers = backend.peers(&id);
+        if Instant::now() >= next_report {
+            next_report += Duration::from_secs(5);
+            backend.poll(0);
+            let state = backend.shared.lock();
+            let torrent = state.snapshots.get(&id.0).map(|(t, _)| (t.state, t.stopped, t.progress, t.trackers.clone()));
+            let asked = announces.load(std::sync::atomic::Ordering::SeqCst);
+            println!("還沒看到 peer：tracker 收到 {asked} 次宣告；{torrent:?}；{peers:?}");
+        }
+        peers.into_iter().find(|p| p.flags.contains('E') && p.progress.is_some())
     });
     assert_eq!(peer.progress, Some(1.0), "{peer:?}");
     assert!(peer.flags.split(' ').any(|f| f == "D" || f == "d"), "{peer:?}");

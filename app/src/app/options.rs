@@ -120,6 +120,7 @@ pub enum BackendChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartDialog {
     AddLink,
+    AddFile,
     Remove,
     Settings,
     About,

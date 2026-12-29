@@ -30,6 +30,7 @@ mod keys;
 mod log_page;
 mod message;
 mod options;
+pub mod pickers;
 mod rss_page;
 mod rss_rules;
 mod search_page;
@@ -42,6 +43,7 @@ use desktop::{save_png, DEFAULT_WINDOW_SIZE};
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
 pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
+use pickers::Pick;
 pub use rss_page::unix_ms;
 pub use rss_page::{Page, RssForm, RssMessage, RssPageState, RssSelection, RssSettingChange};
 pub use rss_rules::{editor_feeds, RuleEditor, RuleInline, RuleMessage, MAX_IGNORE_DAYS, MAX_PRIORITY};
@@ -233,6 +235,10 @@ pub struct App {
     pub menu: Option<MenuState>,
     /// 顯示在狀態列上方的訊息（錯誤或提示）。
     pub notice: Option<String>,
+    /// 「瀏覽…」沒有結果的原因，顯示在對話框底下。
+    pub pick_error: Option<String>,
+    /// 檔案對話框開著；裡面是從哪一種對話框按的，選好時要還在同一個。
+    picking: Option<Option<std::mem::Discriminant<Dialog>>>,
     /// 狀態剛改變的 torrent：淡入動畫的開始時間。
     flash: HashMap<TorrentId, Instant>,
     now: Instant,
@@ -381,6 +387,8 @@ impl App {
             queued_duplicates: VecDeque::new(),
             menu: None,
             notice: None,
+            pick_error: None,
+            picking: None,
             flash: HashMap::new(),
             now: Instant::now(),
             tray_enabled: options.tray && options.screenshot.is_none(),
@@ -486,6 +494,7 @@ impl App {
         }
         if let Some(start) = options.dialog {
             let dialog = match start {
+                StartDialog::AddFile => Some(app.new_add_dialog(false)),
                 StartDialog::AddLink => {
                     // 截圖檢查用：填一個範例磁力連結，開啟後自動讀取檔案清單。
                     let mut dialog = app.new_add_dialog(true);
@@ -1117,6 +1126,9 @@ impl App {
                     form.source = text;
                 }
             }
+            Message::Pick(pick) => return self.pick(pick),
+            Message::PickReady(pick) => return self.open_picker(pick),
+            Message::Picked(pick, result) => return self.picked(pick, result),
             Message::AddLoadFiles => return self.load_preview(),
             Message::AddPreviewLoaded(request, result) => {
                 if let Some(form) = self.add_form() {
@@ -1380,6 +1392,8 @@ impl App {
             Message::WindowClosed(id) => {
                 if self.window == Some(id) {
                     self.window = None;
+                    // 沒有視窗就不會有檔案對話框的結果了。
+                    self.picking = None;
                 }
                 if self.window.is_none() && self.tray.is_none() {
                     return self.exit();

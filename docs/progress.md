@@ -92,7 +92,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **詢問**：從新增對話框加入時，「Torrent 已經存在」對話框問要不要合併；預設按鈕（Enter）跟著「合併 tracker」設定；私人 torrent 只告知不能合併。
   - **匯出 .torrent**：torrent 列表右鍵選單最後一項「匯出 .torrent…」（要有 metadata），輸入資料夾後每個選取的 torrent 存成「名稱.torrent」，已經有同名的加「 (1)」「 (2)」…；名稱裡不能當檔名的字元換成「_」（`toValidFileName`）。內容是目前的 tracker 與 web seed（同 qBittorrent，不一定和原本的檔案相同），info 原封不動，所以雜湊值相同。失敗的寫進執行紀錄。
   - **fork**：`AddTorrentOptions::merge_trackers_on_duplicate`、`Session::merge_trackers_into`、`ManagedTorrent::export_torrent_bytes`；加入時先找重複的 torrent（原本磁力連結要先向 peer 拿完 metadata 才發現重複）。
-  - **和 qBittorrent 不同**：選資料夾用輸入路徑（App 沒有系統的檔案對話框，同「搬移儲存位置」）；tracker 沒有分層（tier），匯出時每個 tracker 自成一層。
+  - **和 qBittorrent 不同**：tracker 沒有分層（tier），匯出時每個 tracker 自成一層。
   - **測試**：fork（不連網路：先認出重複、合併與不合併、自訂 tracker 不合併、私人不合併、匯出後雜湊值相同、tracker 與 web seed）；App 的引擎整合（預設不合併的說明、詢問、回答「是」後合併並記進資料庫、執行紀錄、匯出與同名檔案、資料夾不存在）、詢問框（Enter 的預設按鈕、否、私人）、設定保存與表單。截圖確認過深淺色主題（`--dialog merge-trackers`）。
 - [x] **預先配置、.!qB 副檔名、.unwanted 資料夾**（2026-12-26；對照 qBittorrent「選項 → 下載」的 `checkPreallocateAll`、`checkAppendqB`、`checkUnwantedFolder`，`TorrentImpl::makeActualPath`、`handleFileCompleted`、`manageActualFilePaths`）：
   - **設定**：「設定 → 下載 → 磁碟上的檔案」三個選項，預設都關閉（同 qBittorrent）。存在資料庫的設定（`preallocation`、`append_extension`、`unwanted_folder`），啟動時交給引擎（`SessionOptions::disk`）。
@@ -226,7 +226,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
     - **存檔時機**：同原版，換規則、新增／刪除／改名／複製、關閉時存檔，存檔後馬上對未讀文章重新套用規則。複製的規則預設停用，並清掉已下載的集數與上次符合的時間。
     - **鍵盤**（輸入框以外）：↑↓ 移動、←→ 切換規則清單與 feed 清單（焦點框）、空白鍵勾選、F2 改名、Delete 刪除；Ctrl+N 新增是本專案加的。
     - **多選**：Ctrl＋按、Shift+↑↓、Ctrl+A；選了多條時可以一起刪除、清除已下載的集數、匯出，內容不能編輯（同原版）。
-    - **匯入／匯出**：qBittorrent 的 JSON 格式（`exportRules`／`importRulesFromJSON` 的鍵名，同名規則會被取代）；舊的 .rssrules 二進位格式不支援。路徑直接打在對話框底部（iced 沒有檔案對話框）。
+    - **匯入／匯出**：qBittorrent 的 JSON 格式（`exportRules`／`importRulesFromJSON` 的鍵名，同名規則會被取代）；舊的 .rssrules 二進位格式不支援。路徑在對話框底部輸入或用「瀏覽…」選。
     - **和原版的差異**：名稱輸入與刪除確認放在對話框裡的一列；開啟時先選第一條規則。
     - **測試**：新增、同名檢查、預覽、關閉時存檔與自動下載、複製／改名／刪除、鍵盤操作；截圖確認過深淺色主題。
   - [x] 2026-11-22 補上：
@@ -294,6 +294,12 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **關機、登出（SIGTERM）與 Ctrl+C** 會先停好引擎再結束（`platform::termination()`，Linux 與 macOS）；原本直接消失，還沒存的進度要重新下載。
   - 量測（NVMe、btrfs，改之前 → 改之後）：以 50 MiB/s 下載 1 GiB 的強制寫入 59～68 次 → 接近 0（背景雜訊 ±12），寫入量相同；下載每 GiB 的 CPU 2.09 → 1.91 秒；從硬碟上傳 1 GiB 的讀取 2945 → 2048 次，速率 775 → 948 MiB/s（libtorrent 2.1.1 是 2095 次、826 MiB/s）；1000 個 torrent 閒置 62 秒寫入 268 → 0 KiB。代價是下載時引擎多用約 8～31 MiB 記憶體。沒有傳統硬碟可以實測。
 - **移除後馬上重新加入同一個 torrent（2026-12-29 修正）**：torrent 一開始移除就從清單消失，但續傳檔、資料檔與資料庫的內容之後才刪；這時重新加入，新的那份設定、續傳檔，甚至資料檔會被一起刪掉。現在新增會等進行中的移除做完（`engine/add.rs` 的 `Removing`）。回歸測試：`adding_again_right_after_removing`。
+- **系統的檔案對話框（2026-12-29）**：每個路徑欄位右邊有「瀏覽…」：新增 torrent 檔案（可以一次選多個，接著一個一個顯示新增對話框）、儲存到、搬移儲存位置、匯出 .torrent、Torrent 選項、預設與未完成的路徑、監視的資料夾、記錄檔資料夾、IP 過濾檔、RSS 規則的匯入／匯出與儲存路徑、製作 torrent（檔案與資料夾各一個按鈕，同 qBittorrent）、搜尋來源的設定檔。
+  - **做法**（`app/pickers.rs`）：`Pick` 說明選什麼、選好後送哪個訊息；選到的路徑用欄位原本的訊息送回去，和自己打字完全一樣。輸入框都留著，只用鍵盤也能操作。
+  - **各平台**：crate `rfd`；Linux 走 xdg-desktop-portal（不需要 GTK），沒有時用 zenity，兩個都沒有就在對話框底下說明，請使用者直接輸入。`rfd` 開不起來時的結果和按「取消」一樣，所以先用 D-Bus 問有沒有這個服務。
+  - **存檔**：Linux 的對話框不會補副檔名，由程式補上；補上之後的檔案已經存在時不覆蓋，請使用者重選。
+  - 順便修正版面：「Torrent 選項」的捲軸壓到欄位、視窗矮的時候看不到「確定」；設定視窗底下多出一塊空白。
+  - **測試**：選好、取消、開不起來、對話框已經換掉、多個檔案、選好就匯出；起始資料夾與副檔名。COSMIC（Wayland）上實際開啟過；**沒有實測**：在對話框裡用滑鼠選檔、Windows 與 macOS 的對話框。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。

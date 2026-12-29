@@ -34,6 +34,8 @@ tar xf qbt-rs-<版本>-linux-x86_64.tar.gz
 qbt-rs-<版本>-linux-x86_64/qbt-rs --install
 ```
 
+「瀏覽…」用的是桌面環境的檔案對話框（xdg-desktop-portal，GNOME、KDE、COSMIC 都有；沒有時用 zenity）。兩個都沒有的話，直接在欄位輸入路徑。
+
 **從原始碼建置**（見 [development.md](development.md#建置)）：
 
 ```sh

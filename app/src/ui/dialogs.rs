@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text_input, Column as Col, Row};
 use iced::{Alignment, Element, Length};
 
+use crate::app::pickers::{Pick, PickWhat, IP_FILTER_FILES};
 use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
     SettingsMessage, SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
@@ -27,6 +28,24 @@ use super::widgets::{
     tip, vline,
 };
 
+/// 對話框；「瀏覽…」沒有結果時，原因接在底下。
+pub fn view_with_pick_error<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
+    let view = view(app, dialog);
+    let Some(why) = &app.pick_error else { return view };
+    let error = container(
+        row![
+            icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+            small(why.as_str()).style(theme::status_text(StatusGroup::Error)),
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center),
+    )
+    .padding([size::SPACE_2, size::SPACE_4])
+    .max_width(ADD_DIALOG_WIDTH)
+    .style(theme::dialog);
+    column![view, error].spacing(size::SPACE_2).align_x(Alignment::Center).into()
+}
+
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
     match dialog {
         Dialog::AddLink(form) => add(form, true, app.settings.units),
@@ -38,7 +57,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         Dialog::Prompt { kind, value, .. } => frame(
             kind.title(),
             {
-                let mut col = column![note(kind.hint()), input("", value, Message::DialogValue, true)].spacing(size::SPACE_2);
+                let mut col = column![note(kind.hint()), prompt_field(*kind, value)].spacing(size::SPACE_2);
                 if *kind == crate::app::PromptKind::RssMove {
                     // 可以選的資料夾（一行一個）。
                     let folders = app.rss.folders();
@@ -340,6 +359,18 @@ pub(super) fn frame_sized<'a>(
         .into()
 }
 
+/// 只有一個欄位的對話框；要輸入資料夾的有「瀏覽…」。
+fn prompt_field(kind: crate::app::PromptKind, value: &str) -> Element<'_, Message> {
+    use crate::app::PromptKind;
+    let field = input("", value, Message::DialogValue, true);
+    let title = match kind {
+        PromptKind::Move => "選擇新的儲存位置",
+        PromptKind::ExportTorrent => "選擇存放 .torrent 檔的資料夾",
+        _ => return field,
+    };
+    browse(field, true, Pick::new(title, PickWhat::Folder, value, Message::DialogValue))
+}
+
 /// 欄位名稱＋輸入框。`first` 的輸入框開啟時自動取得焦點。
 fn input<'a>(
     placeholder: &'a str,
@@ -358,6 +389,14 @@ fn input<'a>(
         field = field.id(DIALOG_INPUT_ID);
     }
     field.into()
+}
+
+/// 路徑欄位：輸入框＋「瀏覽…」。`enabled` 是 false 時按鈕也停用。
+pub(super) fn browse<'a>(field: impl Into<Element<'a, Message>>, enabled: bool, pick: Pick) -> Element<'a, Message> {
+    row![container(field).width(Length::Fill), secondary_button("瀏覽…", enabled.then_some(Message::Pick(pick)))]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 pub(super) fn labeled<'a>(name: &'a str, field: Element<'a, Message>) -> Element<'a, Message> {
@@ -422,7 +461,6 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
     let (title, source_name, placeholder) = if link {
         ("新增 torrent 連結", "磁力連結或 .torrent 網址", "magnet:?xt=urn:btih:…")
     } else {
-        // 原生的檔案選擇視窗之後再加（需要另外的 crate），目前先輸入路徑。
         ("新增 torrent 檔案", ".torrent 檔案的路徑", &*example)
     };
     let has_source = !form.source.trim().is_empty();
@@ -442,13 +480,29 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
     frame_sized(
         title,
         column![
-            labeled(source_name, source.into()),
+            labeled(
+                source_name,
+                if link {
+                    source.into()
+                } else {
+                    let pick =
+                        Pick::new("選擇 torrent 檔案", PickWhat::TorrentFiles, &form.source, Message::DialogSource);
+                    browse(source, true, pick.and_then(Message::AddLoadFiles))
+                }
+            ),
             files_section(form, has_source, units),
             row![
-                container(labeled("儲存到", input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false)))
-                    .width(Length::FillPortion(3)),
+                container(labeled(
+                    "儲存到",
+                    browse(
+                        input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false),
+                        true,
+                        Pick::new("選擇儲存的資料夾", PickWhat::Folder, &form.save_path, Message::DialogSavePath)
+                    )
+                ))
+                .width(Length::FillPortion(2)),
                 container(labeled("分類", input("不分類", &form.category, Message::DialogCategory, false)))
-                    .width(Length::FillPortion(2)),
+                    .width(Length::FillPortion(1)),
             ]
             .spacing(size::SPACE_3),
             row![
@@ -898,19 +952,29 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
             section_title("儲存位置"),
             labeled(
                 "儲存到",
-                field(
-                    if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" },
-                    &v.save_path,
+                browse(
+                    field(
+                        if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" },
+                        &v.save_path,
+                        true,
+                        true,
+                        T::SavePath,
+                        false
+                    ),
                     true,
-                    true,
-                    T::SavePath,
-                    false
+                    Pick::new("選擇儲存的資料夾", PickWhat::Folder, &v.save_path, |p| msg(T::SavePath(p)))
                 )
             ),
             tri("未完成的 torrent 放在另一個路徑", v.use_download_path, true, T::UseDownloadPath),
             row![
                 space().width(Length::Fixed(size::SPACE_6)),
-                field("", &v.download_path, v.use_download_path == Some(true), false, T::DownloadPath, false)
+                browse(
+                    field("", &v.download_path, v.use_download_path == Some(true), false, T::DownloadPath, false),
+                    v.use_download_path == Some(true),
+                    Pick::new("選擇未完成的資料夾", PickWhat::Folder, &v.download_path, |p| msg(
+                        T::DownloadPath(p)
+                    ))
+                )
             ],
             labeled(
                 "分類",
@@ -941,9 +1005,17 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
     .spacing(size::SPACE_4);
     frame_sized(
         "Torrent 選項",
-        scrollable(content).height(Length::Shrink).style(theme::scrollbar).into(),
+        // 右邊留給捲軸，不然會壓到欄位和按鈕。
+        // 高度有上限，視窗矮的時候也看得到底下的按鈕。
+        container(
+            scrollable(container(content).padding(iced::Padding { right: size::SPACE_4, ..iced::Padding::ZERO }))
+                .height(Length::Shrink)
+                .style(theme::scrollbar),
+        )
+        .max_height(SETTINGS_MAX_HEIGHT)
+        .into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
-        size::SHARE_DIALOG_WIDTH,
+        size::SHARE_DIALOG_WIDTH + size::SPACE_4,
     )
 }
 
@@ -1054,6 +1126,8 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     frame_sized(
         "設定",
         row![nav, vline(), container(body).width(Length::Fill).height(Length::Fixed(SETTINGS_MAX_HEIGHT))]
+            // 分隔線會撐滿能用的高度，要限制整列。
+            .height(Length::Fixed(SETTINGS_MAX_HEIGHT))
             .spacing(size::SPACE_4)
             .into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
@@ -1137,10 +1211,13 @@ fn file_log_section<'a>(app: &'a App, f: &'a crate::app::FileLogForm) -> Element
     if on {
         path = path.on_input(|v| msg(C::Path(v)));
     }
+    // 相對路徑是在資料目錄底下。
+    let folder = app.data_dir().map_or_else(|| f.path.clone(), |dir| dir.join(f.path.trim()).display().to_string());
+    let pick_folder = Pick::new("選擇記錄檔的資料夾", PickWhat::Folder, &folder, |p| msg(C::Path(p)));
     let mut section = column![
         section_title("記錄檔"),
         toggle("把執行紀錄寫進檔案", on, true, C::Enabled),
-        labeled("資料夾", path.into()),
+        labeled("資料夾", browse(path, on, pick_folder)),
         row![
             toggle("記錄檔超過", f.backup, on, C::Backup),
             number(&f.max_size, on && f.backup, C::MaxSize),
@@ -1321,9 +1398,17 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         .spacing(size::SPACE_2),
         column![
             section_title("儲存位置"),
-            labeled("預設儲存路徑", field(&crate::platform::example_path("下載"), &f.save_path, true, false, D::SavePath)),
+            labeled("預設儲存路徑", browse(
+                field(&crate::platform::example_path("下載"), &f.save_path, true, false, D::SavePath),
+                true,
+                Pick::new("選擇預設儲存路徑", PickWhat::Folder, &f.save_path, |p| msg(D::SavePath(p))),
+            )),
             toggle("未完成的 torrent 放在另一個路徑", f.use_download_path, true, D::UseDownloadPath),
-            indent(field(&crate::platform::example_path("下載/temp"), &f.download_path, f.use_download_path, false, D::DownloadPath)),
+            indent(browse(
+                field(&crate::platform::example_path("下載/temp"), &f.download_path, f.use_download_path, false, D::DownloadPath),
+                f.use_download_path,
+                Pick::new("選擇未完成的資料夾", PickWhat::Folder, &f.download_path, |p| msg(D::DownloadPath(p))),
+            )),
             note("下載完成後自動搬到儲存路徑。新增對話框裡沒有另外選資料夾時，使用預設儲存路徑。"),
         ]
         .spacing(size::SPACE_2),
@@ -1450,10 +1535,16 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
             row![
                 container(labeled(
                     "監視的資料夾",
-                    input(
-                        &crate::platform::example_path("torrents"),
-                        &f.path,
-                        Box::new(move |v| msg(D::WatchPath(i, v)))
+                    browse(
+                        input(
+                            &crate::platform::example_path("torrents"),
+                            &f.path,
+                            Box::new(move |v| msg(D::WatchPath(i, v)))
+                        ),
+                        true,
+                        Pick::new("選擇監視的資料夾", PickWhat::Folder, &f.path, move |p| msg(D::WatchPath(
+                            i, p
+                        )))
                     ),
                 ))
                 .width(Length::Fill),
@@ -1466,7 +1557,13 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
             row![
                 container(labeled(
                     "儲存到",
-                    input("預設儲存路徑", &f.save_path, Box::new(move |v| msg(D::WatchSavePath(i, v))))
+                    browse(
+                        input("預設儲存路徑", &f.save_path, Box::new(move |v| msg(D::WatchSavePath(i, v)))),
+                        true,
+                        Pick::new("選擇儲存的資料夾", PickWhat::Folder, &f.save_path, move |p| {
+                            msg(D::WatchSavePath(i, p))
+                        })
+                    )
                 ))
                 .width(Length::FillPortion(2)),
                 container(labeled(
@@ -1715,7 +1812,16 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
             f.enabled,
             Some(Box::new(|v| Message::Settings(SettingsMessage::IpFilter(F::Enabled(v)))))
         ),
-        labeled("過濾檔的路徑（.dat、.p2p、.p2b）", path.into()),
+        labeled(
+            "過濾檔的路徑（.dat、.p2p、.p2b）",
+            browse(
+                path,
+                f.enabled,
+                Pick::new("選擇 IP 過濾檔", PickWhat::File(Some(IP_FILTER_FILES)), &f.path, |p| {
+                    Message::Settings(SettingsMessage::IpFilter(F::Path(p)))
+                })
+            )
+        ),
     ]
     .spacing(size::SPACE_2);
     if let Some(status) = app.backend.ip_filter_status() {

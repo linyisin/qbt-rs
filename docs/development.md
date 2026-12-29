@@ -45,6 +45,7 @@
 | 新的訊息或操作 | `app/message.rs`，處理在 `app.rs` 的 `update()`；內容長的放進對應主題的檔案 |
 | 對話框的開啟、送出、取消 | `app/dialogs.rs`（每個對話框一個 `submit_*`） |
 | 設定頁的欄位與儲存 | `app/settings_form.rs`（`SettingsForm::change`、每一組設定一個 `submit_*`） |
+| 路徑欄位的「瀏覽…」 | `app/pickers.rs`；在畫面上用 `ui/dialogs.rs` 的 `browse()` 包住輸入框 |
 | 快捷鍵與鍵盤選單／列表選取 | `app/keys.rs`／`app/selection.rs` |
 | 視窗、通知區域、鎖定、結束 | `app/desktop.rs` |
 | 每秒取資料、側欄數量、排序 | `app/data.rs` |
