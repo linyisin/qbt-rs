@@ -119,8 +119,9 @@ fn many_torrents_cost() {
 fn statistics_continue_all_time_totals() {
     let root = TempDir::new("engine-stats");
     let data_dir = root.0.join("資料");
+    let db = data_dir.join("qbt-rs.sqlite");
     {
-        let mut store = MetadataStore::open(&data_dir.join("qbt-rs.sqlite")).unwrap();
+        let mut store = MetadataStore::open(&db).unwrap();
         store.set_setting("alltime_ul", 5_000_000u64).unwrap();
         store.set_setting("alltime_dl", 9_000_000u64).unwrap();
     }
@@ -138,6 +139,15 @@ fn statistics_continue_all_time_totals() {
     let s = backend.statistics().unwrap();
     assert_eq!((s.all_time_upload, s.all_time_download), (5_000_000, 9_000_000), "這次還沒有傳輸");
     assert_eq!((s.session_waste, s.connected_peers, s.queued_tracker_announces), (0, 0, 0));
+
+    // 沒有傳輸就不寫資料庫：外面改掉的值不會被蓋回去。
+    let saved = || MetadataStore::open(&db).unwrap().setting::<u64>("alltime_ul");
+    MetadataStore::open(&db).unwrap().set_setting("alltime_ul", 1u64).unwrap();
+    backend.save_before_exit();
+    assert_eq!(saved(), Some(1), "沒有變也寫了");
+    backend.shared.lock().previously_uploaded += 7;
+    backend.save_before_exit();
+    assert_eq!(saved(), Some(5_000_007));
 }
 
 /// 不連網路：用本機檔案做一個 torrent，加進引擎，確認它會檢查現有的檔案並開始做種，

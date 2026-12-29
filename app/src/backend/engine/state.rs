@@ -125,6 +125,8 @@ pub(super) struct State {
     /// 之前幾次執行的上傳、下載量（歷來的總量＝這個加上這次 session 的計數）。
     pub(super) previously_uploaded: u64,
     pub(super) previously_downloaded: u64,
+    /// 資料庫裡現在的歷來總量（上傳、下載）：沒有變就不寫。
+    pub(super) saved_all_time: (u64, u64),
     /// 剛加入、還要執行「加入時」外部程式的 torrent（等下一次輪詢有完整的資料再執行）。
     pub(super) run_on_added: Vec<String>,
 }

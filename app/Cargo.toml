@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
 iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
-# process、io-util：執行搜尋外掛（Python）並逐行讀取結果。
+# process、io-util：執行外部程式並讀取它的輸出。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util", "net"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -52,6 +52,8 @@ ksni = "0.4"
 # 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW。
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# 電腦關機或登出時系統送來的 SIGTERM。
+tokio = { version = "1", features = ["signal"] }
 
 # macOS：Dock 選單、選單列圖示、Dock 徽章（tray_macos.rs）。這幾個 crate 與版本都已經是 winit 的依賴。
 [target.'cfg(target_os = "macos")'.dependencies]

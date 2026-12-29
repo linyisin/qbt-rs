@@ -71,7 +71,9 @@ qbt-rs/
 - winit 0.30 在 Windows 上，視窗都關掉之後要求結束會卡住（等一個不會來的訊息）；結束一律走 `App::exit()` → `exit_now()`，由它叫醒事件迴圈。升級 winit／iced 時再確認還需不需要。
 - 種子裡的名稱要變成路徑時，一律經過 fork 的 `FileIteratorName::to_pathbuf()` 或 `os_file_name()`：Windows 上 `D:x` 接到資料夾後面會變成別的磁碟。
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
-- 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
+- 下載的資料經過 fork 的 `piece_writer.rs`：邊收邊算雜湊，累積到 1 MiB 或 piece 完成才寫，不讀回來檢查（2026-12-29）。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
+- 不要新增定期寫入硬碟的東西；真的需要時，沒有變動就不寫，間隔以分鐘計。
+- 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 
 ## iced 版面對應
 選單列 `iced_aw::MenuBar`／側欄篩選／torrent 列表（iced_table 或 iced_table2）＋右鍵 `iced_aw::ContextMenu`／詳細面板 `iced_aw::Tabs`（一般、Tracker、使用者、內容、速度）／上下分隔 `pane_grid`／速度圖 `canvas`／狀態列。

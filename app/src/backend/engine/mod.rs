@@ -238,6 +238,7 @@ impl LibrqbitBackend {
             run_on_added: Vec::new(),
             previously_uploaded,
             previously_downloaded,
+            saved_all_time: (previously_uploaded, previously_downloaded),
         };
         state.reload_labels();
 
