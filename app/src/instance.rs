@@ -451,22 +451,21 @@ mod tests {
 
     #[tokio::test]
     async fn second_instance_forwards_to_the_first() {
-        forwards_in(temp("forward")).await;
+        forwards_in(&temp("forward").0).await;
     }
 
     #[tokio::test]
     async fn long_data_dir_works_too() {
-        let mut dir = temp("long");
-        dir.0.push("很深的資料夾".repeat(8));
-        forwards_in(dir).await;
+        let dir = temp("long");
+        forwards_in(&dir.0.join("很深的資料夾".repeat(8))).await;
     }
 
-    async fn forwards_in(dir: TempDir) {
-        let Instance::First(mut guard) = acquire(&dir.0, &[]).unwrap() else { panic!("第一份要拿到鎖") };
+    async fn forwards_in(dir: &Path) {
+        let Instance::First(mut guard) = acquire(dir, &[]).unwrap() else { panic!("第一份要拿到鎖") };
         assert!(guard.warning.is_none(), "{:?}", guard.warning);
         #[cfg(unix)]
         {
-            let mode = std::fs::metadata(socket_path(&dir.0)).unwrap().permissions();
+            let mode = std::fs::metadata(socket_path(dir)).unwrap().permissions();
             assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600, "只有自己能連");
         }
 
@@ -475,7 +474,7 @@ mod tests {
         let server = tokio::spawn(serve(listener, sender));
 
         // 第二份（同一個資料資料夾）：拿不到鎖，把參數交出去。
-        let data_dir = dir.0.clone();
+        let data_dir = dir.to_path_buf();
         let sent = vec!["magnet:?xt=urn:btih:abc".to_string()];
         let forwarded = {
             let sent = sent.clone();
@@ -485,12 +484,12 @@ mod tests {
         assert_eq!(received.recv().await.unwrap(), sent);
 
         // 沒有參數：送空的（叫出視窗）。
-        let data_dir = dir.0.clone();
+        let data_dir = dir.to_path_buf();
         tokio::task::spawn_blocking(move || acquire(&data_dir, &[])).await.unwrap().unwrap();
         assert_eq!(received.recv().await.unwrap(), Vec::<String>::new());
 
         // 太長、格式不對的訊息丟掉，連線也不回 ack。
-        let data_dir = dir.0.clone();
+        let data_dir = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
             for bad in [&b"not json"[..], &[b' '; MAX_MESSAGE_SIZE + 1]] {
                 assert!(exchange(connect(&data_dir).unwrap(), bad).is_err());
@@ -503,7 +502,7 @@ mod tests {
         // 第一份結束（鎖放開）之後，下一份又是第一份；留下來的 socket 檔不影響。
         server.abort();
         drop(guard);
-        let Instance::First(again) = acquire(&dir.0, &[]).unwrap() else { panic!("鎖放開後要能再拿到") };
+        let Instance::First(again) = acquire(dir, &[]).unwrap() else { panic!("鎖放開後要能再拿到") };
         assert!(again.warning.is_none());
     }
 
