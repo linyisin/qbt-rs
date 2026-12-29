@@ -137,7 +137,7 @@ pub fn run(action: AutoAction) -> Result<(), String> {
             .args(&args)
             .stdin(std::process::Stdio::null())
             .spawn()
-            .map(|_| ())
+            .map(crate::autorun::reap)
             .map_err(|e| format!("{program}：{e}"))
     }
 }

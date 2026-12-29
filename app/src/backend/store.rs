@@ -248,7 +248,10 @@ impl MetadataStore {
     }
 
     fn init(conn: Connection) -> Result<Self> {
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(db_error)?;
+        // synchronous = NORMAL：WAL 模式下不會損壞，斷電最多少掉最後幾筆；FULL 每改一個設定都要等磁碟，
+        // 而寫入是在介面的執行緒上。
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(db_error)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(db_error)?;
         if version > SCHEMA_VERSION {
             return Err(BackendError::new(
@@ -494,13 +497,14 @@ impl MetadataStore {
     /// 移除分類與它的子分類；屬於這些分類的 torrent 改到父分類（沒有父分類就是未分類），同
     /// qBittorrent 的 `SessionImpl::removeCategory`。
     pub fn remove_category(&mut self, name: &str) -> Result<()> {
-        let prefix = format!("{name}/%");
+        // 不用 LIKE：名稱裡的 _ 和 % 會變成萬用字元，而且 LIKE 不分英文大小寫。
+        let prefix = format!("{name}/");
         let parent = parent_category(name);
         let tx = self.conn.transaction().map_err(db_error)?;
-        tx.execute("DELETE FROM categories WHERE name = ?1 OR name LIKE ?2", params![name, prefix])
+        tx.execute("DELETE FROM categories WHERE name = ?1 OR substr(name, 1, length(?2)) = ?2", params![name, prefix])
             .map_err(db_error)?;
         tx.execute(
-            "UPDATE torrents SET category = ?3 WHERE category = ?1 OR category LIKE ?2",
+            "UPDATE torrents SET category = ?3 WHERE category = ?1 OR substr(category, 1, length(?2)) = ?2",
             params![name, prefix, parent],
         )
         .map_err(db_error)?;
@@ -710,6 +714,19 @@ mod tests {
             "只刪「影片」與「影片/…」，不刪名稱開頭相同的其他分類"
         );
         assert_eq!(store.load_all().unwrap()[HASH].category, "", "沒有父分類：未分類");
+    }
+
+    #[test]
+    fn removing_a_category_leaves_similar_names_alone() {
+        let mut store = MetadataStore::open_in_memory().unwrap();
+        for name in ["a_b/x", "aXb/x", "tv/x", "TV/x"] {
+            store.create_category(name).unwrap();
+        }
+        store.save(HASH, &TorrentMeta { category: "aXb/x".into(), ..TorrentMeta::default() }).unwrap();
+        store.remove_category("a_b").unwrap();
+        store.remove_category("tv").unwrap();
+        assert_eq!(store.categories().unwrap(), ["TV", "TV/x", "aXb", "aXb/x"]);
+        assert_eq!(store.load_all().unwrap()[HASH].category, "aXb/x");
     }
 
     #[test]

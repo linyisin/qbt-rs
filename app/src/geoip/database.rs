@@ -211,7 +211,7 @@ impl GeoIpDatabase {
             // 等於 node_count 表示「沒有資料」；小於表示樹走完了還停在節點上（壞掉的資料庫）。
             return None;
         }
-        let offset = (node - self.node_count) as usize - DATA_SEPARATOR;
+        let offset = ((node - self.node_count) as usize).checked_sub(DATA_SEPARATOR)?;
         if let Some(code) = self.cache.read().ok().and_then(|c| c.get(&offset).cloned()) {
             return (!code.is_empty()).then_some(code);
         }

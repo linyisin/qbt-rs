@@ -1,6 +1,8 @@
 // qbt-rs — 主程式：向後端取得資料，整理成介面要的樣子
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// 側欄各篩選項目的數量。
@@ -105,11 +107,20 @@ impl App {
     /// 重新計算側欄各項目的數量。
     pub(super) fn recount(&mut self) {
         let mut counts = Counts { total: self.torrents.len(), ..Counts::default() };
-
-        let mut categories: BTreeSet<String> = self.categories.iter().cloned().collect();
-        let mut tags: BTreeSet<String> = self.tags.iter().cloned().collect();
-        let mut trackers: HashMap<String, usize> = HashMap::new();
-
+        let mut categories: BTreeMap<&str, usize> = self.categories.iter().map(|c| (c.as_str(), 0)).collect();
+        let mut tags: BTreeMap<&str, usize> = self.tags.iter().map(|t| (t.as_str(), 0)).collect();
+        // 很多 torrent 用同樣的 tracker：每個網址的主機名稱只解析一次。
+        let mut hosts: HashMap<&str, String> = HashMap::new();
+        for torrent in self.torrents.values() {
+            if !torrent.category.is_empty() {
+                categories.entry(&torrent.category).or_default();
+            }
+            for tracker in &torrent.trackers {
+                hosts.entry(&tracker.url).or_insert_with_key(|url| crate::model::tracker_host_of(url));
+            }
+        }
+        let mut trackers: HashMap<&str, usize> = HashMap::new();
+        let mut seen: Vec<&str> = Vec::new();
         for torrent in self.torrents.values() {
             for (index, status) in StatusFilter::ALL.iter().enumerate() {
                 if status.matches(torrent) {
@@ -119,41 +130,39 @@ impl App {
             if torrent.category.is_empty() {
                 counts.uncategorized += 1;
             } else {
-                categories.insert(torrent.category.clone());
+                // 上層分類的數量包含子分類（同 `belongs_to_category`）；沒有在清單裡的上層分類不列出。
+                for (at, _) in torrent.category.match_indices('/') {
+                    if let Some(n) = categories.get_mut(&torrent.category[..at]) {
+                        *n += 1;
+                    }
+                }
+                *categories.entry(&torrent.category).or_default() += 1;
             }
             if torrent.tags.is_empty() {
                 counts.untagged += 1;
             }
-            tags.extend(torrent.tags.iter().cloned());
+            for tag in &torrent.tags {
+                *tags.entry(tag).or_default() += 1;
+            }
             if torrent.trackers.is_empty() {
                 counts.trackerless += 1;
             }
-            let hosts: BTreeSet<String> =
-                torrent.trackers.iter().map(|t| crate::model::tracker_host_of(&t.url)).collect();
-            for host in hosts {
-                *trackers.entry(host).or_default() += 1;
+            // 同一個 torrent 有好幾個網址在同一台主機上時只算一次。
+            seen.clear();
+            for tracker in &torrent.trackers {
+                let host = hosts[tracker.url.as_str()].as_str();
+                if !seen.contains(&host) {
+                    seen.push(host);
+                    *trackers.entry(host).or_default() += 1;
+                }
             }
         }
 
-        // 分類的數量包含子分類（同 `belongsToCategory`）。
-        counts.categories = categories
-            .into_iter()
-            .map(|category| {
-                let n = self.torrents.values().filter(|t| t.belongs_to_category(&category)).count();
-                (category, n)
-            })
-            .collect();
-        counts.tags = tags
-            .into_iter()
-            .map(|tag| {
-                let n = self.torrents.values().filter(|t| t.tags.contains(&tag)).count();
-                (tag, n)
-            })
-            .collect();
-        let mut trackers: Vec<(String, usize)> = trackers.into_iter().collect();
-        trackers.sort_by(|a, b| crate::model::natural_cmp(&a.0, &b.0));
-        counts.trackers = trackers;
-
+        let owned = |(name, n): (&str, usize)| (name.to_string(), n);
+        counts.categories = categories.into_iter().map(owned).collect();
+        counts.tags = tags.into_iter().map(owned).collect();
+        counts.trackers = trackers.into_iter().map(owned).collect();
+        counts.trackers.sort_by(|a, b| crate::model::natural_cmp(&a.0, &b.0));
         self.counts = counts;
     }
 
@@ -185,6 +194,11 @@ impl App {
 
     pub(super) fn refresh_details(&mut self) {
         let id = self.current().map(|t| t.id.clone());
+        // 詳細面板看不到的時候不取資料（使用者與檔案清單可能很大）；再出現時會重新取一次。
+        let shown = self.window.is_some() && self.settings.show_details && self.page == Page::Transfers;
+        if !shown && id == self.detail.id {
+            return;
+        }
         // 換了 torrent 或分頁：清掉使用者與 tracker 的選取；同一個 torrent 只留還在清單裡的。
         if id != self.detail.id || self.active_tab != DetailTab::Peers {
             self.peer_list.clear();
@@ -196,7 +210,7 @@ impl App {
             self.tracker_list.retain(&keys);
         }
         let mut detail = DetailData { id: id.clone(), ..DetailData::default() };
-        if let Some(id) = id {
+        if let Some(id) = id.filter(|_| shown) {
             // 只取目前分頁需要的資料。
             match self.active_tab {
                 DetailTab::General => detail.details = self.backend.details(&id),

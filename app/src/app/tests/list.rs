@@ -583,3 +583,37 @@ fn peer_list_menu_ban_copy_and_add() {
     let _ = app.update(Message::RowPressed(other));
     assert!(app.peer_list.selected.is_empty());
 }
+
+/// 詳細面板看不到時不取資料，再出現時馬上補上。
+#[test]
+fn hidden_details_are_not_fetched() {
+    let mut app = app(20);
+    let _ = app.update(Message::TabSelected(DetailTab::Content));
+    let ids = app.order.clone();
+    app.select_only(ids[0].clone());
+    assert!(!app.detail.files.is_empty());
+    let _ = app.update(Message::ToggleDetails);
+    app.select_only(ids[1].clone());
+    assert!(app.detail.files.is_empty() && app.detail.id.as_ref() == Some(&ids[1]));
+    let _ = app.update(Message::ToggleDetails);
+    assert!(!app.detail.files.is_empty());
+}
+
+/// 量測每秒更新一次的成本（不是檢查對錯，平常不跑）：
+/// `cargo test --release tick_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "只是量測"]
+fn tick_cost() {
+    let mut app = app(5000);
+    let mut time = |what: &str, f: &mut dyn FnMut(&mut App)| {
+        let started = Instant::now();
+        for _ in 0..50 {
+            f(&mut app);
+        }
+        println!("{what}：{:?}", started.elapsed() / 50);
+    };
+    time("側欄數量", &mut |a| a.recount());
+    time("篩選與排序", &mut |a| a.rebuild_order());
+    time("整個更新（含假資料後端）", &mut |a| a.refresh());
+    time("畫面", &mut |a| drop(a.view(window::Id::unique())));
+}

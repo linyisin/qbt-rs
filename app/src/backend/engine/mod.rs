@@ -350,8 +350,7 @@ impl Drop for LibrqbitBackend {
     fn drop(&mut self) {
         // 結束前把累計時間寫回資料庫。
         let mut state = self.shared.lock();
-        let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
-        state.persist(|store| store.save_times(&times));
+        state.save_times();
     }
 }
 
@@ -617,8 +616,7 @@ impl TorrentBackend for LibrqbitBackend {
         let Some(engine) = self.shared.engine.get() else { return };
         let counters = engine.session.stats_snapshot().counters;
         let mut state = self.shared.lock();
-        let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
-        state.persist(|store| store.save_times(&times));
+        state.save_times();
         save_all_time(&mut state, &counters);
     }
 

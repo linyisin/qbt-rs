@@ -182,10 +182,7 @@ pub fn client(purpose: Purpose, timeout: Duration) -> reqwest::Client {
     let mut builder =
         reqwest::Client::builder().user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION"))).timeout(timeout);
     if let Some(url) = &proxy {
-        match reqwest::Proxy::all(url) {
-            Ok(p) => builder = builder.proxy(p),
-            Err(e) => eprintln!("proxy 設定無法使用：{e}"),
-        }
+        builder = with_proxy(builder, url);
     }
     let client = builder.build().unwrap_or_default();
     CLIENTS
@@ -194,6 +191,18 @@ pub fn client(purpose: Purpose, timeout: Duration) -> reqwest::Client {
         .get_or_insert_with(HashMap::new)
         .insert(key, client.clone());
     client
+}
+
+fn with_proxy(builder: reqwest::ClientBuilder, url: &str) -> reqwest::ClientBuilder {
+    let proxy = reqwest::Proxy::all(url).or_else(|e| {
+        // 不能改成直接連線：使用者以為有經過 proxy。連到不存在的主機（RFC 2606），讓請求失敗。
+        eprintln!("proxy 設定無法使用：{e}");
+        reqwest::Proxy::all("http://proxy.invalid:9")
+    });
+    match proxy {
+        Ok(p) => builder.proxy(p),
+        Err(_) => builder,
+    }
 }
 
 /// 讀回應內容時出的錯。
@@ -258,6 +267,18 @@ mod tests {
         let endless = client.get(format!("http://{addr}/endless")).send().await.unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), read_limited(endless, 1024 * 1024)).await;
         assert_eq!(result.expect("要在讀到上限時停下來"), Err(ReadError::TooLarge));
+    }
+
+    /// proxy 設定無法使用時請求要失敗，不能偷偷改成直接連線。
+    #[tokio::test]
+    async fn unusable_proxy_is_not_bypassed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let connected = tokio::spawn(async move { listener.accept().await.is_ok() });
+        let builder = with_proxy(reqwest::Client::builder().timeout(Duration::from_secs(5)), "不是網址 ::");
+        assert!(builder.build().unwrap().get(url).send().await.is_err());
+        assert!(!connected.is_finished(), "沒有直接連線");
+        connected.abort();
     }
 
     #[test]

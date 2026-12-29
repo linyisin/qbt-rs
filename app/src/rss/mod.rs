@@ -207,7 +207,9 @@ impl Rss {
         } else {
             u64::from(self.settings.refresh_interval_min.max(1)) * 60
         };
-        secs as i64 * 1000
+        // 使用者可以輸入任意大的秒數；最多一年，後面的加法才不會溢位。
+        const MAX_SECS: u64 = 365 * 24 * 60 * 60;
+        secs.min(MAX_SECS) as i64 * 1000
     }
 
     /// 現在該抓的 feed：（uid, 網址）。回傳的 feed 標為下載中，並排好下次更新的時間。

@@ -206,8 +206,7 @@ impl LibrqbitBackend {
 
         if now.saturating_duration_since(state.last_flush) >= TIMES_FLUSH_EVERY {
             state.last_flush = now;
-            let times: Vec<TimesRow> = state.meta.iter().map(|(h, m)| TimesRow::of(h, m)).collect();
-            state.persist(|store| store.save_times(&times));
+            state.save_times();
             // 歷來的上傳、下載量（同 qBittorrent 定期存 Stats/AllStats）。
             save_all_time(state, &counters);
         }

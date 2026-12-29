@@ -177,6 +177,7 @@ impl App {
         }
         let (id, open) = window::open(self.window_settings());
         self.window = Some(id);
+        self.refresh_details();
         Task::batch([open.map(|_| Message::Noop), self.sync_tray()])
     }
 

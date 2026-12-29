@@ -326,7 +326,15 @@ impl App {
         list
     }
 
-    pub(super) fn load_search_plugins(&self) -> Task<Message> {
+    /// 要用到搜尋引擎時（顯示搜尋分頁、外掛或設定對話框）才準備；只做一次。
+    pub(super) fn prepare_search(&mut self) {
+        if let Err(error) = self.search_engine.prepare(&self.search_settings.python_path) {
+            self.notice = Some(error);
+        }
+    }
+
+    pub(super) fn load_search_plugins(&mut self) -> Task<Message> {
+        self.prepare_search();
         if self.search_engine.readiness().is_err() {
             return Task::none();
         }
@@ -773,9 +781,6 @@ impl App {
     pub(super) fn load_search_state(&mut self) {
         let Some(dir) = self.search_data_dir.clone() else { return };
         self.search_settings = storage::load_settings(&dir);
-        if !self.search_settings.python_path.is_empty() {
-            self.search_engine.python = crate::search::find_python(&self.search_settings.python_path);
-        }
         if self.search_settings.history_length > 0 {
             self.search_history = storage::load_history(&dir);
             let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);

@@ -41,6 +41,8 @@ pub(super) struct Runtime {
     /// `TorrentMeta::total_*`（跨重新啟動）與 `session_transfer`（這次執行）。
     pub(super) transfer_seen: (u64, u64),
     pub(super) session_transfer: (u64, u64),
+    /// 上次寫進資料庫的累計值（沒有變的不必再寫）。
+    pub(super) saved_times: Option<TimesRow>,
 }
 
 /// 速率限制：一般與替代兩組，0 表示不限制。
@@ -159,6 +161,22 @@ impl State {
         };
         if let Err(error) = result {
             self.push_error(error);
+        }
+    }
+
+    /// 把累計時間與傳輸量寫進資料庫；只寫上次之後有變的。
+    pub(super) fn save_times(&mut self) {
+        let mut rows = Vec::new();
+        for (hash, runtime) in &mut self.runtime {
+            let Some(meta) = self.meta.get(hash) else { continue };
+            let row = TimesRow::of(hash, meta);
+            if runtime.saved_times.as_ref() != Some(&row) {
+                runtime.saved_times = Some(row.clone());
+                rows.push(row);
+            }
+        }
+        if !rows.is_empty() {
+            self.persist(|store| store.save_times(&rows));
         }
     }
 

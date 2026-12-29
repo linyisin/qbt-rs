@@ -284,13 +284,12 @@ impl App {
             BackendChoice::Librqbit(config) => Arc::new(LibrqbitBackend::start(config.clone())),
         };
         // 搜尋引擎：nova3 放在資料資料夾；mock 模式不執行 Python，用範例結果。
-        let (search, search_error, search_widget) = match &options.backend {
-            BackendChoice::Mock => (crate::search::SearchEngine::new(None).0, None, true),
+        let (search, search_widget) = match &options.backend {
+            BackendChoice::Mock => (crate::search::SearchEngine::new(None), true),
             BackendChoice::Librqbit(config) => {
-                let (engine, error) = crate::search::SearchEngine::new(Some(&config.data_dir));
                 let widget = std::fs::read_to_string(config.data_dir.join("search_widget.txt"))
                     .is_ok_and(|t| t.trim() == "true");
-                (engine, error, widget)
+                (crate::search::SearchEngine::new(Some(&config.data_dir)), widget)
             }
         };
         let search_data_dir = match &options.backend {
@@ -402,10 +401,8 @@ impl App {
             geoip_updating: false,
             geoip_changed: false,
         };
-        if let Some(error) = search_error {
-            app.notice = Some(error);
-        }
         if matches!(options.backend, BackendChoice::Mock) {
+            app.prepare_search();
             app.search_demo();
         }
         if let Some(error) = rss_error {
@@ -575,7 +572,7 @@ impl App {
             tasks.push(app.update(Message::AddLoadFiles));
         }
         tasks.push(app.next_queued_add());
-        if !matches!(options.backend, BackendChoice::Mock) {
+        if app.search_widget && !matches!(options.backend, BackendChoice::Mock) {
             tasks.push(app.load_search_plugins());
         }
         if startup_menu.is_some() {
@@ -1227,7 +1224,10 @@ impl App {
             }
             Message::ToggleToolbar => self.settings.show_toolbar = !self.settings.show_toolbar,
             Message::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
-            Message::ToggleDetails => self.settings.show_details = !self.settings.show_details,
+            Message::ToggleDetails => {
+                self.settings.show_details = !self.settings.show_details;
+                self.refresh_details();
+            }
             Message::ToggleStatusBar => self.settings.show_status_bar = !self.settings.show_status_bar,
             Message::ToggleSpeedInTitle => self.settings.speed_in_title = !self.settings.speed_in_title,
             Message::Lock => {
@@ -1349,6 +1349,7 @@ impl App {
                 };
                 if available {
                     self.page = page;
+                    self.refresh_details();
                 }
             }
 

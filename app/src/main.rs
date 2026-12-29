@@ -359,6 +359,11 @@ fn main() -> iced::Result {
             }
         }
     }
+    // iced 固定要「高效能」的顯示卡，有兩張顯示卡的筆電會因此叫醒獨立顯示卡；清單用省電的那張就夠了。
+    // 使用者自己設了 WGPU_POWER_PREF 就照他的。
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        std::env::set_var("WGPU_POWER_PREF", "low");
+    }
     // 用 daemon：關掉視窗時程式可以繼續在通知區域執行，之後再開新視窗（Wayland 不能隱藏視窗，
     // 只能關掉再開）。視窗由 `App::boot` 開啟。
     let mut application = iced::daemon(move || App::boot(options.clone()), App::update, App::view)

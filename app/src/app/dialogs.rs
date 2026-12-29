@@ -409,11 +409,20 @@ impl App {
                 | Dialog::TorrentOptions(_)
                 | Dialog::LockPassword { .. }
         );
+        // 這兩個對話框顯示找到的 Python 與外掛。
+        let plugins = match dialog {
+            Dialog::SearchPlugins(_) if self.search_engine.plugins.is_empty() => self.load_search_plugins(),
+            Dialog::Settings(_) => {
+                self.prepare_search();
+                Task::none()
+            }
+            _ => Task::none(),
+        };
         self.dialog = Some(dialog);
         if has_input {
             operation::focus(Id::new(DIALOG_INPUT_ID))
         } else {
-            Task::none()
+            plugins
         }
     }
 
