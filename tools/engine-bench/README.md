@@ -42,7 +42,7 @@ cargo run --release -p engine-bench -- --python /tmp/lt313/bin/python --json 結
 | `--runs 10` | 多跑幾輪（預設 5） |
 | `--disk-dir ~/.cache` | 加上硬碟的情境；要在真的磁碟上 |
 | `--compare 結果.json` | 和之前存的結果比，多一欄 rqbit 的變化 |
-| `--rqbit <執行檔>` | rqbit 改用另一個版本的 engine-bench 裡的，同時比兩個版本 |
+| `--rqbit <執行檔>` | rqbit 改用另一個版本的 engine-bench 裡的（和 `--compare` 一起用，比較兩個版本） |
 | `--list` | 列出情境 |
 
 ## 怎麼看

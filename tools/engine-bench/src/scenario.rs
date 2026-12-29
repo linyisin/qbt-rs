@@ -195,6 +195,16 @@ fn write_random(path: &Path, mib: u64) -> Result<()> {
     Ok(())
 }
 
+/// 空的資料夾，續傳資料也刪掉：之前失敗的情境可能留下下載到一半的檔案，沿用就等於不用下載。
+fn empty(folder: &Path) -> Result<()> {
+    for old in [folder.to_owned(), folder.with_extension("state")] {
+        if old.exists() {
+            std::fs::remove_dir_all(old)?;
+        }
+    }
+    Ok(std::fs::create_dir_all(folder)?)
+}
+
 /// 下載超過這個時間就算失敗。
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -240,7 +250,8 @@ impl Scenario {
             for (engine, program) in engines {
                 let mut add = |metric, value| results.add(self.name, engine, metric, value);
                 let folder = disk.as_ref().map_or(setup.work.as_path(), |(_, f)| f).join("run");
-                std::fs::create_dir_all(&folder)?;
+                empty(&folder)?;
+                let _ = std::fs::remove_dir_all(content.folder.with_extension("state"));
                 match self.kind {
                     Kind::Download { .. } => {
                         let mut peer =
@@ -270,7 +281,7 @@ impl Scenario {
                         let mut getters = Vec::new();
                         for i in 0..peers {
                             let to = setup.work.join(format!("to-{i}"));
-                            std::fs::create_dir_all(&to)?;
+                            empty(&to)?;
                             let get = config(Role::Get, &to, seed.ports.clone());
                             getters.push((Peer::start(&setup.other, &get, network)?, to));
                         }
@@ -335,5 +346,23 @@ fn done(peer: &mut Peer) -> Result<(f64, f64)> {
     match peer.event(LIMIT)? {
         Event::Done { seconds, cpu } => Ok((seconds, cpu)),
         other => bail!("要等的是下載完成，peer 卻說 {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftovers_of_a_failed_run_are_removed() {
+        let root = std::env::temp_dir().join(format!("engine-bench-empty-{}", std::process::id()));
+        let run = root.join("run");
+        std::fs::create_dir_all(run.with_extension("state")).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join(FILE), "下載到一半").unwrap();
+        empty(&run).unwrap();
+        assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+        assert!(!run.with_extension("state").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
