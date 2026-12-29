@@ -31,7 +31,7 @@ fn key_with(key: Key, modifiers: Modifiers) -> Message {
 }
 
 fn ctrl(c: &str) -> Message {
-    key_with(Key::Character(c.into()), Modifiers::CTRL)
+    key_with(Key::Character(c.into()), Modifiers::COMMAND)
 }
 
 fn alt(c: &str) -> Message {

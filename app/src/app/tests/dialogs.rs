@@ -21,7 +21,7 @@ fn load_preview(app: &mut App) -> u64 {
 #[test]
 fn choose_files_before_adding() {
     let mut app = app(10);
-    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::COMMAND | Modifiers::SHIFT));
     let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=影集".into()));
     load_preview(&mut app);
     let Some(Dialog::AddLink(AddForm { preview: PreviewState::Ready { preview, selected }, .. })) = app.dialog.clone()
@@ -47,7 +47,7 @@ fn choose_files_before_adding() {
 #[test]
 fn stale_previews_and_empty_selection() {
     let mut app = app(10);
-    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::COMMAND | Modifiers::SHIFT));
     let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=甲".into()));
     let _ = app.update(Message::AddLoadFiles);
     let old = match &app.dialog {
@@ -101,7 +101,7 @@ fn delete_asks_before_removing() {
 #[test]
 fn add_link_dialog_reports_errors_without_losing_input() {
     let mut app = app(10);
-    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::CTRL | Modifiers::SHIFT));
+    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::COMMAND | Modifiers::SHIFT));
     assert!(matches!(app.dialog, Some(Dialog::AddLink(_))));
 
     let _ = app.update(Message::DialogSource("不是連結".into()));
@@ -476,7 +476,7 @@ fn statistics_dialog() {
     assert!(menu_bar::entries(&app, MenuId::View)
         .iter()
         .any(|e| matches!(e, Entry::Action { title: "統計…", message: Some(_), .. })));
-    let _ = app.update(key_with(Key::Character("i".into()), Modifiers::CTRL));
+    let _ = app.update(key_with(Key::Character("i".into()), Modifiers::COMMAND));
     assert!(matches!(app.dialog, Some(Dialog::Statistics)));
     let s = app.backend.statistics().unwrap();
     assert!(s.all_time_upload > 0 && s.connected_peers > 0, "mock 有示範值");

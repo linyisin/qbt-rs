@@ -230,7 +230,7 @@ fn downloads_settings_page() {
 #[test]
 fn lock_with_password() {
     let mut app = app(3);
-    let ctrl = Modifiers::CTRL;
+    let ctrl = Modifiers::COMMAND;
     // 還沒有密碼：Ctrl+L 先要求設定（同 qBittorrent），設好就鎖定。
     let _ = app.update(key_with(Key::Character("l".into()), ctrl));
     assert!(matches!(app.dialog, Some(Dialog::LockPassword { then_lock: true, .. })));
