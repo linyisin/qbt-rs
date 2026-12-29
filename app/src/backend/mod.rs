@@ -24,8 +24,11 @@ pub mod mock;
 pub mod queue;
 pub mod rate;
 pub mod store;
+pub mod trackers;
 
 use std::fmt;
+
+use librqbit::TrackerList;
 
 pub use crate::model::share_limits::ShareLimits;
 pub use crate::model::speed_schedule::{ScheduleDays, SpeedSchedule};
@@ -224,7 +227,7 @@ impl Default for ConnectionLimits {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoTrackers {
     pub enabled: bool,
-    /// 一行一個網址；空行分隔層級（同 qBittorrent，不過 librqbit 不分層級）。
+    /// 一行一個網址；空行分隔層級（同 qBittorrent）。
     pub list: String,
     pub from_url_enabled: bool,
     /// tracker 清單的網址，每 24 小時重新下載一次。
@@ -232,20 +235,11 @@ pub struct AutoTrackers {
 }
 
 impl AutoTrackers {
-    /// 要加的 tracker（不含空行與重複的）。`from_url` 是從網址下載到的清單。
-    pub fn trackers(&self, from_url: &[String]) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut push = |line: &str| {
-            let line = line.trim();
-            if !line.is_empty() && !out.iter().any(|t| t == line) {
-                out.push(line.to_string());
-            }
-        };
-        if self.enabled {
-            self.list.lines().for_each(&mut push);
-        }
+    /// 要加的 tracker。`from_url` 是從網址下載到的清單，層級接在設定的清單之後。
+    pub fn trackers(&self, from_url: &TrackerList) -> TrackerList {
+        let mut out = if self.enabled { trackers::parse(&self.list) } else { TrackerList::default() };
         if self.from_url_enabled {
-            from_url.iter().for_each(|t| push(t));
+            out.append(from_url.clone());
         }
         out
     }
@@ -306,7 +300,7 @@ pub struct Statistics {
 
 /// 檢查 tracker 網址：要是 http://、https:// 或 udp://（引擎支援的三種，同 libtorrent 一般用的），
 /// UDP 要有連接埠。回傳正規化後的網址。
-pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
+pub fn parse_tracker_url(text: &str) -> Result<reqwest::Url, BackendError> {
     let text = text.trim();
     let bad = || {
         BackendError::new(
@@ -316,8 +310,8 @@ pub fn parse_tracker_url(text: &str) -> Result<String, BackendError> {
     };
     let url = reqwest::Url::parse(text).map_err(|_| bad())?;
     match url.scheme() {
-        "http" | "https" if url.host().is_some() => Ok(url.to_string()),
-        "udp" if url.host().is_some() && url.port().is_some() => Ok(url.to_string()),
+        "http" | "https" if url.host().is_some() => Ok(url),
+        "udp" if url.host().is_some() && url.port().is_some() => Ok(url),
         _ => Err(bad()),
     }
 }
@@ -385,6 +379,10 @@ pub struct DownloadSettings {
     pub confirm_merge_trackers: bool,
     /// 下載完成時重新檢查一次（qBittorrent「進階 → 完成時重新檢查 torrent」，預設關閉）。
     pub recheck_on_completion: bool,
+    /// 向同一層的所有 tracker 宣告（qBittorrent「進階 → 總是向同一層的所有 tracker 宣告」，預設關閉）。
+    pub announce_all_trackers: bool,
+    /// 向每一層宣告（qBittorrent「進階 → 總是向所有層級宣告」，預設開啟）。
+    pub announce_all_tiers: bool,
     /// 自動 torrent 管理與分類的路徑。
     pub auto: category_paths::AutoManagement,
     /// .torrent 檔大小上限，MiB（qBittorrent `BitTorrent/TorrentFileSizeLimit`，預設 100 MiB）。
@@ -421,6 +419,8 @@ impl DownloadSettings {
             merge_trackers: false,
             confirm_merge_trackers: true,
             recheck_on_completion: false,
+            announce_all_trackers: false,
+            announce_all_tiers: true,
             auto: category_paths::AutoManagement::default(),
             torrent_file_size_limit_mib: DEFAULT_TORRENT_FILE_SIZE_LIMIT_MIB,
         }
@@ -432,6 +432,10 @@ impl DownloadSettings {
     }
 
     /// 給引擎的磁碟選項。
+    pub fn announce_rules(&self) -> librqbit::AnnounceRules {
+        librqbit::AnnounceRules { all_trackers: self.announce_all_trackers, all_tiers: self.announce_all_tiers }
+    }
+
     pub fn disk_options(&self) -> librqbit::storage::DiskOptions {
         librqbit::storage::DiskOptions {
             append_extension: self.append_extension,
@@ -760,10 +764,10 @@ pub enum Command {
         pex_disabled: Option<bool>,
         lsd_disabled: Option<bool>,
     },
-    /// 新增 tracker（qBittorrent「新增 tracker…」）；網址要先經過 [`parse_tracker_url`]。
+    /// 新增 tracker（qBittorrent「新增 tracker…」），層級從現有的最後一層之後算起。
     AddTrackers {
         id: TorrentId,
-        urls: Vec<String>,
+        trackers: TrackerList,
     },
     /// 編輯 tracker 網址（qBittorrent「編輯 tracker 網址…」）。
     EditTracker {
@@ -775,6 +779,12 @@ pub enum Command {
     RemoveTrackers {
         id: TorrentId,
         urls: Vec<String>,
+    },
+    /// 把這些 tracker 往上（先用）或往下移一層。
+    MoveTrackers {
+        id: TorrentId,
+        urls: Vec<String>,
+        up: bool,
     },
     /// 只對這些 tracker 強制重新宣告（qBittorrent「對選取的 tracker 強制重新宣告」）。
     ReannounceTrackers {

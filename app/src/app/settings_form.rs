@@ -180,6 +180,9 @@ pub struct DownloadsForm {
     pub confirm_merge_trackers: bool,
     /// 「進階 → 完成時重新檢查 torrent」。
     pub recheck_on_completion: bool,
+    /// 「進階 → 向同一層的所有 tracker 宣告」與「向所有層級宣告」。
+    pub announce_all_trackers: bool,
+    pub announce_all_tiers: bool,
     /// 「進階 → .torrent 檔大小上限」（MiB，文字）。
     pub size_limit: String,
     /// 自動 torrent 管理。
@@ -216,6 +219,8 @@ impl DownloadsForm {
             merge_trackers: d.merge_trackers,
             confirm_merge_trackers: d.confirm_merge_trackers,
             recheck_on_completion: d.recheck_on_completion,
+            announce_all_trackers: d.announce_all_trackers,
+            announce_all_tiers: d.announce_all_tiers,
             size_limit: d.torrent_file_size_limit_mib.to_string(),
             auto: d.auto,
         }
@@ -267,6 +272,8 @@ impl DownloadsForm {
             merge_trackers: self.merge_trackers,
             confirm_merge_trackers: self.confirm_merge_trackers,
             recheck_on_completion: self.recheck_on_completion,
+            announce_all_trackers: self.announce_all_trackers,
+            announce_all_tiers: self.announce_all_tiers,
             auto: self.auto,
             torrent_file_size_limit_mib: self
                 .size_limit_mib()
@@ -337,6 +344,10 @@ pub enum DownloadsChange {
     ConfirmMergeTrackers(bool),
     /// 「進階 → 完成時重新檢查 torrent」。
     RecheckOnCompletion(bool),
+    /// 「進階 → 向同一層的所有 tracker 宣告」。
+    AnnounceAllTrackers(bool),
+    /// 「進階 → 向所有層級宣告」。
+    AnnounceAllTiers(bool),
     /// 「儲存管理」的整組設定。
     Auto(AutoManagement),
     /// 「進階 → .torrent 檔大小上限」。
@@ -718,6 +729,8 @@ impl SettingsForm {
                     DownloadsChange::MergeTrackers(v) => form.merge_trackers = v,
                     DownloadsChange::ConfirmMergeTrackers(v) => form.confirm_merge_trackers = v,
                     DownloadsChange::RecheckOnCompletion(v) => form.recheck_on_completion = v,
+                    DownloadsChange::AnnounceAllTrackers(v) => form.announce_all_trackers = v,
+                    DownloadsChange::AnnounceAllTiers(v) => form.announce_all_tiers = v,
                     DownloadsChange::SizeLimit(v) => form.size_limit = v,
                     DownloadsChange::Auto(v) => form.auto = v,
                     DownloadsChange::ContentLayout(v) => form.content_layout = v,

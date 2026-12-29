@@ -99,7 +99,7 @@ pub(super) struct State {
     pub(super) connection_limits: ConnectionLimits,
     /// 自動加到新下載的 tracker，以及上次從網址下載到的清單。
     pub(super) auto_trackers: AutoTrackers,
-    pub(super) trackers_from_url: Vec<String>,
+    pub(super) trackers_from_url: librqbit::TrackerList,
     /// 替代速率的排程、上次看到的時段狀態（`None`：剛開啟，下一次輪詢照目前的時段設定）、
     /// 全域速率限制的套用範圍。
     pub(super) scheduler: bool,

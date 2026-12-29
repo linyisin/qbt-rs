@@ -346,6 +346,8 @@ fn advanced_settings() {
         "長".repeat(100)
     )))));
     let _ = app.update(Message::Settings(SettingsMessage::Downloads(DownloadsChange::RecheckOnCompletion(true))));
+    let _ = app.update(Message::Settings(SettingsMessage::Downloads(DownloadsChange::AnnounceAllTrackers(true))));
+    let _ = app.update(Message::Settings(SettingsMessage::Downloads(DownloadsChange::AnnounceAllTiers(false))));
     let _ = app.update(Message::Settings(SettingsMessage::Downloads(DownloadsChange::SizeLimit("0".into()))));
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_some(), "大小上限要 1 以上：不送出");
@@ -353,7 +355,7 @@ fn advanced_settings() {
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none(), "{:?}", app.notice);
     let d = app.backend.download_settings().unwrap();
-    assert!(d.recheck_on_completion);
+    assert!(d.recheck_on_completion && d.announce_all_trackers && !d.announce_all_tiers);
     assert_eq!(d.torrent_file_size_limit_mib, 5);
     assert!(!app.advanced.confirm_recheck && !app.advanced.confirm_remove_all_tags);
     assert_eq!(app.advanced.instance_name.chars().count(), MAX_INSTANCE_NAME - 2, "前面的空白算在上限裡，送出時去掉");

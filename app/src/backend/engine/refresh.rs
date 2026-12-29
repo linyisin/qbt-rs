@@ -68,7 +68,7 @@ fn apply_stored_settings(engine: &Engine, state: &mut State, hash: &str, handle:
             apply_web_seed_list(handle, list);
         }
         if let Some(list) = &meta.trackers {
-            engine.session.set_trackers(handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
+            engine.session.set_trackers(handle, list.clone());
         }
         if meta.dht_disabled || meta.pex_disabled || meta.lsd_disabled {
             let (dht, pex, lsd) = (!meta.dht_disabled, !meta.pex_disabled, !meta.lsd_disabled);

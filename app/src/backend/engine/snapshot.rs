@@ -179,11 +179,15 @@ pub(super) fn static_info(handle: &Handle) -> Option<StaticInfo> {
 }
 
 /// 一個 tracker 的狀態（fork 的 TrackerStatus）→ Tracker 分頁的一列。
-pub(super) fn tracker_entry(url: String, status: &librqbit::TrackerStatus, now: Instant) -> TrackerEntry {
+pub(super) fn tracker_entry(
+    tracker: librqbit::Tracker,
+    status: &librqbit::TrackerStatus,
+    now: Instant,
+) -> TrackerEntry {
     use librqbit::TrackerStatusState as S;
     TrackerEntry {
-        url,
-        tier: 0,
+        url: tracker.url.into(),
+        tier: tracker.tier,
         updating: status.state == S::Updating,
         state: match status.state {
             S::NotContacted | S::Updating => TrackerState::NotContacted,
@@ -304,15 +308,15 @@ pub(super) fn build_snapshot(
 
     // Tracker 狀態（fork 補上的）：每次宣告與 scrape 的結果。從來沒有執行過的 torrent 還沒有紀錄，
     // 這時只列出網址、狀態是「尚未聯絡」。
-    // 兩份清單都照網址排序。
+    // 狀態照網址排序，清單照層級。
     let statuses = handle.tracker_statuses();
     let now = Instant::now();
     t.trackers = handle
         .trackers()
         .into_iter()
-        .map(|url| match statuses.binary_search_by(|(u, _)| u.as_str().cmp(url.as_str())) {
-            Ok(i) => tracker_entry(url.into(), &statuses[i].1, now),
-            Err(_) => TrackerEntry { url: url.into(), ..TrackerEntry::default() },
+        .map(|t| match statuses.binary_search_by(|(u, _)| u.as_str().cmp(t.url.as_str())) {
+            Ok(i) => tracker_entry(t, &statuses[i].1, now),
+            Err(_) => TrackerEntry { url: t.url.into(), tier: t.tier, ..TrackerEntry::default() },
         })
         .collect();
     // 同 qBittorrent：括號裡的整個 swarm 數量取各 tracker 回報的最大值。

@@ -1,7 +1,10 @@
 // qbt-rs — librqbit 後端：介面下的指令（`TorrentBackend::execute`）
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use librqbit::TrackerList;
+
 use super::*;
+use crate::backend::trackers;
 
 /// 「名稱.torrent」；已經有了就是「名稱 (1).torrent」「名稱 (2).torrent」…（同 qBittorrent）。
 pub(super) fn unique_torrent_path(folder: &std::path::Path, name: &str) -> PathBuf {
@@ -12,22 +15,6 @@ pub(super) fn unique_torrent_path(folder: &std::path::Path, name: &str) -> PathB
         path = folder.join(format!("{name} ({counter}).torrent"));
     }
     path
-}
-
-/// 把 `old` 換成 `new`（qBittorrent `editSelectedTracker`：新網址已經在清單裡時不改）。
-pub(crate) fn edit_tracker_in(list: &mut [String], old: &str, new: String) -> Result<(), BackendError> {
-    if old == new {
-        return Ok(());
-    }
-    if list.contains(&new) {
-        return Err(BackendError::new("這個 tracker 已經在清單裡了", "請輸入別的網址，或直接移除原本的那一個"));
-    }
-    let slot = list
-        .iter_mut()
-        .find(|u| **u == old)
-        .ok_or_else(|| BackendError::new("找不到要編輯的 tracker", "它可能已經被移除了，請重新整理清單"))?;
-    *slot = new;
-    Ok(())
 }
 
 impl LibrqbitBackend {
@@ -124,20 +111,22 @@ impl LibrqbitBackend {
     pub(super) fn edit_trackers(
         &self,
         id: &TorrentId,
-        edit: impl FnOnce(&mut Vec<String>) -> Result<(), BackendError>,
+        edit: impl FnOnce(TrackerList) -> Result<TrackerList, BackendError>,
     ) -> Result<(), BackendError> {
         let (engine, handle) = self.handle(id)?;
-        let mut list: Vec<String> = handle.trackers().iter().map(std::string::ToString::to_string).collect();
-        let before = list.clone();
-        edit(&mut list)?;
+        let before = handle.trackers();
+        let list = edit(before.clone())?;
+        if list == before {
+            return Ok(());
+        }
         let name = handle.name().unwrap_or_default();
-        for url in list.iter().filter(|u| !before.contains(u)) {
+        for url in list.urls().filter(|u| !before.urls().any(|b| b == *u)) {
             crate::log::log_msg(format!("已新增 tracker「{url}」到 torrent「{name}」"), crate::log::MsgType::Normal);
         }
-        for url in before.iter().filter(|u| !list.contains(u)) {
+        for url in before.urls().filter(|u| !list.urls().any(|l| l == *u)) {
             crate::log::log_msg(format!("已從 torrent「{name}」移除 tracker「{url}」"), crate::log::MsgType::Normal);
         }
-        engine.session.set_trackers(&handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
+        engine.session.set_trackers(&handle, list.clone());
         let hash = id.as_str().to_string();
         let mut state = self.shared.lock();
         if let Some(meta) = state.meta.get_mut(&hash) {
@@ -347,15 +336,12 @@ impl LibrqbitBackend {
             Command::SetConnectionSettings(settings) => self.set_connection_settings(settings),
             Command::SetDownloadSettings(settings) => self.set_download_settings(settings),
             Command::SetSpeedSettings(speed) => self.set_speed_settings(speed),
-            Command::AddTrackers { id, urls } => self.add_trackers(id, urls),
-            Command::EditTracker { id, old, new } => {
-                let new = crate::backend::parse_tracker_url(&new)?;
-                self.edit_trackers(&id, |list| edit_tracker_in(list, &old, new))
+            Command::AddTrackers { id, trackers } => self.edit_trackers(&id, |list| Ok(trackers::add(list, trackers))),
+            Command::EditTracker { id, old, new } => self.edit_trackers(&id, |list| trackers::edit(list, &old, &new)),
+            Command::RemoveTrackers { id, urls } => self.edit_trackers(&id, |list| Ok(trackers::remove(list, &urls))),
+            Command::MoveTrackers { id, urls, up } => {
+                self.edit_trackers(&id, |list| Ok(trackers::move_tier(list, &urls, up)))
             }
-            Command::RemoveTrackers { id, urls } => self.edit_trackers(&id, |list| {
-                list.retain(|u| !urls.contains(u));
-                Ok(())
-            }),
             Command::ReannounceTrackers { id, urls } => {
                 let (engine, handle) = self.handle(&id)?;
                 let urls: Vec<reqwest::Url> = urls.iter().filter_map(|u| reqwest::Url::parse(u).ok()).collect();
@@ -431,18 +417,6 @@ impl LibrqbitBackend {
             Command::SetSequential { ids, enabled } => self.set_piece_order(&ids, |m| m.sequential = enabled),
             Command::SetFirstLastPiece { ids, enabled } => self.set_piece_order(&ids, |m| m.first_last_piece = enabled),
         }
-    }
-
-    pub(super) fn add_trackers(&self, id: TorrentId, urls: Vec<String>) -> Result<(), BackendError> {
-        let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
-        self.edit_trackers(&id, |list| {
-            for url in urls {
-                if !list.contains(&url) {
-                    list.push(url);
-                }
-            }
-            Ok(())
-        })
     }
 
     pub(super) fn ban_peers(&self, ips: Vec<String>) -> Result<(), BackendError> {

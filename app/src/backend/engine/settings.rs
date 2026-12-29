@@ -136,11 +136,6 @@ pub(super) const TRACKERS_FROM_URL_FILE: &str = "additional_trackers_from_url.tx
 /// 多久重新下載一次（qBittorrent 的 m_updateTrackersFromURLTimer）。
 pub(super) const TRACKERS_FROM_URL_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 
-/// tracker 清單：一行一個，空行與前後空白不算（qBittorrent `parseTrackerEntries`，層級不用）。
-pub(super) fn parse_tracker_list(text: &str) -> Vec<String> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
-}
-
 pub(super) fn load_ip_filter(store: Option<&MetadataStore>) -> IpFilterSettings {
     let Some(store) = store else {
         return IpFilterSettings::default();
@@ -244,6 +239,8 @@ pub(super) fn load_download_settings(
         merge_trackers: flag("merge_trackers", d.merge_trackers),
         confirm_merge_trackers: flag("confirm_merge_trackers", d.confirm_merge_trackers),
         recheck_on_completion: flag("recheck_on_completion", d.recheck_on_completion),
+        announce_all_trackers: flag("announce_to_all_trackers", d.announce_all_trackers),
+        announce_all_tiers: flag("announce_to_all_tiers", d.announce_all_tiers),
         auto: AutoManagement {
             by_default: flag("auto_tmm_by_default", d.auto.by_default),
             manual_on_category_change: flag("manual_tmm_on_category_change", d.auto.manual_on_category_change),
@@ -288,6 +285,8 @@ pub(super) fn save_download_settings(store: &mut MetadataStore, d: &DownloadSett
     store.set_setting("merge_trackers", u8::from(d.merge_trackers))?;
     store.set_setting("confirm_merge_trackers", u8::from(d.confirm_merge_trackers))?;
     store.set_setting("recheck_on_completion", u8::from(d.recheck_on_completion))?;
+    store.set_setting("announce_to_all_trackers", u8::from(d.announce_all_trackers))?;
+    store.set_setting("announce_to_all_tiers", u8::from(d.announce_all_tiers))?;
     store.set_setting("torrent_file_size_limit_mib", d.torrent_file_size_limit_mib)?;
     store.set_setting("auto_tmm_by_default", u8::from(d.auto.by_default))?;
     store.set_setting("manual_tmm_on_category_change", u8::from(d.auto.manual_on_category_change))?;
@@ -388,7 +387,7 @@ impl Shared {
                     match crate::rss::fetch::fetch_for(crate::net::Purpose::General, url).await {
                         Ok(bytes) => {
                             let text = String::from_utf8_lossy(&bytes).into_owned();
-                            let list = parse_tracker_list(&text);
+                            let list = crate::backend::trackers::parse(&text);
                             let _ = std::fs::write(shared.config.data_dir.join(TRACKERS_FROM_URL_FILE), &text);
                             eprintln!("已更新 tracker 清單（{} 個）", list.len());
                             crate::log::log_msg(
@@ -547,6 +546,7 @@ impl LibrqbitBackend {
         };
         // 同 qBittorrent：改了副檔名或 .unwanted 設定，每個 torrent 的檔案馬上改名。
         if let Some(engine) = self.shared.engine.get() {
+            engine.session.set_announce_rules(settings.announce_rules());
             let session = Arc::clone(&engine.session);
             let disk = settings.disk_options();
             self.shared.runtime.spawn_blocking(move || session.set_disk_options(disk));
@@ -623,7 +623,7 @@ impl LibrqbitBackend {
                 store.set_setting("additional_trackers_url", auto.url.trim())
             });
             if !auto.from_url_enabled || auto.url.trim().is_empty() {
-                state.trackers_from_url.clear();
+                state.trackers_from_url = Default::default();
             }
             state.auto_trackers = auto;
         }

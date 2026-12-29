@@ -458,6 +458,9 @@ const TRACKER_COLUMNS: [Col_; 10] = [
     col("最短宣告間隔", 104.0, true),
 ];
 
+/// 沒有聯絡不是出了問題，要說明原因。
+const SPARE_TRACKER: &str = "備用：目前的 tracker 失敗時才使用";
+
 /// Tracker 狀態的圖示＋色調＋文字（不只靠顏色）。
 fn tracker_status(state: TrackerState, updating: bool) -> (Icon, IconTone, &'static str) {
     if updating {
@@ -500,7 +503,11 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
                 text_cell(c[4], count(tr.num_seeds), true),
                 text_cell(c[5], count(tr.num_leeches), true),
                 text_cell(c[6], count(tr.num_downloaded), true),
-                text_cell(c[7], if tr.message.is_empty() { String::new() } else { tr.message.clone() }, false),
+                text_cell(
+                    c[7],
+                    if t.is_spare_tracker(tr) { SPARE_TRACKER.to_string() } else { tr.message.clone() },
+                    false,
+                ),
                 text_cell(c[8], secs(tr.next_announce_secs), true),
                 text_cell(c[9], secs(tr.min_announce_secs), true),
             ];

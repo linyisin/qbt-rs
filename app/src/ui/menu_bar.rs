@@ -447,6 +447,16 @@ fn tracker_entries(app: &App) -> Vec<Entry> {
             Entry::with_icon(Icon::Close, "移除 tracker", "Delete", tr(T::Remove)),
             Entry::with_icon(Icon::Copy, "複製 tracker 網址", "Ctrl+C", tr(T::Copy)),
         ]);
+        // qBittorrent 是清單旁邊的兩個按鈕；全部都在最上面一層時不能再往上。
+        let picked = |t: &&crate::model::TrackerEntry| app.tracker_list.selected.contains(&t.url);
+        let can_go_up = t.trackers.iter().filter(picked).any(|t| t.tier > 0);
+        let up = tr(T::MoveTier { up: true }).filter(|_| can_go_up);
+        list.extend([
+            Entry::Separator,
+            Entry::with_icon(Icon::ArrowUp, "往上移一層（先使用）", "", up),
+            Entry::with_icon(Icon::ArrowDown, "往下移一層", "", tr(T::MoveTier { up: false })),
+            Entry::Separator,
+        ]);
     }
     if !t.stopped {
         if has_selection {

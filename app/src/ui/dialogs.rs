@@ -74,7 +74,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         Dialog::AddTrackers { text, list_url, downloading, .. } => frame(
             "新增 tracker",
             column![
-                label("要新增的 tracker（一行一個）"),
+                label("要新增的 tracker（一行一個；用空行分隔層級）"),
                 iced::widget::text_editor(&text.0)
                     .id(iced::widget::Id::new(DIALOG_INPUT_ID))
                     .placeholder("udp://tracker.example.org:6969/announce")
@@ -97,7 +97,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
                     .align_y(Alignment::Center)
                     .into(),
                 ),
-                note("支援 http://、https://、udp://。已經在清單裡的不會重複加入。"),
+                note("支援 http://、https://、udp://。新增的排在現有的層級之後；同一層一次只用一個，失敗時換下一個。已經在清單裡的不會重複加入。"),
             ]
             .spacing(size::SPACE_2)
             .into(),
@@ -233,6 +233,19 @@ fn advanced_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         }
         None => torrents = torrents.push(note("目前的引擎不支援這些設定。")),
     }
+    let trackers = form.downloads.as_ref().map(|d| {
+        column![
+            section_title("Tracker"),
+            check("向所有層級宣告", d.announce_all_tiers, |v| {
+                Message::Settings(SettingsMessage::Downloads(D::AnnounceAllTiers(v)))
+            }),
+            check("向同一層的所有 tracker 宣告", d.announce_all_trackers, |v| {
+                Message::Settings(SettingsMessage::Downloads(D::AnnounceAllTrackers(v)))
+            }),
+            note("預設每一層使用一個 tracker，失敗時換同一層的下一個。改了之後從下次宣告開始生效。私人 torrent 不受影響，一次只用一個。"),
+        ]
+        .spacing(size::SPACE_2)
+    });
     let confirms = column![
         section_title("確認"),
         check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::Settings(
@@ -264,7 +277,7 @@ fn advanced_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
     ]
     .spacing(size::SPACE_2);
-    column![torrents, confirms, instance, network].spacing(size::SPACE_4)
+    column![torrents].push(trackers).push(confirms).push(instance).push(network).spacing(size::SPACE_4)
 }
 
 /// 「Torrent 已經存在」（qBittorrent `GUIAddTorrentManager`）：問要不要合併新來源的 tracker；
@@ -2242,7 +2255,7 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
                     Some(Box::new(|v| Message::Settings(SettingsMessage::AutoTrackers(A::FromUrl(v)))))
                 ),
                 url,
-                note("一行一個網址。只加到之後新增的 torrent，私人 torrent 不加；網址的清單每 24 小時重新下載一次。"),
+                note("一行一個網址，用空行分隔層級。只加到之後新增的 torrent，私人 torrent 不加；網址的清單每 24 小時重新下載一次。"),
             ]
             .spacing(size::SPACE_2),
         );

@@ -373,6 +373,16 @@ impl TorrentSnapshot {
     pub fn announce_status(&self) -> AnnounceStatus {
         AnnounceStatus::from_trackers(&self.trackers)
     }
+
+    /// 還沒聯絡過，因為同一層（私人 torrent 是任何一層）已經有運作中的。
+    pub fn is_spare_tracker(&self, tracker: &TrackerEntry) -> bool {
+        tracker.state == TrackerState::NotContacted
+            && !tracker.updating
+            && self
+                .trackers
+                .iter()
+                .any(|t| t.state == TrackerState::Working && (self.is_private || t.tier == tracker.tier))
+    }
 }
 
 /// 檔案下載優先度，對應 `DownloadPriority`（數值同 libtorrent）。
@@ -535,6 +545,20 @@ mod tests {
 
         let unreachable = AnnounceStatus::from_trackers(&[tracker(TrackerState::Unreachable)]);
         assert!(unreachable.contains(AnnounceStatus::HAS_OTHER_ERROR));
+    }
+
+    #[test]
+    fn spare_trackers() {
+        use TrackerState::*;
+        let mut t = TorrentSnapshot::new(TorrentId("a".into()), "a", TorrentState::Uploading);
+        let entry = |tier, state| TrackerEntry { tier, ..tracker(state) };
+        t.trackers = vec![entry(0, Working), entry(0, NotContacted), entry(0, NotWorking), entry(1, NotContacted)];
+        let spare = |t: &TorrentSnapshot| t.trackers.iter().map(|e| t.is_spare_tracker(e)).collect::<Vec<_>>();
+        assert_eq!(spare(&t), [false, true, false, false]);
+        t.is_private = true;
+        assert_eq!(spare(&t), [false, true, false, true], "私人 torrent 一次只用一個");
+        t.trackers[1].updating = true;
+        assert!(!spare(&t)[1]);
     }
 
     #[test]

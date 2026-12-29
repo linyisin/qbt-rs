@@ -13,14 +13,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::str::FromStr;
 
+use librqbit::TrackerList;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::category_paths::{CategoryDownloadPath, CategoryPaths};
-use super::BackendError;
+use super::{trackers, BackendError};
 use crate::model::share_limits::{parent_category, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 
 /// 目前的資料庫結構版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 /// 第 1 版的結構。新資料庫也先建這一版，再依序套用 `MIGRATIONS`，兩條路徑結果一樣。
 const SCHEMA: &str = "
@@ -89,6 +90,11 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE categories ADD COLUMN download_path_mode INTEGER;
      ALTER TABLE categories ADD COLUMN download_path TEXT NOT NULL DEFAULT '';
      ALTER TABLE torrents ADD COLUMN auto_managed INTEGER NOT NULL DEFAULT 0;",
+    // 第 12 版：tracker 分層，空行分隔層級。之前不分層、每個都宣告，所以舊的清單每個自成一層；
+    // 「自動新增」的清單使用者已經用空行分過的不動。
+    "UPDATE torrents SET trackers = replace(trackers, char(10), char(10, 10));
+     UPDATE settings SET value = replace(value, char(10), char(10, 10))
+      WHERE key = 'additional_trackers' AND instr(value, char(10, 10)) = 0;",
 ];
 
 /// 一個 torrent 的 App 層資料。
@@ -139,7 +145,7 @@ pub struct TorrentMeta {
     /// 下載完成後要搬去的儲存路徑（未完成時放在另一個路徑；qBittorrent 的 download path）。
     pub move_on_finish: Option<String>,
     /// 使用者改過的 tracker 清單（librqbit 重新啟動時用 torrent 檔裡的）；`None` 表示沒改過。
-    pub trackers: Option<Vec<String>>,
+    pub trackers: Option<TrackerList>,
     /// 這個 torrent 不用 DHT／PeX／LSD（librqbit 不保存，啟動後再設定）。
     pub dht_disabled: bool,
     pub pex_disabled: bool,
@@ -334,9 +340,7 @@ impl MetadataStore {
                         },
                         last_activity: r.get(24)?,
                         move_on_finish: r.get(25)?,
-                        trackers: r
-                            .get::<_, Option<String>>(26)?
-                            .map(|text| text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()),
+                        trackers: r.get::<_, Option<String>>(26)?.map(|text| trackers::parse(&text)),
                         dht_disabled: r.get(27)?,
                         pex_disabled: r.get(28)?,
                         lsd_disabled: r.get(29)?,
@@ -417,7 +421,7 @@ impl MetadataStore {
                 meta.share_limits.action.to_code(),
                 meta.last_activity,
                 meta.move_on_finish,
-                meta.trackers.as_ref().map(|list| list.join("\n")),
+                meta.trackers.as_ref().map(trackers::to_text),
                 meta.dht_disabled,
                 meta.pex_disabled,
                 meta.lsd_disabled,
@@ -702,10 +706,9 @@ mod tests {
             last_activity: Some(1_763_000_100),
             move_on_finish: Some("/資料/完成".into()),
             auto_managed: true,
-            trackers: Some(vec![
-                "udp://tracker.example.org:6969/announce".into(),
-                "https://t.example.net/announce".into(),
-            ]),
+            trackers: Some(trackers::parse(
+                "udp://tracker.example.org:6969/announce\n\n\nhttps://t.example.net/announce",
+            )),
             dht_disabled: true,
             pex_disabled: false,
             lsd_disabled: true,
@@ -885,6 +888,36 @@ mod tests {
         // 再開一次：已經是新版，不能重複執行 ALTER TABLE。
         assert!(MetadataStore::open(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 分層之前每個 tracker 都宣告：舊的清單升級後每個自成一層，行為不變。
+    #[test]
+    fn old_tracker_lists_get_a_tier_each() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for step in &MIGRATIONS[..10] {
+            conn.execute_batch(step).unwrap();
+        }
+        let old = "http://a/x\nhttp://b/x\nhttp://c/x";
+        conn.execute("INSERT INTO torrents (info_hash, trackers) VALUES (?1, ?2), ('b', NULL)", params![HASH, old])
+            .unwrap();
+        let mut store = MetadataStore { conn };
+        store.set_setting("additional_trackers", old).unwrap();
+        store.set_setting("banned_ips", "1.1.1.1\n2.2.2.2").unwrap();
+        store.conn.execute_batch(MIGRATIONS[10]).unwrap();
+        let all = store.load_all().unwrap();
+        let tiers: Vec<u32> = all[HASH].trackers.as_ref().unwrap().iter().map(|t| t.tier).collect();
+        assert_eq!(tiers, [0, 1, 2]);
+        assert_eq!(all["b"].trackers, None);
+        let added: String = store.setting("additional_trackers").unwrap();
+        assert_eq!(trackers::parse(&added), *all[HASH].trackers.as_ref().unwrap());
+        assert_eq!(store.setting::<String>("banned_ips").unwrap(), "1.1.1.1\n2.2.2.2", "別的設定不動");
+
+        // 使用者自己用空行分過層的「自動新增」清單照原樣。
+        store.set_setting("additional_trackers", "http://a/x\nhttp://b/x\n\nhttp://c/x").unwrap();
+        store.conn.execute_batch(MIGRATIONS[10]).unwrap();
+        let added: String = store.setting("additional_trackers").unwrap();
+        assert_eq!(trackers::parse(&added).next_tier(), 2);
     }
 
     #[test]
