@@ -513,7 +513,9 @@ impl LibrqbitBackend {
                 let session = Arc::clone(&engine.session);
                 let shared = Arc::clone(&self.shared);
                 let key = hash.to_string();
+                let removing = super::add::Removing::start(&self.shared);
                 self.shared.spawn(async move {
+                    let _removing = removing;
                     let result = session.delete(TorrentIdOrHash::Hash(id), delete_files).await;
                     let mut state = shared.lock();
                     state.pending_ops.remove(&key);

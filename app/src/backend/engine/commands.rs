@@ -536,7 +536,9 @@ impl LibrqbitBackend {
             let hash = hash_of(&id)?;
             let session = Arc::clone(&engine.session);
             let shared = Arc::clone(&self.shared);
+            let removing = super::add::Removing::start(&self.shared);
             self.shared.spawn(async move {
+                let _removing = removing;
                 let deleted = session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
                     BackendError::new(
                         "無法移除這個 torrent",

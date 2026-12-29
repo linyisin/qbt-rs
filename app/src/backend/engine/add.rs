@@ -58,6 +58,26 @@ impl Drop for Adding {
     }
 }
 
+/// 一個還沒做完的移除；做完（不管成功或失敗）時自動扣掉。
+///
+/// torrent 一開始移除就從清單消失，但續傳檔、資料檔與資料庫的內容之後才刪。這段時間重新加入同一個
+/// torrent 的話，新的那份會被一起刪掉，所以新增都要先等移除做完。
+pub(super) struct Removing(Arc<Shared>);
+
+impl Removing {
+    /// 要在送出移除的當下呼叫（不是等背景工作開始），接著送出的新增才看得到。
+    pub(super) fn start(shared: &Arc<Shared>) -> Removing {
+        shared.removing.send_modify(|n| *n += 1);
+        Removing(Arc::clone(shared))
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        self.0.removing.send_modify(|n| *n -= 1);
+    }
+}
+
 impl Shared {
     /// 新增 torrent。引擎還在啟動時先排隊，啟動完成後再加入（例如命令列帶進來的 torrent）。
     pub(super) fn add(self: &Arc<Self>, request: AddRequest) -> Result<(), BackendError> {
@@ -157,6 +177,8 @@ impl Shared {
         let adding = Adding::start(self);
         self.spawn(async move {
             let _adding = adding;
+            // `shared` 還在，所以不會因為沒有傳送端而失敗。
+            let _ = shared.removing.subscribe().wait_for(|n| *n == 0).await;
             let response = session.add_torrent(add, Some(options)).await.map_err(|e| {
                 let detail = format!("{e:#}");
                 if detail.contains("no known way to resolve peers") {

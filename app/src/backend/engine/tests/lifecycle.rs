@@ -4,7 +4,7 @@
 use super::*;
 
 /// 不用檔案就能加入的 torrent：`files` 個 1 KiB 的檔案，內容不存在（檢查後是 0%）。
-fn made_up_torrent(name: &str, files: usize, trackers: usize) -> Vec<u8> {
+pub(super) fn made_up_torrent(name: &str, files: usize, trackers: usize) -> Vec<u8> {
     let length = files * 1024;
     let mut out = b"d13:announce-listl".to_vec();
     for t in 0..trackers {
