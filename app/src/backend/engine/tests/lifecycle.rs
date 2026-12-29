@@ -68,6 +68,7 @@ fn many_torrents_cost() {
             .execute(Command::Add(AddRequest {
                 source,
                 save_path: String::new(),
+                auto_managed: None,
                 category: String::new(),
                 tags: vec![],
                 stopped: true,
@@ -190,6 +191,7 @@ fn seeds_a_local_torrent_without_network() {
     let bad = backend.execute(Command::Add(AddRequest {
         source: AddSource::Url("不是連結".into()),
         save_path: String::new(),
+        auto_managed: None,
         category: String::new(),
         tags: vec![],
         stopped: false,
@@ -205,6 +207,7 @@ fn seeds_a_local_torrent_without_network() {
         .execute(Command::Add(AddRequest {
             source: AddSource::File(torrent_path.display().to_string()),
             save_path: download_dir.display().to_string(),
+            auto_managed: None,
             category: "測試/引擎".into(),
             tags: vec!["整合測試".into()],
             stopped: false,
@@ -401,6 +404,7 @@ fn queue_limits_which_torrents_run() {
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(path.display().to_string()),
                 save_path: String::new(),
+                auto_managed: None,
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
@@ -505,6 +509,7 @@ fn share_limits_act_like_qbittorrent() {
             .execute(Command::Add(AddRequest {
                 source: AddSource::File(path.display().to_string()),
                 save_path: download_dir.display().to_string(),
+                auto_managed: None,
                 category: String::new(),
                 tags: vec![],
                 stopped: false,
@@ -661,6 +666,7 @@ fn v2_only_torrent_is_checked_and_shows_its_hash() {
         backend.execute(Command::Add(AddRequest {
             source: AddSource::File(path.display().to_string()),
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,

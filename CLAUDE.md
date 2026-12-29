@@ -72,6 +72,7 @@ qbt-rs/
 - 種子裡的名稱要變成路徑時，一律經過 fork 的 `FileIteratorName::to_pathbuf()` 或 `os_file_name()`：Windows 上 `D:x` 接到資料夾後面會變成別的磁碟。
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
 - 下載的資料經過 fork 的 `piece_writer.rs`：邊收邊算雜湊，累積到 1 MiB 或 piece 完成才寫，不讀回來檢查（2026-12-29）。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
+- 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
 - 不要新增定期寫入硬碟的東西；真的需要時，沒有變動就不寫，間隔以分鐘計。
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 

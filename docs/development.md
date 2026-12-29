@@ -46,6 +46,7 @@
 | 對話框的開啟、送出、取消 | `app/dialogs.rs`（每個對話框一個 `submit_*`） |
 | 設定頁的欄位與儲存 | `app/settings_form.rs`（`SettingsForm::change`、每一組設定一個 `submit_*`） |
 | 路徑欄位的「瀏覽…」 | `app/pickers.rs`；在畫面上用 `ui/dialogs.rs` 的 `browse()` 包住輸入框 |
+| 儲存路徑怎麼決定（分類、自動管理） | `backend/category_paths.rs`（只算路徑）；搬檔在 `backend/engine/moves.rs` |
 | 快捷鍵與鍵盤選單／列表選取 | `app/keys.rs`／`app/selection.rs` |
 | 視窗、通知區域、鎖定、結束 | `app/desktop.rs` |
 | 每秒取資料、側欄數量、排序 | `app/data.rs` |

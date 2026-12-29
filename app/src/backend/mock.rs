@@ -18,6 +18,7 @@ use crate::model::{
     MAX_RATIO,
 };
 
+use super::category_paths::{self, CategoryPaths, Effect, PathRules};
 use super::{
     AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, ConnectionSettings,
     Delta, DownloadSettings, EncryptionMode, IpFilterSettings, PeerProtocol, PreviewFile, PreviewFuture, QueueSettings,
@@ -112,6 +113,25 @@ struct MockTorrent {
 }
 
 impl MockTorrent {
+    fn apply(&mut self, effect: Effect, rules: &PathRules) {
+        match effect {
+            Effect::Nothing => {}
+            Effect::BecomesManual => self.snap.auto_managed = false,
+            Effect::Relocates => self.relocate(rules),
+        }
+    }
+
+    /// 搬到分類決定的位置（示範：過幾秒才搬完）。
+    fn relocate(&mut self, rules: &PathRules) {
+        let location = rules.location(&self.snap.category, self.snap.progress >= 1.0);
+        let waits = location.when_finished.is_some();
+        self.snap.download_path = if waits { location.now.display().to_string() } else { String::new() };
+        let target = location.when_finished.unwrap_or(location.now).display().to_string();
+        if self.snap.save_path != target {
+            self.moving = Some((5, target));
+        }
+    }
+
     fn finished(&self) -> bool {
         self.snap.has_metadata && self.snap.wanted_size > 0 && self.snap.completed_size >= self.snap.wanted_size
     }
@@ -206,6 +226,7 @@ struct Inner {
     upload_slots: UploadSlots,
     /// 每個分類自己的分享限制。
     category_limits: std::collections::HashMap<String, ShareLimits>,
+    category_paths: std::collections::HashMap<String, CategoryPaths>,
     /// 連線設定：只保存、顯示在設定頁。
     connection: ConnectionSettings,
     connection_limits: ConnectionLimits,
@@ -395,6 +416,7 @@ impl Inner {
             share_limits: ShareLimits::GLOBAL_DEFAULT,
             upload_slots: UploadSlots::default(),
             category_limits: Default::default(),
+            category_paths: Default::default(),
             connection: ConnectionSettings { port: Some(51413), ..ConnectionSettings::default() },
             connection_limits: ConnectionLimits::default(),
             auto_trackers: AutoTrackers::default(),
@@ -900,6 +922,32 @@ impl Inner {
         }
     }
 
+    fn path_rules(&self) -> PathRules {
+        PathRules::new(&self.downloads, &self.category_paths)
+    }
+
+    /// 換分類；自動管理的照設定改成手動或搬過去（同真實後端）。
+    fn change_category(&mut self, ids: &[TorrentId], category: &str) {
+        let rules = self.path_rules();
+        let manual_instead = self.downloads.auto.manual_on_category_change;
+        self.modify(ids, |t| {
+            let effect = category_paths::effect(t.snap.auto_managed, t.snap.category != category, manual_instead);
+            t.snap.category = category.to_string();
+            t.apply(effect, &rules);
+        });
+    }
+
+    /// 路徑的設定改變了：受影響的改成手動或搬過去。
+    fn paths_changed(&mut self, before: &PathRules, manual_instead: bool) {
+        let after = self.path_rules();
+        let effect = |t: &MockTorrent| {
+            category_paths::effect(t.snap.auto_managed, before.moves(&after, &t.snap.category), manual_instead)
+        };
+        let ids: Vec<TorrentId> =
+            self.torrents.iter().filter(|t| effect(t) != Effect::Nothing).map(|t| t.snap.id.clone()).collect();
+        self.modify(&ids, |t| t.apply(effect(t), &after));
+    }
+
     /// 對一批 torrent 做修改，並把它們標記為已變動。
     fn modify(&mut self, ids: &[TorrentId], mut change: impl FnMut(&mut MockTorrent)) {
         self.revision += 1;
@@ -955,7 +1003,12 @@ impl Inner {
         torrent.snap.name = name;
         torrent.snap.category = request.category;
         torrent.snap.tags = request.tags.into_iter().collect();
-        if !request.save_path.trim().is_empty() {
+        torrent.snap.auto_managed =
+            request.auto_managed.unwrap_or(request.save_path.trim().is_empty() && self.downloads.auto.by_default);
+        if torrent.snap.auto_managed {
+            let location = self.path_rules().location(&torrent.snap.category, false);
+            torrent.snap.save_path = location.when_finished.unwrap_or(location.now).display().to_string();
+        } else if !request.save_path.trim().is_empty() {
             torrent.snap.save_path = request.save_path.trim().to_string();
         }
         torrent.snap.added_on = Some(self.now);
@@ -1329,6 +1382,10 @@ impl TorrentBackend for MockBackend {
         Some(self.lock().category_limits.clone())
     }
 
+    fn category_paths(&self) -> std::collections::HashMap<String, CategoryPaths> {
+        self.lock().category_paths.clone()
+    }
+
     fn peer_protocol(&self) -> Option<PeerProtocol> {
         Some(self.lock().peer_protocol)
     }
@@ -1401,7 +1458,31 @@ impl TorrentBackend for MockBackend {
                 if !category.is_empty() && inner.categories.insert(category.clone()) {
                     inner.labels_changed_at = inner.revision + 1;
                 }
-                inner.modify(&ids, |t| t.snap.category = category.clone());
+                inner.change_category(&ids, &category);
+            }
+            Command::SetCategoryPaths { category, paths } => {
+                let paths = category_paths::checked(paths)?;
+                let before = inner.path_rules();
+                inner.revision += 1;
+                for name in crate::backend::store::with_parents(&category) {
+                    if inner.categories.insert(name) {
+                        inner.labels_changed_at = inner.revision;
+                    }
+                }
+                inner.category_paths.insert(category, paths);
+                let manual_instead = inner.downloads.auto.manual_on_category_path_change;
+                inner.paths_changed(&before, manual_instead);
+            }
+            Command::SetAutoManaged { ids, enabled } => {
+                let rules = inner.path_rules();
+                inner.modify(&ids, |t| {
+                    if t.snap.auto_managed != enabled {
+                        t.snap.auto_managed = enabled;
+                        if enabled {
+                            t.relocate(&rules);
+                        }
+                    }
+                });
             }
             Command::AddTags { ids, tags } => {
                 for tag in &tags {
@@ -1426,7 +1507,10 @@ impl TorrentBackend for MockBackend {
                 if save_path.is_empty() {
                     return Err(BackendError::new("沒有指定新的儲存位置", "請輸入要搬移到的資料夾路徑"));
                 }
-                inner.modify(&ids, |t| t.moving = Some((5, save_path.clone())));
+                inner.modify(&ids, |t| {
+                    t.snap.auto_managed = false;
+                    t.moving = Some((5, save_path.clone()));
+                });
             }
             Command::SetDownloadLimit { ids, limit } => inner.modify(&ids, |t| t.snap.download_limit = limit),
             Command::SetUploadLimit { ids, limit } => inner.modify(&ids, |t| t.snap.upload_limit = limit),
@@ -1515,7 +1599,8 @@ impl TorrentBackend for MockBackend {
                 let parent = share_limits::parent_category(&name).to_string();
                 let ids: Vec<TorrentId> =
                     inner.torrents.iter().filter(|t| inside(&t.snap.category)).map(|t| t.snap.id.clone()).collect();
-                inner.modify(&ids, |t| t.snap.category = parent.clone());
+                inner.change_category(&ids, &parent);
+                inner.category_paths.retain(|c, _| !inside(c));
                 inner.refresh_ratio_limits();
             }
             Command::CreateTag(name) => {
@@ -1566,6 +1651,7 @@ impl TorrentBackend for MockBackend {
                     ));
                 }
                 inner.modify(&ids, |t| {
+                    t.snap.auto_managed = false;
                     t.snap.save_path = save_path.trim().to_string();
                     t.snap.download_path = match &download_path {
                         Some(dp) if t.snap.progress < 1.0 => dp.trim().to_string(),
@@ -1626,7 +1712,10 @@ impl TorrentBackend for MockBackend {
             }
             Command::SetDownloadSettings(settings) => {
                 inner.revision += 1;
+                let before = inner.path_rules();
                 inner.downloads = settings;
+                let manual_instead = inner.downloads.auto.manual_on_default_path_change;
+                inner.paths_changed(&before, manual_instead);
             }
             Command::SetSpeedSettings(speed) => {
                 inner.revision += 1;
@@ -1865,6 +1954,7 @@ mod tests {
             .execute(Command::Add(AddRequest {
                 source: AddSource::Url("magnet:?xt=urn:btih:abc&dn=測試+檔案".into()),
                 save_path: String::new(),
+                auto_managed: None,
                 category: "書籍".into(),
                 tags: vec![],
                 stopped: false,
@@ -1893,6 +1983,7 @@ mod tests {
         let request = |source| AddRequest {
             source,
             save_path: String::new(),
+            auto_managed: None,
             category: String::new(),
             tags: vec![],
             stopped: false,

@@ -14,6 +14,8 @@ use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
     SettingsMessage, SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
 };
+use crate::app::{CategoryPathsChange, CategoryPathsForm, DownloadPathMode};
+use crate::backend::category_paths::AutoManagement;
 use crate::backend::{ContentLayout, EncryptionMode, PeerProtocol, StopCondition, TorrentPreview};
 use crate::format::{self, UnitSystem};
 use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
@@ -48,8 +50,8 @@ pub fn view_with_pick_error<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a,
 
 pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
     match dialog {
-        Dialog::AddLink(form) => add(form, true, app.settings.units),
-        Dialog::AddFile(form) => add(form, false, app.settings.units),
+        Dialog::AddLink(form) => add(app, form, true),
+        Dialog::AddFile(form) => add(app, form, false),
         Dialog::ConfirmRemove { ids, delete_files } => {
             let names: Vec<&str> = ids.iter().filter_map(|id| app.torrent(id)).map(|t| t.name.as_str()).collect();
             confirm_remove(names, *delete_files)
@@ -163,8 +165,9 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
         }
         Dialog::Settings(form) => settings(app, form),
         Dialog::ShareLimits { ids, form } => share_limits_dialog(app, ids, form),
-        Dialog::TorrentOptions(form) => torrent_options_dialog(form),
-        Dialog::Category { name, editing, form } => category_dialog(app, name, *editing, form),
+        Dialog::TorrentOptions(form) => torrent_options_dialog(app, form),
+        Dialog::Category { name, editing, paths, form } => category_dialog(app, name, *editing, paths, form),
+        Dialog::ConfirmAutoManaged { ids } => confirm_auto_managed(app, ids),
         Dialog::About => about(app),
         Dialog::Statistics => statistics(app),
         Dialog::AutoActionConfirm { action, remaining, dont_show_again, .. } => auto_action_confirm(*action, *remaining, *dont_show_again),
@@ -371,6 +374,13 @@ fn prompt_field(kind: crate::app::PromptKind, value: &str) -> Element<'_, Messag
     browse(field, true, Pick::new(title, PickWhat::Folder, value, Message::DialogValue))
 }
 
+/// 很高的對話框內容：高度有上限、可以捲動，視窗矮的時候也看得到底下的按鈕。
+fn tall_content<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    // 右邊留給捲軸，不然會壓到欄位和按鈕。
+    let content = container(content).padding(iced::Padding { right: size::SPACE_4, ..iced::Padding::ZERO });
+    container(scrollable(content).height(Length::Shrink).style(theme::scrollbar)).max_height(SETTINGS_MAX_HEIGHT).into()
+}
+
 /// 欄位名稱＋輸入框。`first` 的輸入框開啟時自動取得焦點。
 fn input<'a>(
     placeholder: &'a str,
@@ -456,7 +466,8 @@ const ADD_DIALOG_WIDTH: f32 = 640.0;
 /// 檔案清單最多佔多高，超過就捲動。
 const FILE_LIST_MAX_HEIGHT: f32 = 240.0;
 
-fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
+fn add<'a>(app: &'a App, form: &'a AddForm, link: bool) -> Element<'a, Message> {
+    let units = app.settings.units;
     let example = crate::platform::example_path("下載/example.torrent");
     let (title, source_name, placeholder) = if link {
         ("新增 torrent 連結", "磁力連結或 .torrent 網址", "magnet:?xt=urn:btih:…")
@@ -491,16 +502,15 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
                 }
             ),
             files_section(form, has_source, units),
+            labeled(
+                "Torrent 管理",
+                segment(vec![
+                    ("手動", !form.auto_managed, Message::DialogAutoManaged(false)),
+                    ("自動（路徑由分類決定）", form.auto_managed, Message::DialogAutoManaged(true)),
+                ]),
+            ),
             row![
-                container(labeled(
-                    "儲存到",
-                    browse(
-                        input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false),
-                        true,
-                        Pick::new("選擇儲存的資料夾", PickWhat::Folder, &form.save_path, Message::DialogSavePath)
-                    )
-                ))
-                .width(Length::FillPortion(2)),
+                container(labeled("儲存到", add_save_path(app, form))).width(Length::FillPortion(2)),
                 container(labeled("分類", input("不分類", &form.category, Message::DialogCategory, false)))
                     .width(Length::FillPortion(1)),
             ]
@@ -538,6 +548,68 @@ fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
         ],
         ADD_DIALOG_WIDTH,
     )
+}
+
+/// 新增對話框的「儲存到」：自動管理時顯示分類決定的路徑，不能改。
+fn add_save_path<'a>(app: &'a App, form: &'a AddForm) -> Element<'a, Message> {
+    if let Some(rules) = app.backend.path_rules().filter(|_| form.auto_managed) {
+        let path = rules.save_path(form.category.trim().trim_matches('/')).display().to_string();
+        return browse(locked_field(&path), false, Pick::new("", PickWhat::Folder, "", Message::DialogSavePath));
+    }
+    browse(
+        input("預設下載資料夾", &form.save_path, Message::DialogSavePath, false),
+        true,
+        Pick::new("選擇儲存的資料夾", PickWhat::Folder, &form.save_path, Message::DialogSavePath),
+    )
+}
+
+/// 只顯示、不能改的輸入框。
+fn locked_field<'a>(value: &str) -> Element<'a, Message> {
+    text_input("", value)
+        .font(theme::FONT_UI)
+        .size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::text_field)
+        .into()
+}
+
+/// 開啟自動管理前確認（qBittorrent `TransferListWidget::setSelectedAutoTMMEnabled`），並說明會搬到哪裡。
+fn confirm_auto_managed<'a>(app: &'a App, ids: &[TorrentId]) -> Element<'a, Message> {
+    let rules = app.backend.path_rules();
+    let mut content =
+        column![body("自動管理的 torrent 由分類決定儲存路徑，之後換分類也會跟著搬。")].spacing(size::SPACE_2);
+    let moving: Vec<_> = ids
+        .iter()
+        .filter_map(|id| app.torrent(id))
+        .filter(|t| !t.auto_managed)
+        .filter_map(|t| {
+            let target = rules.as_ref()?.save_path(&t.category);
+            (target != std::path::Path::new(&t.save_path)).then_some((t, target))
+        })
+        .collect();
+    content = match moving.as_slice() {
+        [] => content.push(note("這些 torrent 已經在分類決定的位置，檔案不用搬。")),
+        [(t, target)] => content
+            .push(body(format!("「{}」會搬到：", t.name)))
+            .push(body(target.display().to_string()).font(theme::FONT_UI_MEDIUM)),
+        many => content.push(body(format!("有 {} 個 torrent 的檔案會搬到各自分類的位置。", many.len()))),
+    };
+    frame(
+        "開啟自動 torrent 管理",
+        content.into(),
+        vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("開啟", Some(Message::DialogSubmit))],
+    )
+}
+
+/// 會影響已經有的 torrent 時的提醒：圖示＋文字。
+fn path_warning<'a>(text: String) -> Element<'a, Message> {
+    row![
+        icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Stalled)),
+        small(text).style(theme::status_text(StatusGroup::Stalled)),
+    ]
+    .spacing(size::SPACE_1)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// 「要下載的檔案」區塊：依讀取狀態顯示按鈕、讀取中、錯誤或勾選清單。
@@ -892,7 +964,7 @@ fn share_limits_dialog<'a>(app: &'a App, ids: &'a [TorrentId], form: &'a ShareLi
 
 /// 「Torrent 選項」（qBittorrent `TorrentOptionsDialog`）：儲存位置、分類、速率限制、分享限制、
 /// DHT／PeX／LSD、下載順序。選取的 torrent 不一致的欄位留空，核取方塊標「不一致」。
-fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, Message> {
+fn torrent_options_dialog<'a>(app: &'a App, form: &'a crate::app::TorrentOptionsForm) -> Element<'a, Message> {
     use crate::app::TorrentOptionsChange as T;
     fn msg(change: T) -> Message {
         Message::TorrentOptions(change)
@@ -923,6 +995,22 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
                 enabled.then(|| Box::new(move |b| msg(on(b))) as Box<dyn Fn(bool) -> Message>),
             )
         };
+    // 自動管理時顯示分類決定的路徑（分類不一致時不知道是哪一個），不能改；不一致時也不能改。
+    let manual = v.auto_managed == Some(false);
+    let (save_path, use_download_path, download_path) = match app.backend.path_rules() {
+        Some(rules) if v.auto_managed == Some(true) => {
+            let category = v.category.trim();
+            if form.category_mixed && category.is_empty() {
+                (String::new(), None, String::new())
+            } else {
+                let download = rules.download_path(category);
+                let shown = download.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                (rules.save_path(category).display().to_string(), Some(download.is_some()), shown)
+            }
+        }
+        _ => (v.save_path.clone(), v.use_download_path, v.download_path.clone()),
+    };
+    let own_download_path = manual && v.use_download_path == Some(true);
     let mixed = "不一致";
     let mut other = column![
         section_title("其他"),
@@ -950,27 +1038,28 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
     let content = column![
         column![
             section_title("儲存位置"),
+            tri("自動 torrent 管理（路徑由分類決定）", v.auto_managed, true, T::AutoManaged),
             labeled(
                 "儲存到",
                 browse(
                     field(
-                        if v.save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" },
-                        &v.save_path,
-                        true,
+                        if save_path.is_empty() { "選取的 torrent 儲存在不同的地方" } else { "" },
+                        &save_path,
+                        manual,
                         true,
                         T::SavePath,
                         false
                     ),
-                    true,
+                    manual,
                     Pick::new("選擇儲存的資料夾", PickWhat::Folder, &v.save_path, |p| msg(T::SavePath(p)))
                 )
             ),
-            tri("未完成的 torrent 放在另一個路徑", v.use_download_path, true, T::UseDownloadPath),
+            tri("未完成的 torrent 放在另一個路徑", use_download_path, manual, T::UseDownloadPath),
             row![
                 space().width(Length::Fixed(size::SPACE_6)),
                 browse(
-                    field("", &v.download_path, v.use_download_path == Some(true), false, T::DownloadPath, false),
-                    v.use_download_path == Some(true),
+                    field("", &download_path, own_download_path, false, T::DownloadPath, false),
+                    own_download_path,
                     Pick::new("選擇未完成的資料夾", PickWhat::Folder, &v.download_path, |p| msg(
                         T::DownloadPath(p)
                     ))
@@ -1005,23 +1094,89 @@ fn torrent_options_dialog(form: &crate::app::TorrentOptionsForm) -> Element<'_, 
     .spacing(size::SPACE_4);
     frame_sized(
         "Torrent 選項",
-        // 右邊留給捲軸，不然會壓到欄位和按鈕。
-        // 高度有上限，視窗矮的時候也看得到底下的按鈕。
-        container(
-            scrollable(container(content).padding(iced::Padding { right: size::SPACE_4, ..iced::Padding::ZERO }))
-                .height(Length::Shrink)
-                .style(theme::scrollbar),
-        )
-        .max_height(SETTINGS_MAX_HEIGHT)
-        .into(),
+        tall_content(content.into()),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         size::SHARE_DIALOG_WIDTH + size::SPACE_4,
     )
 }
 
+/// 分類對話框的路徑：欄位、算出來的結果，以及對已經有的 torrent 的影響。
+fn category_paths_section<'a>(
+    app: &'a App,
+    name: &'a str,
+    editing: bool,
+    form: &'a CategoryPathsForm,
+) -> Element<'a, Message> {
+    use CategoryPathsChange as P;
+    let msg = Message::CategoryPaths;
+    let rules = app.backend.path_rules().map(|r| r.with_category(name, form.paths()));
+    let (save_path, download_path) = match &rules {
+        Some(r) if !name.is_empty() => (r.save_path(name), r.download_path(name)),
+        _ => Default::default(),
+    };
+    let field = |placeholder: String, value: &str, enabled: bool, on: fn(String) -> P| {
+        let mut input = text_input(&placeholder, value)
+            .on_submit(Message::DialogSubmit)
+            .font(theme::FONT_UI)
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .style(theme::text_field);
+        if enabled {
+            input = input.on_input(move |v| msg(on(v)));
+        }
+        let title = "選擇分類的資料夾";
+        browse(input, enabled, Pick::new(title, PickWhat::Folder, value, move |p| msg(on(p))))
+    };
+    let mode = |caption, m| (caption, form.download == m, msg(P::Download(m)));
+    let own = form.download == DownloadPathMode::Yes;
+    let mut section = column![
+        labeled("儲存路徑", field(save_path.display().to_string(), &form.save_path, true, P::SavePath)),
+        labeled(
+            "未完成的 torrent 放在另一個路徑",
+            segment(vec![
+                mode("預設", DownloadPathMode::Default),
+                mode("使用", DownloadPathMode::Yes),
+                mode("不使用", DownloadPathMode::No),
+            ])
+        ),
+    ]
+    .spacing(size::SPACE_2);
+    if own {
+        let shown = download_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        section = section.push(field(shown, &form.download_path, true, P::DownloadPath));
+    }
+    if let Err(e) = crate::backend::category_paths::checked(form.paths()) {
+        section = section.push(
+            row![
+                icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Error)),
+                small(e.message()).style(theme::status_text(StatusGroup::Error)),
+            ]
+            .spacing(size::SPACE_1)
+            .align_y(Alignment::Center),
+        );
+    } else if !name.is_empty() {
+        let mut text = format!("會存到「{}」", save_path.display());
+        if let Some(download_path) = &download_path {
+            text += &format!("，下載完之前放在「{}」", download_path.display());
+        }
+        section = section.push(note(text + "。自動管理的 torrent 才會用分類的路徑。"));
+    }
+    let policy = app.backend.download_settings().map(|d| d.auto.manual_on_category_path_change).unwrap_or(true);
+    if let Some(warning) = rules.filter(|_| editing).and_then(|r| app.path_change_warning(&r, policy)) {
+        section = section.push(path_warning(warning));
+    }
+    section.into()
+}
+
 /// 新增或編輯分類（qBittorrent `TorrentCategoryDialog`）：名稱（編輯時不能改）與分享限制。
 /// 「預設」用父分類的設定，沒有父分類時用設定頁的（`resetShareLimitsWidgetDefaults`）。
-fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a ShareLimitsForm) -> Element<'a, Message> {
+fn category_dialog<'a>(
+    app: &'a App,
+    name: &'a str,
+    editing: bool,
+    paths: &'a CategoryPathsForm,
+    form: &'a ShareLimitsForm,
+) -> Element<'a, Message> {
     // 編輯時名稱不能改：直接顯示文字（停用的輸入框對比太低，看起來像提示文字）。
     let name_field: Element<'a, Message> = if editing {
         body(name).into()
@@ -1043,6 +1198,7 @@ fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a Sha
     let parent = parent_category(name.trim());
     let mut content = column![
         labeled("名稱", name_field),
+        category_paths_section(app, name.trim(), editing, paths),
         container(small("分享限制").font(theme::FONT_UI_MEDIUM).style(theme::text_secondary))
             .padding(iced::Padding { top: size::SPACE_2, ..iced::Padding::ZERO }),
     ]
@@ -1058,19 +1214,19 @@ fn category_dialog<'a>(app: &'a App, name: &'a str, editing: bool, form: &'a Sha
     }
     frame_sized(
         if editing { "編輯分類" } else { "新增分類" },
-        content.into(),
+        tall_content(content.into()),
         vec![
             secondary_button("取消", Some(Message::CloseDialog)),
             primary_button(if editing { "儲存" } else { "新增" }, Some(Message::DialogSubmit)),
         ],
-        size::SHARE_DIALOG_WIDTH,
+        size::SHARE_DIALOG_WIDTH + size::SPACE_4,
     )
 }
 
 fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     let content: Col<'a, Message> = match form.page {
         SettingsPage::Behavior => behavior_page(app, form),
-        SettingsPage::Downloads => downloads_page(form),
+        SettingsPage::Downloads => downloads_page(app, form),
         SettingsPage::Connection => connection_page(app, form),
         SettingsPage::Speed => speed_page(form),
         SettingsPage::BitTorrent => bittorrent_page(form),
@@ -1295,8 +1451,58 @@ fn content_layout_hint(layout: ContentLayout) -> &'static str {
     }
 }
 
+/// 「儲存管理」（qBittorrent「選項 → 下載 → 儲存管理」）：自動 torrent 管理的預設與變更時的處理。
+fn auto_section<'a>(auto: AutoManagement) -> Element<'a, Message> {
+    use crate::app::DownloadsChange as D;
+    let msg = |auto| Message::Settings(SettingsMessage::Downloads(D::Auto(auto)));
+    let either = |title: &'static str, manual: bool, relocate: &'static str, set: fn(&mut AutoManagement, bool)| {
+        let with = |value| {
+            let mut next = auto;
+            set(&mut next, value);
+            msg(next)
+        };
+        labeled(title, segment(vec![(relocate, !manual, with(false)), ("改成手動，檔案不動", manual, with(true))]))
+    };
+    column![
+        section_title("儲存管理"),
+        labeled(
+            "新 torrent 的管理方式",
+            segment(vec![
+                ("手動", !auto.by_default, msg(AutoManagement { by_default: false, ..auto })),
+                ("自動（路徑由分類決定）", auto.by_default, msg(AutoManagement { by_default: true, ..auto })),
+            ])
+        ),
+        either(
+            "自動管理的 torrent 換分類時",
+            auto.manual_on_category_change,
+            "搬到新分類的位置",
+            |a, v| { a.manual_on_category_change = v }
+        ),
+        either(
+            "預設儲存或未完成的路徑改變時",
+            auto.manual_on_default_path_change,
+            "搬移受影響的 torrent",
+            |a, v| { a.manual_on_default_path_change = v }
+        ),
+        either(
+            "分類的路徑改變時",
+            auto.manual_on_category_path_change,
+            "搬移受影響的 torrent",
+            |a, v| { a.manual_on_category_path_change = v }
+        ),
+        check_box(
+            "手動管理的 torrent 新增時也用分類的路徑",
+            auto.category_paths_in_manual,
+            Some(Box::new(move |v| msg(AutoManagement { category_paths_in_manual: v, ..auto })))
+        ),
+        note("只有自動管理的 torrent 會因為這些設定搬移；手動管理的檔案永遠留在原處。"),
+    ]
+    .spacing(size::SPACE_2)
+    .into()
+}
+
 /// 下載（qBittorrent「選項 → 下載」的一部分）：新增 torrent 時的行為、儲存位置、排除的檔名、外部程式。
-fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
+fn downloads_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     use crate::app::DownloadsChange as D;
     use crate::backend::TorrentFileDelete;
     let Some(f) = &form.downloads else {
@@ -1326,6 +1532,10 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         row![space().width(Length::Fixed(size::SPACE_6)), e].into()
     };
     let deleting = f.delete_torrent_file != TorrentFileDelete::Never;
+    let path_changes = app.path_change_warning(
+        &crate::backend::category_paths::PathRules::new(&f.to_settings(), &app.backend.category_paths()),
+        f.auto.manual_on_default_path_change,
+    );
 
     let mut adding = column![
         section_title("新增 torrent 時"),
@@ -1411,7 +1621,9 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
             )),
             note("下載完成後自動搬到儲存路徑。新增對話框裡沒有另外選資料夾時，使用預設儲存路徑。"),
         ]
+        .push(path_changes.map(path_warning))
         .spacing(size::SPACE_2),
+        auto_section(f.auto),
         watched_folders(&f.watched_folders),
         mail_section(f),
         column![

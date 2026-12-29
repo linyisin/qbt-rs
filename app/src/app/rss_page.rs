@@ -245,6 +245,7 @@ impl App {
             let request = AddRequest {
                 source: AddSource::Url(add.url),
                 save_path: add.save_path,
+                auto_managed: None,
                 category: add.category,
                 tags: Vec::new(),
                 stopped: add.add_stopped.unwrap_or(false),

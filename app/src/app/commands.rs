@@ -251,6 +251,9 @@ impl App {
                     value: current.to_string(),
                 });
             }
+            // 同 qBittorrent `setSelectedAutoTMMEnabled`：開啟時檔案可能會搬走，先確認。
+            Action::SetAutoManaged(true) => return self.open_dialog(Dialog::ConfirmAutoManaged { ids }),
+            Action::SetAutoManaged(false) => self.run(Command::SetAutoManaged { ids, enabled: false }),
             Action::SetSequential(enabled) => self.run(Command::SetSequential { ids, enabled }),
             Action::SetFirstLastPiece(enabled) => self.run(Command::SetFirstLastPiece { ids, enabled }),
             Action::SetSuperSeeding(enabled) => self.run(Command::SetSuperSeeding { ids, enabled }),
@@ -332,14 +335,21 @@ impl App {
                 };
                 let name = if parent.is_empty() { "新分類".to_string() } else { format!("{parent}/新分類") };
                 let form = ShareLimitsForm::from_limits(&Default::default());
-                return self.open_dialog(Dialog::Category { name, editing: false, form });
+                return self.open_dialog(Dialog::Category {
+                    name,
+                    editing: false,
+                    paths: CategoryPathsForm::default(),
+                    form,
+                });
             }
             CategoryCommand::Edit => {
                 if let Some(name) = current {
                     let own =
                         self.backend.category_share_limits().and_then(|m| m.get(&name).copied()).unwrap_or_default();
                     let form = ShareLimitsForm::from_limits(&own);
-                    return self.open_dialog(Dialog::Category { name, editing: true, form });
+                    let paths = self.backend.category_paths().get(&name).cloned().unwrap_or_default();
+                    let paths = CategoryPathsForm::from_paths(&paths);
+                    return self.open_dialog(Dialog::Category { name, editing: true, paths, form });
                 }
             }
             CategoryCommand::Remove => {

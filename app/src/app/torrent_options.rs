@@ -21,6 +21,8 @@ use super::ShareLimitsForm;
 /// 可以改的值。`None`（或空字串）表示選取的 torrent 不一致。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TorrentOptionsValues {
+    /// 自動 torrent 管理：路徑由分類決定。
+    pub auto_managed: Option<bool>,
     pub save_path: String,
     pub use_download_path: Option<bool>,
     pub download_path: String,
@@ -50,6 +52,7 @@ pub struct TorrentOptionsForm {
 
 #[derive(Clone, Debug)]
 pub enum TorrentOptionsChange {
+    AutoManaged(bool),
     SavePath(String),
     UseDownloadPath(bool),
     DownloadPath(String),
@@ -98,6 +101,7 @@ impl App {
         let category = same(torrents.iter().map(|t| t.category.clone()));
         let share = same(torrents.iter().map(|t| t.share_limits)).unwrap_or_default();
         let values = TorrentOptionsValues {
+            auto_managed: same(torrents.iter().map(|t| t.auto_managed)),
             save_path,
             use_download_path: same(torrents.iter().map(|t| !t.download_path.is_empty())),
             download_path: download_path.unwrap_or_default(),
@@ -125,6 +129,7 @@ impl App {
         let Some(Dialog::TorrentOptions(form)) = &mut self.dialog else { return };
         let v = &mut form.current;
         match change {
+            TorrentOptionsChange::AutoManaged(b) => v.auto_managed = Some(b),
             TorrentOptionsChange::SavePath(s) => v.save_path = s,
             TorrentOptionsChange::UseDownloadPath(b) => v.use_download_path = Some(b),
             TorrentOptionsChange::DownloadPath(s) => v.download_path = s,
@@ -150,9 +155,11 @@ impl App {
         } else {
             None
         };
-        let location_changed = cur.save_path.trim() != init.save_path.trim()
-            || cur.use_download_path != init.use_download_path
-            || (cur.use_download_path == Some(true) && cur.download_path.trim() != init.download_path.trim());
+        // 全部都是手動管理才能改路徑（同 qBittorrent）。
+        let location_changed = cur.auto_managed == Some(false)
+            && (cur.save_path.trim() != init.save_path.trim()
+                || cur.use_download_path != init.use_download_path
+                || (cur.use_download_path == Some(true) && cur.download_path.trim() != init.download_path.trim()));
         if location_changed && cur.save_path.trim().is_empty() {
             return Err(BackendError::new(
                 "沒有填儲存位置",
@@ -166,6 +173,9 @@ impl App {
             ));
         }
 
+        if let Some(enabled) = cur.auto_managed.filter(|_| cur.auto_managed != init.auto_managed) {
+            self.backend.execute(Command::SetAutoManaged { ids: ids.clone(), enabled })?;
+        }
         if location_changed {
             match cur.use_download_path {
                 Some(use_it) => {

@@ -21,6 +21,7 @@ mod add;
 mod commands;
 mod config;
 mod errors;
+mod moves;
 mod refresh;
 mod session;
 mod settings;
@@ -44,14 +45,15 @@ use librqbit::{
     SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 
+use super::category_paths::CategoryPaths;
 use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
 use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
-    AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits, ConnectionSettings,
-    Delta, DoneFuture, DownloadSettings, EncryptionMode, IpFilterSettings, MergeTrackers, PeerProtocol, PreviewFile,
-    PreviewFuture, ProxyKind, ProxySettings, Revision, ScheduleDays, SpeedSchedule, SpeedSettings, Statistics,
-    TorrentBackend, TorrentFileDelete, TorrentPreview, UploadSlots,
+    valid_file_name, AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits,
+    ConnectionSettings, Delta, DoneFuture, DownloadSettings, EncryptionMode, IpFilterSettings, MergeTrackers,
+    PeerProtocol, PreviewFile, PreviewFuture, ProxyKind, ProxySettings, Revision, ScheduleDays, SpeedSchedule,
+    SpeedSettings, Statistics, TorrentBackend, TorrentFileDelete, TorrentPreview, UploadSlots,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode, ShareStatus};
@@ -186,6 +188,7 @@ impl LibrqbitBackend {
             .unwrap_or_default();
         // 這次啟動實際用的：命令列的 --no-upnp／--no-dht／--no-lsd 優先。
         let net = effective_connection(&config, &connection);
+        let category_paths = store.as_ref().and_then(|s| s.category_paths().ok()).unwrap_or_default();
         let category_limits = store.as_ref().and_then(|s| s.category_share_limits().ok()).unwrap_or_default();
         let peer_protocol = store
             .as_ref()
@@ -221,6 +224,8 @@ impl LibrqbitBackend {
             share_limits,
             upload_slots,
             category_limits,
+            category_paths,
+            moves: HashMap::new(),
             connection,
             connection_limits,
             auto_trackers,
@@ -681,6 +686,10 @@ impl TorrentBackend for LibrqbitBackend {
 
     fn category_share_limits(&self) -> Option<HashMap<String, ShareLimits>> {
         Some(self.shared.lock().category_limits.clone())
+    }
+
+    fn category_paths(&self) -> HashMap<String, CategoryPaths> {
+        self.shared.lock().category_paths.clone()
     }
 
     fn preview(&self, source: AddSource) -> PreviewFuture {

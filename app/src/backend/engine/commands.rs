@@ -3,40 +3,6 @@
 
 use super::*;
 
-/// 能當檔名的名稱（qBittorrent `Utils::Fs::toValidFileName`，pad 是「_」）：連續的保留字元換成一個
-/// 「_」；空字串、「.」、「..」換成「_」。Windows 另外去掉結尾的點與空白。
-pub(super) fn valid_file_name(name: &str) -> String {
-    let name = name.trim();
-    if name.is_empty() || name == "." || name == ".." {
-        return "_".into();
-    }
-    let reserved = |c: char| {
-        (c as u32) < 32
-            || c as u32 == 127
-            || c == '/'
-            || (cfg!(windows) && matches!(c, '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
-            || (cfg!(target_os = "macos") && c == ':')
-    };
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        if reserved(c) {
-            if !out.ends_with('_') {
-                out.push('_');
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    if cfg!(windows) {
-        out = out.trim_end_matches(['.', ' ']).to_string();
-    }
-    if out.is_empty() {
-        "_".into()
-    } else {
-        out
-    }
-}
-
 /// 「名稱.torrent」；已經有了就是「名稱 (1).torrent」「名稱 (2).torrent」…（同 qBittorrent）。
 pub(super) fn unique_torrent_path(folder: &std::path::Path, name: &str) -> PathBuf {
     let mut path = folder.join(format!("{name}.torrent"));
@@ -372,6 +338,11 @@ impl LibrqbitBackend {
             Command::QueueDown(ids) => self.move_queue(&ids, QueueMove::Down),
             Command::QueueBottom(ids) => self.move_queue(&ids, QueueMove::Bottom),
             Command::SetGlobalShareLimits(limits) => self.set_global_share_limits(limits),
+            Command::SetCategoryPaths { category, paths } => self.set_category_paths(&category, paths),
+            Command::SetAutoManaged { ids, enabled } => {
+                self.set_auto_managed(&ids, enabled);
+                Ok(())
+            }
             Command::SetCategoryShareLimits { category, limits } => self.set_category_share_limits(category, limits),
             Command::SetConnectionSettings(settings) => self.set_connection_settings(settings),
             Command::SetDownloadSettings(settings) => self.set_download_settings(settings),
@@ -586,11 +557,7 @@ impl LibrqbitBackend {
         let category = category.trim().trim_matches('/').to_string();
         let mut state = self.shared.lock();
         for id in &ids {
-            let hash = id.as_str().to_string();
-            if let Some(meta) = state.meta.get_mut(&hash) {
-                meta.category = category.clone();
-                state.save_meta(&hash);
-            }
+            state.change_category(id.as_str(), &category);
         }
         state.reload_labels();
         Ok(())
@@ -599,13 +566,19 @@ impl LibrqbitBackend {
     pub(super) fn remove_category(&self, name: String) -> Result<(), BackendError> {
         let mut state = self.shared.lock();
         let prefix = format!("{name}/");
-        // 同 qBittorrent `removeCategory`：這個分類與子分類的 torrent 改到父分類。
+        // 同 qBittorrent `removeCategory`：這個分類與子分類的 torrent 改到父分類（自動管理的照「換分類」
+        // 的設定處理）。
         let parent = share_limits::parent_category(&name).to_string();
-        for meta in state.meta.values_mut() {
-            if meta.category == name || meta.category.starts_with(&prefix) {
-                meta.category = parent.clone();
-            }
+        let inside: Vec<String> = state
+            .meta
+            .iter()
+            .filter(|(_, m)| m.category == name || m.category.starts_with(&prefix))
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        for hash in inside {
+            state.change_category(&hash, &parent);
         }
+        state.category_paths.retain(|c, _| c != &name && !c.starts_with(&prefix));
         state.category_limits.retain(|c, _| c != &name && !c.starts_with(&prefix));
         state.persist(|store| store.remove_category(&name));
         state.reload_labels();
@@ -674,13 +647,14 @@ impl LibrqbitBackend {
             };
             {
                 let mut state = self.shared.lock();
+                state.make_manual(&hash);
                 if let Some(meta) = state.meta.get_mut(&hash) {
                     meta.move_on_finish = move_on_finish;
                 }
                 state.save_meta(&hash);
             }
             if std::path::Path::new(&target) != handle.save_path() {
-                self.run_command(Command::Move { ids: vec![id], save_path: target })?;
+                self.move_now(&id, PathBuf::from(target))?;
             }
         }
         Ok(())
@@ -745,51 +719,6 @@ impl LibrqbitBackend {
                 "有些 .torrent 檔匯出失敗",
                 "詳細原因請看執行紀錄；可以換一個資料夾再試一次",
             ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn move_torrents(&self, ids: Vec<TorrentId>, save_path: String) -> Result<(), BackendError> {
-        let target = PathBuf::from(save_path.trim());
-        if save_path.trim().is_empty() || !target.is_absolute() {
-            return Err(BackendError::new("搬移的目的地要是完整的資料夾路徑", super::errors::folder_hint()));
-        }
-        for id in &ids {
-            let (engine, handle) = self.handle(id)?;
-            let session = Arc::clone(&engine.session);
-            let target = target.clone();
-            let name = handle.name().unwrap_or_default();
-            self.shared.spawn(async move {
-                let shown = target.display().to_string();
-                session
-                    .move_storage(&handle, target)
-                    .await
-                    .map(|()| {
-                        crate::log::log_msg(
-                            format!("已搬移 torrent「{name}」到「{shown}」"),
-                            crate::log::MsgType::Normal,
-                        );
-                    })
-                    .map_err(|e| {
-                        let detail = format!("{e:#}");
-                        if detail.contains("destination file already exists") {
-                            BackendError::new(
-                                "目的地已經有同名的檔案，沒有搬移任何檔案",
-                                "請換一個資料夾，或先把那些檔案移走",
-                            )
-                        } else if detail.contains("being checked") {
-                            BackendError::new("這個 torrent 正在檢查中，不能搬移", "請等檢查完成後再搬移")
-                        } else if detail.contains("already being moved") {
-                            BackendError::new("這個 torrent 正在搬移中", "請等目前的搬移完成")
-                        } else {
-                            BackendError::new(
-                                "無法搬移檔案，已經搬過去的檔案都搬回原處了",
-                                "請確認目的地資料夾可以寫入、空間足夠，再試一次",
-                            )
-                        }
-                        .with_detail(detail)
-                    })
-            });
         }
         Ok(())
     }

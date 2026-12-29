@@ -147,7 +147,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **多選**：選取的 torrent 值都一樣的欄位才預先填，不一樣的留空、核取方塊標「（不一致）」；按「確定」時只套用改過的欄位（同 qBittorrent `m_initialValues`）。私人 torrent 不能改 DHT／PeX／LSD。
   - **位置**：新指令一次設定儲存路徑與未完成的路徑：還沒下載完而且有另一個路徑的放在那裡、完成後搬到儲存路徑（qBittorrent `adjustStorageLocation`），其他的搬到儲存路徑。
   - **DHT／PeX／LSD**：fork 的 `Session::set_peer_discovery`（開關放在 `PeerSources`），執行中也生效：停用時 DHT／LSD 的查詢在下一個使用者出現時結束、PeX 的訊息不再處理；恢復時另外開始查詢。設定存在 SQLite（資料庫第 10 版），重新啟動後再套用。
-  - **和 qBittorrent 不同**：沒有「自動 torrent 管理」（qbt-rs 的分類沒有儲存路徑）；速率限制是輸入框，沒有滑桿。
+  - **和 qBittorrent 不同**：速率限制是輸入框，沒有滑桿。
   - **測試**：fork 的 PeX 端對端測試加上「只對這個 torrent 停用」；`PeerSources` 的開關；引擎整合（停用 DHT／PeX 存進快照、已下載完的直接搬到儲存路徑、相對路徑錯誤）；App 的不一致欄位、只套用改過的、位置的檢查、選單項目。DHT 與 LSD 在這台沒有測試環境，沒有端對端測試。截圖確認過深淺色主題。
 - [x] **內容配置與停止條件**（2026-11-27；對照 qBittorrent `TorrentContentLayout`、`Torrent::StopCondition`）：新增對話框多了「內容配置」與「停止條件」，預設值在「設定 → 下載」。
   - **內容配置**：原始（多檔案的 torrent 放在以它命名的資料夾）、建立子資料夾（單一檔案的也放進資料夾，名稱是檔名去掉副檔名，同 qBittorrent `addRootFolder`）、不建立子資料夾（多檔案的直接放在儲存路徑）。fork 新增 `AddTorrentOptions::content_layout`；`ManagedTorrent::content_root` 從實際的位置判斷 torrent 自己的資料夾，所以儲存路徑的顯示與「搬移儲存位置」在三種配置下都正確，重新啟動後也是。
@@ -300,6 +300,25 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **存檔**：Linux 的對話框不會補副檔名，由程式補上；補上之後的檔案已經存在時不覆蓋，請使用者重選。
   - 順便修正版面：「Torrent 選項」的捲軸壓到欄位、視窗矮的時候看不到「確定」；設定視窗底下多出一塊空白。
   - **測試**：選好、取消、開不起來、對話框已經換掉、多個檔案、選好就匯出；起始資料夾與副檔名。COSMIC（Wayland）上實際開啟過；**沒有實測**：在對話框裡用滑鼠選檔、Windows 與 macOS 的對話框。
+- **分類的路徑與自動 torrent 管理（2026-12-29）**：對照 qBittorrent `sessionimpl.cpp`、`torrentimpl.cpp`、`categoryoptions.cpp`。
+  - **分類的路徑**：儲存路徑留空是「上層分類的路徑／分類名稱」，相對路徑接在預設儲存路徑後面（不能用「..」跑到外面），也可以填完整路徑。「未完成的 torrent 放在另一個路徑」可以選預設（跟著上層或設定）、使用、不使用。存在資料庫（第 11 版）。
+  - **自動管理**：右鍵選單、Torrent 選項、新增對話框都可以切換；開啟前會說明檔案要搬去哪裡。
+  - **什麼時候會搬檔**（預設值同 qBittorrent）：
+
+    | 操作 | 手動管理 | 自動管理 |
+    |---|---|---|
+    | 開啟自動管理 | 搬到分類的位置 | — |
+    | 關閉自動管理 | — | 不搬 |
+    | 換分類、移除分類 | 不搬 | 搬（可以改成「改成手動」） |
+    | 改分類的路徑 | 不搬 | 改成手動、不搬（可以改成搬） |
+    | 改預設或未完成的路徑 | 不搬 | 路徑會變的改成手動、不搬（可以改成搬） |
+    | 使用者指定位置 | 搬 | 改成手動並搬 |
+    | 下載完成 | 有另一個路徑時搬到儲存路徑 | 同左 |
+    | 重新啟動 | 不搬 | 不搬 |
+
+  - **做法**：`backend/category_paths.rs` 只算路徑；`backend/engine/moves.rs` 每次輪詢時才開始搬，正在檢查或搬移的先等，目的地又變了就搬完再搬一次。目的地有同名的檔案時不覆蓋、不搬，並說明原因。
+  - **和 qBittorrent 不同**：改路徑時只處理算出來的位置真的會變的 torrent，包含子分類（qBittorrent 只看分類填的是不是絕對路徑，也不處理子分類）；開關「未完成的 torrent 放在另一個路徑」也照同一個選項決定（qBittorrent 一律搬）。還沒下載完、放在另一個路徑的 torrent 用「搬移儲存位置」時只改完成後要去的地方（同 qBittorrent `setSavePath`；以前會把未完成的檔案搬過去，完成後又搬回原本的儲存路徑）。
+  - **測試**：路徑規則與受影響範圍的表；真的引擎與真的檔案的 6 個整合測試，每一步都檢查檔案實際在哪裡而且只有一份；介面流程。**沒有實測**：跨磁碟搬移很大的檔案。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。

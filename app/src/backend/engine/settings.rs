@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::backend::category_paths::AutoManagement;
 
 /// 佇列設定存在 settings 表；上限用 -1 表示不限制（同 qBittorrent）。
 pub(super) fn load_queue_settings(store: Option<&MetadataStore>) -> QueueSettings {
@@ -243,6 +244,19 @@ pub(super) fn load_download_settings(
         merge_trackers: flag("merge_trackers", d.merge_trackers),
         confirm_merge_trackers: flag("confirm_merge_trackers", d.confirm_merge_trackers),
         recheck_on_completion: flag("recheck_on_completion", d.recheck_on_completion),
+        auto: AutoManagement {
+            by_default: flag("auto_tmm_by_default", d.auto.by_default),
+            manual_on_category_change: flag("manual_tmm_on_category_change", d.auto.manual_on_category_change),
+            manual_on_default_path_change: flag(
+                "manual_tmm_on_default_path_change",
+                d.auto.manual_on_default_path_change,
+            ),
+            manual_on_category_path_change: flag(
+                "manual_tmm_on_category_path_change",
+                d.auto.manual_on_category_path_change,
+            ),
+            category_paths_in_manual: flag("category_paths_in_manual", d.auto.category_paths_in_manual),
+        },
         torrent_file_size_limit_mib: store
             .setting::<u64>("torrent_file_size_limit_mib")
             .filter(|&v| v > 0)
@@ -275,6 +289,11 @@ pub(super) fn save_download_settings(store: &mut MetadataStore, d: &DownloadSett
     store.set_setting("confirm_merge_trackers", u8::from(d.confirm_merge_trackers))?;
     store.set_setting("recheck_on_completion", u8::from(d.recheck_on_completion))?;
     store.set_setting("torrent_file_size_limit_mib", d.torrent_file_size_limit_mib)?;
+    store.set_setting("auto_tmm_by_default", u8::from(d.auto.by_default))?;
+    store.set_setting("manual_tmm_on_category_change", u8::from(d.auto.manual_on_category_change))?;
+    store.set_setting("manual_tmm_on_default_path_change", u8::from(d.auto.manual_on_default_path_change))?;
+    store.set_setting("manual_tmm_on_category_path_change", u8::from(d.auto.manual_on_category_path_change))?;
+    store.set_setting("category_paths_in_manual", u8::from(d.auto.category_paths_in_manual))?;
     let m = &d.mail;
     store.set_setting("mail_enabled", u8::from(m.enabled))?;
     store.set_setting("mail_sender", &m.sender)?;
@@ -534,7 +553,10 @@ impl LibrqbitBackend {
         }
         let mut state = self.shared.lock();
         state.persist(|store| save_download_settings(store, &settings));
+        let before = state.path_rules();
         state.downloads = settings;
+        let manual_instead = state.downloads.auto.manual_on_default_path_change;
+        state.paths_changed(&before, manual_instead);
         Ok(())
     }
 
