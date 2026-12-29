@@ -164,6 +164,15 @@ pub async fn fetch_definition(url: String) -> Result<String, String> {
     get(&url).await.map(|body| String::from_utf8_lossy(&body).into_owned())
 }
 
+/// 寫入只有自己能讀的檔案。
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
+}
+
 /// 匯入設定檔：讀本機檔案。
 pub fn read_definition(path: &Path) -> Result<String, String> {
     let size = std::fs::metadata(path).map_err(|_| "讀不到這個檔案，請確認路徑")?.len();
@@ -189,12 +198,13 @@ async fn fetch_torrent(url: &str) -> Result<Fetched, String> {
             continue;
         }
         let body = read(response).await?;
-        // .torrent 檔是 bencode 的字典。
-        if !(body.starts_with(b"d") && body.ends_with(b"e")) {
+        // .torrent 檔是 bencode 的字典：d 後面接第一個鍵的長度。
+        if !matches!(body[..], [b'd', b'0'..=b'9', ..]) {
             return Err("網站給的不是 .torrent 檔，可能要先登入".into());
         }
         let path = std::env::temp_dir().join(format!("qbt-rs-{}.torrent", uuid::Uuid::new_v4()));
-        std::fs::write(&path, body).map_err(|e| format!("無法寫入暫存檔（{e}）"))?;
+        // 私人 tracker 的 .torrent 裡有個人的通行碼。
+        write_private(&path, &body).map_err(|e| format!("無法寫入暫存檔（{e}）"))?;
         return Ok(Fetched::File(path));
     }
     Err("網站一直轉址".into())
@@ -421,12 +431,8 @@ impl SearchEngine {
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(file.parent().unwrap_or(dir))?;
             let tmp = file.with_extension("json.tmp");
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            // 裡面有 API 金鑰：只有自己能讀。
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            std::io::Write::write_all(&mut options.open(&tmp)?, &serde_json::to_vec_pretty(&value)?)?;
+            // 裡面有 API 金鑰。
+            write_private(&tmp, &serde_json::to_vec_pretty(&value)?)?;
             std::fs::rename(&tmp, &file)
         };
         write().map_err(|e| format!("無法儲存搜尋來源（{e}），請確認資料資料夾可以寫入"))

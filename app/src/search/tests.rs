@@ -108,6 +108,11 @@ async fn searches_all_sources_and_reports_failures() {
     // 說明頁裡的連結、轉址到磁力連結，都能下載。
     let Fetched::File(path) = engine.download_task(&results[0]).await.unwrap() else { panic!() };
     assert_eq!(std::fs::read(&path).unwrap(), b"d4:infod4:name1:aee");
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(&path).unwrap().permissions();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600, "可能有私人 tracker 的通行碼");
+    }
     let _ = std::fs::remove_file(path);
     let magnet = engine.download_task(&results[1]).await.unwrap();
     assert_eq!(magnet, Fetched::Magnet("magnet:?xt=urn:btih:abc".into()));

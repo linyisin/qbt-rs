@@ -178,8 +178,11 @@ fn shared_client(purpose: Purpose, timeout: Duration, redirects: bool) -> reqwes
     {
         return client.clone();
     }
-    let mut builder =
-        reqwest::Client::builder().user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION"))).timeout(timeout);
+    let mut builder = reqwest::Client::builder()
+        .user_agent(concat!("qbt-rs/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        // 轉址時不告訴下一個網站原本的網址：裡面可能有 API 金鑰或私人 feed 的通行碼。
+        .referer(false);
     if let Some(url) = &proxy {
         builder = with_proxy(builder, url);
     }
