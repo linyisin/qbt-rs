@@ -508,8 +508,10 @@ impl LibrqbitBackend {
             let session = Arc::clone(&engine.session);
             let shared = Arc::clone(&self.shared);
             let removing = super::add::Removing::start(&self.shared);
+            self.shared.lock().leaving.insert(id.as_str().to_string());
             self.shared.spawn(async move {
                 let _removing = removing;
+                shared.moves_done(id.as_str()).await;
                 let deleted = session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
                     BackendError::new(
                         "無法移除這個 torrent",
@@ -518,6 +520,7 @@ impl LibrqbitBackend {
                     .with_detail(format!("{e:#}"))
                 });
                 if deleted.is_err() && session.get(TorrentIdOrHash::Hash(hash)).is_some() {
+                    Shared::left(&mut shared.lock(), id.as_str(), false);
                     return deleted;
                 }
                 // torrent 已經不在清單裡了（可能只是檔案刪不掉）：App 層的資料也一起移除。
@@ -533,7 +536,7 @@ impl LibrqbitBackend {
                     crate::log::MsgType::Normal,
                 );
                 state.meta.remove(&key);
-                state.moves.remove(&key);
+                Shared::left(&mut state, &key, true);
                 state.persist(|store| store.remove(&key));
                 deleted
             });

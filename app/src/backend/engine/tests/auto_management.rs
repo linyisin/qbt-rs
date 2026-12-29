@@ -5,7 +5,6 @@
 
 use super::*;
 use crate::backend::category_paths::{AutoManagement, CategoryDownloadPath, CategoryPaths};
-use crate::model::TorrentState;
 
 struct Fixture {
     backend: Option<LibrqbitBackend>,
@@ -94,6 +93,13 @@ impl Fixture {
             stop_condition: None,
             merge_trackers: MergeTrackers::Auto,
         }));
+        // 還沒做完的移除會先做完才加入；一直輪詢（介面也是），清單裡的舊的不算。
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.backend().shared.lock().adding > 0 {
+            assert!(Instant::now() < deadline, "等太久：加入");
+            self.torrent();
+            std::thread::yield_now();
+        }
         self.settled().id
     }
 
@@ -106,10 +112,17 @@ impl Fixture {
     /// 等到檢查完，也沒有等著搬或正在搬的。
     fn settled(&self) -> TorrentSnapshot {
         wait_for("檢查與搬移都做完", 30, || {
-            // 先看有沒有等著搬的，再讀狀態：反過來的話，中間剛好搬完就會讀到搬之前的狀態。
-            let waiting = !self.backend().shared.lock().moves.is_empty();
-            let t = self.torrent()?;
-            (!waiting && t.state != TorrentState::Moving && !t.state.is_checking()).then_some(t)
+            // 看引擎的狀態：停止的 torrent 在檢查時，快照顯示的是「停止」。
+            let ready = || {
+                let id = self.torrent()?.id;
+                let waiting = !self.backend().shared.lock().moves.is_empty();
+                let (_, handle) = self.backend().handle(&id).ok()?;
+                let checking = matches!(handle.stats().state, TorrentStatsState::Initializing { .. });
+                (!waiting && !checking && !handle.is_moving()).then_some(())
+            };
+            ready()?;
+            // 準備好之後再讀一次，才是最新的內容。
+            self.torrent()
         })
     }
 
@@ -370,8 +383,26 @@ fn a_waiting_move_does_not_outlive_its_torrent() {
     // 輪詢之間：開啟自動管理（還沒開始搬）就移除，保留檔案。
     f.run(Command::SetAutoManaged { ids: vec![id.clone()], enabled: true });
     f.run(Command::Remove { ids: vec![id], delete_files: false });
+    // 移除還沒做完就輪詢（`add` 裡面）：不能這時候才開始搬。
     f.add("影片", Some(false), &f.text("自己選的"));
     assert_eq!(f.now(), at("自己選的", false));
+    assert_eq!(f.torrent().unwrap().progress, 1.0, "原來的資料還在");
+}
+
+/// 正在搬的時候移除（保留檔案）：搬完才移除，檔案只在新的位置，馬上重新加入也找得到。
+#[test]
+fn removing_waits_for_a_running_move() {
+    let f = Fixture::new("auto-remove-moving");
+    f.put_content("下載");
+    let id = f.add("影片", Some(false), "");
+    f.run(Command::SetAutoManaged { ids: vec![id.clone()], enabled: true });
+    f.torrent();
+    f.run(Command::Remove { ids: vec![id], delete_files: false });
+    f.add("影片", Some(true), "");
+    assert_eq!(f.now(), at("下載/影片", true));
+    assert_eq!(f.torrent().unwrap().progress, 1.0, "原來的資料還在");
+    let state = f.backend().shared.lock();
+    assert!(state.leaving.is_empty() && state.moves.is_empty());
 }
 
 /// 換分類之後、還沒處理就下載完成：搬到新分類的位置。

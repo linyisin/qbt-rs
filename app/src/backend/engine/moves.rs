@@ -203,7 +203,12 @@ impl LibrqbitBackend {
 
     /// 開始可以搬的（每次輪詢）。
     pub(super) fn start_moves(&self, engine: &Engine, state: &mut State, items: &[Item]) {
-        let waiting: Vec<String> = state.moves.iter().filter(|(_, m)| !m.running).map(|(h, _)| h.clone()).collect();
+        let waiting: Vec<String> = state
+            .moves
+            .iter()
+            .filter(|(hash, m)| !m.running && !state.leaving.contains(*hash))
+            .map(|(hash, _)| hash.clone())
+            .collect();
         for hash in waiting {
             let Some(item) = items.iter().find(|i| i.hash == hash) else {
                 // 已經移除了。
@@ -270,6 +275,22 @@ impl LibrqbitBackend {
 }
 
 impl Shared {
+    /// 移除之前：不再開始搬，正在搬的等它搬完（同 qBittorrent）。邊搬邊移除的話，檔案會散在兩個地方，
+    /// 馬上重新加入的 torrent 也會找不到資料。`State::leaving` 要在送出移除的當下就先記好。
+    pub(super) async fn moves_done(&self, hash: &str) {
+        while self.lock().moves.get(hash).is_some_and(|m| m.running) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// 移除做完了，或失敗了（`removed` 是 false：等著搬的之後繼續）。
+    pub(super) fn left(state: &mut State, hash: &str, removed: bool) {
+        state.leaving.remove(hash);
+        if removed {
+            state.moves.remove(hash);
+        }
+    }
+
     /// 搬完了（或失敗了）。
     fn move_ended(
         &self,

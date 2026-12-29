@@ -488,11 +488,14 @@ impl LibrqbitBackend {
                 let shared = Arc::clone(&self.shared);
                 let key = hash.to_string();
                 let removing = super::add::Removing::start(&self.shared);
+                state.leaving.insert(hash.to_string());
                 self.shared.spawn(async move {
                     let _removing = removing;
+                    shared.moves_done(&key).await;
                     let result = session.delete(TorrentIdOrHash::Hash(id), delete_files).await;
                     let mut state = shared.lock();
                     state.pending_ops.remove(&key);
+                    Shared::left(&mut state, &key, result.is_ok());
                     result.map_err(|e| {
                         BackendError::new(
                             "達到分享限制，但無法移除 torrent",
@@ -501,7 +504,6 @@ impl LibrqbitBackend {
                         .with_detail(format!("{e:#}"))
                     })?;
                     state.meta.remove(&key);
-                    state.moves.remove(&key);
                     state.persist(|store| store.remove(&key));
                     Ok(())
                 });

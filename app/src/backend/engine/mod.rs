@@ -226,6 +226,7 @@ impl LibrqbitBackend {
             category_limits,
             category_paths,
             moves: HashMap::new(),
+            leaving: HashSet::new(),
             connection,
             connection_limits,
             auto_trackers,

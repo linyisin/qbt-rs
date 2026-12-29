@@ -316,9 +316,9 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
     | 下載完成 | 有另一個路徑時搬到儲存路徑 | 同左 |
     | 重新啟動 | 不搬 | 不搬 |
 
-  - **做法**：`backend/category_paths.rs` 只算路徑；`backend/engine/moves.rs` 每次輪詢時才開始搬（使用者指定位置的也是，以前正在檢查時會被拒絕），正在檢查或搬移的先等，目的地又變了就搬完再搬一次。目的地有同名的檔案時不覆蓋、不搬，並說明原因。
+  - **做法**：`backend/category_paths.rs` 只算路徑；`backend/engine/moves.rs` 每次輪詢時才開始搬（使用者指定位置的也是，以前正在檢查時會被拒絕），正在檢查或搬移的先等，目的地又變了就搬完再搬一次。移除 torrent 時不再開始搬，正在搬的等搬完才移除。目的地有同名的檔案時不覆蓋、不搬，並說明原因。
   - **和 qBittorrent 不同**：改路徑時只處理算出來的位置真的會變的 torrent，包含子分類（qBittorrent 只看分類填的是不是絕對路徑，也不處理子分類）；開關「未完成的 torrent 放在另一個路徑」也照同一個選項決定（qBittorrent 一律搬）。還沒下載完、放在另一個路徑的 torrent 用「搬移儲存位置」時只改完成後要去的地方（同 qBittorrent `setSavePath`；以前會把未完成的檔案搬過去，完成後又搬回原本的儲存路徑）。
-  - **測試**：路徑規則與受影響範圍的表；真的引擎與真的檔案的 8 個整合測試，每一步都檢查檔案實際在哪裡而且只有一份；介面流程。**沒有實測**：跨磁碟搬移很大的檔案。
+  - **測試**：路徑規則與受影響範圍的表；真的引擎與真的檔案的 9 個整合測試，每一步都檢查檔案實際在哪裡而且只有一份；介面流程。**沒有實測**：跨磁碟搬移很大的檔案。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
