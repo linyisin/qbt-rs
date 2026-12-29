@@ -397,6 +397,31 @@ struct StaticInfo {
     info_hash_v2: Option<String>,
 }
 
+/// 一個 torrent 這次執行期間的資料（不存檔）；torrent 移除時整筆丟掉。
+#[derive(Default)]
+struct Runtime {
+    /// librqbit 的編號。變了表示同一個 torrent 移除後又加回來，其他欄位要重來。
+    engine_id: Option<usize>,
+    info: Option<StaticInfo>,
+    /// 已經把資料庫裡的 HTTP 來源、tracker 清單、停用的 DHT／PeX／LSD 設定給引擎（librqbit 不保存）。
+    lists_applied: bool,
+    /// 已經把資料庫裡的檔案優先度設定給引擎（同上；要等有 metadata）。
+    priorities_applied: bool,
+    /// 停止條件是「檔案檢查完成時」，還在等第一次檢查完。
+    stop_after_check: bool,
+    /// 上次檢查之後下載過（qBittorrent `TorrentImpl::m_unchecked`：檢查中時清掉、下載中時設定）；
+    /// 「完成時重新檢查」只檢查這些。
+    unchecked: bool,
+    /// 已經寫進記錄的引擎錯誤（同一個錯誤只寫一次）。
+    logged_error: Option<String>,
+    /// 平滑速率（見 `rate.rs`：librqbit 自己的只平均 0.5 秒）。
+    rates: Rates,
+    /// librqbit 每次開始（暫停後恢復也算）計數都從 0 開始；記下上次看到的 (下載, 上傳)，差額累加到
+    /// `TorrentMeta::total_*`（跨重新啟動）與 `session_transfer`（這次執行）。
+    transfer_seen: (u64, u64),
+    session_transfer: (u64, u64),
+}
+
 /// 速率限制：一般與替代兩組，0 表示不限制。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Limits {
@@ -422,7 +447,7 @@ struct State {
     meta: HashMap<String, TorrentMeta>,
     categories: Vec<String>,
     tags: Vec<String>,
-    info: HashMap<String, StaticInfo>,
+    runtime: HashMap<String, Runtime>,
     snapshots: HashMap<String, (TorrentSnapshot, Revision)>,
     removed: Vec<(Revision, TorrentId)>,
     revision: Revision,
@@ -435,11 +460,6 @@ struct State {
     /// 每個 peer 上次的累計量，用來算速率：(torrent, 位址) → (下載, 上傳, 時間)。
     peer_counters: HashMap<(String, String), (u64, u64, Instant)>,
     limits: Limits,
-    /// 已經寫進記錄的引擎錯誤（同一個錯誤只寫一次）。
-    logged_errors: HashSet<(String, String)>,
-    /// 上次檢查之後下載過的 torrent（qBittorrent `TorrentImpl::m_unchecked`：檢查中時清掉、下載中時
-    /// 設定）；「完成時重新檢查」只檢查這些。
-    unchecked: HashSet<String>,
     /// 引擎啟動完成前收到的新增要求。
     pending_adds: Vec<AddRequest>,
     queue: QueueSettings,
@@ -468,30 +488,17 @@ struct State {
     category_limits: HashMap<String, ShareLimits>,
     /// 排程送出、還沒完成的開始／停止（避免重複送出）。
     pending_ops: HashSet<String>,
-    /// 已經把資料庫裡的檔案優先度設定給引擎的 torrent（librqbit 不保存優先度，啟動後要設定一次）。
-    priorities_applied: HashSet<String>,
-    /// 每個 torrent 與整個 session 的平滑速率（見 `rate.rs`：librqbit 自己的只平均 0.5 秒）。
-    rates: HashMap<String, Rates>,
+    /// 整個 session 的平滑速率。
     session_rates: Rates,
     /// 儲存的連線協定（下次啟動才生效；這次執行用的是啟動時讀到的值）。
     peer_protocol: PeerProtocol,
     /// 儲存的加密模式（同上，下次啟動才生效）。
     encryption: EncryptionMode,
-    /// librqbit 每次開始（暫停後恢復也算）計數都從 0 開始；記下上次看到的值，差額累加到
-    /// `TorrentMeta::total_*`（跨重新啟動）與 `session_transfer`（這次執行）。
-    transfer_seen: HashMap<String, (u64, u64)>,
-    session_transfer: HashMap<String, (u64, u64)>,
-    /// 已經把資料庫裡的 HTTP 來源清單設定給引擎的 torrent。
-    web_seeds_applied: HashSet<String>,
-    /// 已經把資料庫裡的 tracker 清單設定給引擎的 torrent。
-    trackers_applied: HashSet<String>,
     /// 下載設定（路徑、加入時的行為、排除的檔名、外部程式）。
     downloads: DownloadSettings,
     /// 之前幾次執行的上傳、下載量（歷來的總量＝這個加上這次 session 的計數）。
     previously_uploaded: u64,
     previously_downloaded: u64,
-    /// 停止條件是「檔案檢查完成時」、還在等第一次檢查完的 torrent。
-    stop_after_check: HashSet<String>,
     /// 剛加入、還要執行「加入時」外部程式的 torrent（等下一次輪詢有完整的資料再執行）。
     run_on_added: Vec<String>,
 }
@@ -500,6 +507,10 @@ impl State {
     fn bump(&mut self) -> Revision {
         self.revision += 1;
         self.revision
+    }
+
+    fn info(&self, hash: &str) -> Option<&StaticInfo> {
+        self.runtime.get(hash)?.info.as_ref()
     }
 
     fn bump_labels(&mut self) {
@@ -773,9 +784,12 @@ impl Shared {
             state.save_meta(&hash);
             state.reload_labels();
             crate::log::log_msg(format!("已新增 torrent「{}」", handle.name().unwrap_or_else(|| hash.clone())), crate::log::MsgType::Normal);
-            if stop_condition == crate::backend::StopCondition::FilesChecked {
-                state.stop_after_check.insert(hash.clone());
-            }
+            let runtime = Runtime {
+                engine_id: Some(handle.id()),
+                stop_after_check: stop_condition == crate::backend::StopCondition::FilesChecked,
+                ..Runtime::default()
+            };
+            state.runtime.insert(hash.clone(), runtime);
             if state.downloads.run_on_added_enabled {
                 state.run_on_added.push(hash);
             }
@@ -1035,7 +1049,7 @@ impl LibrqbitBackend {
             meta: meta.unwrap_or_default(),
             categories: Vec::new(),
             tags: Vec::new(),
-            info: HashMap::new(),
+            runtime: HashMap::new(),
             snapshots: HashMap::new(),
             removed: Vec::new(),
             revision: 0,
@@ -1045,8 +1059,6 @@ impl LibrqbitBackend {
             last_flush: Instant::now(),
             peer_counters: HashMap::new(),
             limits,
-            logged_errors: HashSet::new(),
-            unchecked: HashSet::new(),
             duplicates: Vec::new(),
             pending_adds: Vec::new(),
             queue,
@@ -1065,18 +1077,11 @@ impl LibrqbitBackend {
             limit_utp: speed.limit_utp,
             limit_lan: speed.limit_lan,
             pending_ops: HashSet::new(),
-            priorities_applied: HashSet::new(),
-            rates: HashMap::new(),
             session_rates: Rates::default(),
             peer_protocol,
             encryption,
-            transfer_seen: HashMap::new(),
-            session_transfer: HashMap::new(),
-            web_seeds_applied: HashSet::new(),
-            trackers_applied: HashSet::new(),
             downloads,
             run_on_added: Vec::new(),
-            stop_after_check: HashSet::new(),
             previously_uploaded,
             previously_downloaded,
         };
@@ -1240,43 +1245,51 @@ impl LibrqbitBackend {
                 }
                 state.save_meta(&hash);
             }
-            if !state.info.contains_key(&hash) {
-                if let Some(info) = static_info(&handle) {
-                    state.info.insert(hash.clone(), info);
-                }
+            let meta = state.meta.get(&hash).cloned().unwrap_or_default();
+            let runtime = state.runtime.entry(hash.clone()).or_default();
+            if runtime.engine_id != Some(handle.id()) {
+                *runtime = Runtime { engine_id: Some(handle.id()), ..Runtime::default() };
             }
-            // 使用者改過的 HTTP 來源清單（librqbit 不保存，啟動後設定一次）。
-            if !state.web_seeds_applied.contains(&hash) {
-                if let Some(list) = state.meta.get(&hash).and_then(|m| m.web_seeds.clone()) {
-                    apply_web_seed_list(&handle, &list);
-                }
-                state.web_seeds_applied.insert(hash.clone());
+            if runtime.info.is_none() {
+                runtime.info = static_info(&handle);
             }
-            // 使用者改過的 tracker 清單（librqbit 重新啟動時用 torrent 檔裡的，啟動後設定一次）。
-            if !state.trackers_applied.contains(&hash) {
-                if let Some(list) = state.meta.get(&hash).and_then(|m| m.trackers.clone()) {
+            // 使用者改過的 HTTP 來源與 tracker 清單、停用的 DHT／PeX／LSD：librqbit 不保存，啟動後設定一次。
+            if !runtime.lists_applied {
+                runtime.lists_applied = true;
+                if let Some(list) = &meta.web_seeds {
+                    apply_web_seed_list(&handle, list);
+                }
+                if let Some(list) = &meta.trackers {
                     engine.session.set_trackers(&handle, list.iter().filter_map(|u| reqwest::Url::parse(u).ok()));
                 }
-                state.trackers_applied.insert(hash.clone());
-                // 這個 torrent 停用的 DHT／PeX／LSD（librqbit 不保存）。
-                if let Some(m) = state.meta.get(&hash).filter(|m| m.dht_disabled || m.pex_disabled || m.lsd_disabled) {
-                    engine.session.set_peer_discovery(&handle, !m.dht_disabled, !m.pex_disabled, !m.lsd_disabled);
+                if meta.dht_disabled || meta.pex_disabled || meta.lsd_disabled {
+                    let (dht, pex, lsd) = (!meta.dht_disabled, !meta.pex_disabled, !meta.lsd_disabled);
+                    engine.session.set_peer_discovery(&handle, dht, pex, lsd);
                 }
             }
-            if !state.priorities_applied.contains(&hash) {
-                let stored = state.meta.get(&hash).and_then(|m| m.file_priorities.clone());
+            if !runtime.priorities_applied {
                 // 長度不符（例如 metadata 還沒到）時 fork 會拒絕；下一次輪詢再試。
-                if stored.is_none() || handle.set_file_priorities(stored).is_ok() {
-                    state.priorities_applied.insert(hash.clone());
-                }
+                runtime.priorities_applied =
+                    meta.file_priorities.is_none() || handle.set_file_priorities(meta.file_priorities).is_ok();
             }
 
             let stats = handle.stats();
+            // 「完成時重新檢查」：記下上次檢查後有沒有下載過（同 qBittorrent 的 m_unchecked）。
+            match stats.state {
+                TorrentStatsState::Initializing { .. } => runtime.unchecked = false,
+                TorrentStatsState::Live if !stats.finished => runtime.unchecked = true,
+                _ => {}
+            }
+            if let Some(raw) = stats.error.as_ref().filter(|e| !is_transient_engine_error(e)) {
+                if runtime.logged_error.as_ref() != Some(raw) {
+                    eprintln!("torrent {hash} 的引擎錯誤：{raw}");
+                    runtime.logged_error = Some(raw.clone());
+                }
+            }
             // 停止條件「檔案檢查完成時」：第一次檢查完（不再是 Initializing）就停止（qBittorrent
             // `handleTorrentChecked`）。
-            if state.stop_after_check.contains(&hash) && !matches!(stats.state, TorrentStatsState::Initializing { .. })
-            {
-                state.stop_after_check.remove(&hash);
+            if runtime.stop_after_check && !matches!(stats.state, TorrentStatsState::Initializing { .. }) {
+                runtime.stop_after_check = false;
                 if let Some(meta) = state.meta.get_mut(&hash) {
                     meta.user_stopped = Some(true);
                     meta.forced = false;
@@ -1299,22 +1312,12 @@ impl LibrqbitBackend {
                     }
                 }
             }
-            // 「完成時重新檢查」：記下上次檢查後有沒有下載過（同 qBittorrent 的 m_unchecked）。
-            match stats.state {
-                TorrentStatsState::Initializing { .. } => {
-                    state.unchecked.remove(&hash);
-                }
-                TorrentStatsState::Live if !stats.finished => {
-                    state.unchecked.insert(hash.clone());
-                }
-                _ => {}
-            }
             // 完成時重新檢查（qBittorrent `TorrentImpl::handleTorrentFinished`）：檢查完、還是完成的
             // 才算完成；檢查期間不記完成時間，也不執行「完成時」的動作。
             if stats.finished
                 && state.downloads.recheck_on_completion
                 && state.meta.get(&hash).is_some_and(|m| m.completed_on.is_none())
-                && state.unchecked.remove(&hash)
+                && state.runtime.get_mut(&hash).is_some_and(|r| std::mem::take(&mut r.unchecked))
             {
                 crate::log::log_msg(
                     format!("torrent 下載完成，依設定重新檢查「{}」", handle.name().unwrap_or_else(|| hash.clone())),
@@ -1344,11 +1347,6 @@ impl LibrqbitBackend {
                     crate::log::MsgType::Normal,
                 );
                 finished_now.push(hash.clone());
-            }
-            if let Some(raw) = stats.error.as_ref().filter(|e| !is_transient_engine_error(e)) {
-                if state.logged_errors.insert((hash.clone(), raw.clone())) {
-                    eprintln!("torrent {hash} 的引擎錯誤：{raw}");
-                }
             }
             items.push((hash, handle, stats));
         }
@@ -1436,7 +1434,8 @@ impl LibrqbitBackend {
                 Some(live) => (live.snapshot.fetched_bytes, live.snapshot.uploaded_bytes),
                 None => (0, 0),
             };
-            let (seen_f, seen_u) = state.transfer_seen.insert(hash.clone(), (fetched, uploaded)).unwrap_or((0, 0));
+            let runtime = state.runtime.entry(hash.clone()).or_default();
+            let (seen_f, seen_u) = std::mem::replace(&mut runtime.transfer_seen, (fetched, uploaded));
             let delta = |now: u64, seen: u64| if now >= seen { now - seen } else { now };
             let (df, du) = (delta(fetched, seen_f), delta(uploaded, seen_u));
             if df > 0 || du > 0 {
@@ -1445,12 +1444,11 @@ impl LibrqbitBackend {
                     meta.total_uploaded += du;
                     meta.last_activity = Some(now_unix());
                 }
-                let session = state.session_transfer.entry(hash.clone()).or_default();
-                session.0 += df;
-                session.1 += du;
+                runtime.session_transfer.0 += df;
+                runtime.session_transfer.1 += du;
             }
 
-            let rates = state.rates.entry(hash.clone()).or_default();
+            let rates = &mut runtime.rates;
             match (&stats.state, &stats.live) {
                 (TorrentStatsState::Live, Some(live)) => {
                     rates.sample(live.snapshot.fetched_bytes, live.snapshot.uploaded_bytes, now)
@@ -1467,16 +1465,17 @@ impl LibrqbitBackend {
         for (hash, handle, stats) in &items {
             seen.insert(hash.clone());
             let meta = state.meta.get(hash).cloned().unwrap_or_default();
-            let info = state.info.get(hash).cloned();
             let queued = !should_run.contains(hash)
                 && !meta.user_stopped.unwrap_or(false)
                 && !matches!(stats.state, TorrentStatsState::Error);
-            let rates = state.rates.get(hash).map(Rates::get).unwrap_or((0, 0));
-            let session = state.session_transfer.get(hash).copied().unwrap_or((0, 0));
+            let runtime = state.runtime.get(hash);
+            let rates = runtime.map(|r| r.rates.get()).unwrap_or_default();
+            let session = runtime.map(|r| r.session_transfer).unwrap_or_default();
+            let info = runtime.and_then(|r| r.info.as_ref());
             // torrent 的「預設」用分類的設定，分類的「預設」再往上找（qBittorrent `effectiveShareLimits`）。
             let parent_limits =
                 share_limits::category_limits(&meta.category, &state.category_limits, &state.share_limits);
-            let snapshot = build_snapshot(handle, stats, &meta, info.as_ref(), queued, rates, session, &parent_limits);
+            let snapshot = build_snapshot(handle, stats, &meta, info, queued, rates, session, &parent_limits);
             if let Some((action, why)) = share_limit_reached(&parent_limits, &meta, stats, &snapshot) {
                 reached.push((hash.clone(), Arc::clone(handle), action, why));
             }
@@ -1497,13 +1496,7 @@ impl LibrqbitBackend {
         let gone: Vec<String> = state.snapshots.keys().filter(|h| !seen.contains(*h)).cloned().collect();
         for hash in gone {
             state.snapshots.remove(&hash);
-            state.info.remove(&hash);
-            state.priorities_applied.remove(&hash);
-            state.rates.remove(&hash);
-            state.transfer_seen.remove(&hash);
-            state.web_seeds_applied.remove(&hash);
-            state.trackers_applied.remove(&hash);
-            state.session_transfer.remove(&hash);
+            state.runtime.remove(&hash);
             state.peer_counters.retain(|(h, _), _| h != &hash);
             let revision = state.bump();
             state.removed.push((revision, TorrentId(hash)));
@@ -1536,7 +1529,7 @@ impl LibrqbitBackend {
             let program = state.downloads.run_on_finished_enabled.then(|| state.downloads.run_on_finished.clone());
             let target = state.meta.get_mut(&hash).and_then(|m| m.move_on_finish.take());
             self.send_finished_mail(state, &hash, handle, target.as_deref());
-            let mut info = state.snapshots.get(&hash).map(|(t, _)| run_info(handle, t, state.info.get(&hash)));
+            let mut info = state.snapshots.get(&hash).map(|(t, _)| run_info(handle, t, state.info(&hash)));
             match target {
                 None => {
                     if let (Some(program), Some(info)) = (program, info) {
@@ -1616,7 +1609,7 @@ impl LibrqbitBackend {
         for hash in pending {
             let ready = items.iter().find(|(h, _, _)| *h == hash).and_then(|(_, handle, _)| {
                 let (t, _) = state.snapshots.get(&hash)?;
-                t.has_metadata.then(|| run_info(handle, t, state.info.get(&hash)))
+                t.has_metadata.then(|| run_info(handle, t, state.info(&hash)))
             });
             match ready {
                 Some(info) => {
@@ -1694,6 +1687,31 @@ impl LibrqbitBackend {
                 crate::log::log_msg(format!("{why}已啟用超級做種。torrent：「{name}」"), crate::log::MsgType::Normal);
             }
             _ => {}
+        }
+    }
+
+    /// 使用者按了「開始」：因為錯誤停下來的（例如磁碟滿了）再試一次（qBittorrent 的
+    /// `TorrentImpl::start` 也會清除錯誤）。librqbit 會重新檢查檔案，之後照排程執行。
+    fn restart_errored(&self, ids: &[TorrentId]) {
+        for id in ids {
+            let Ok((engine, handle)) = self.handle(id) else { continue };
+            let stats = handle.stats();
+            if handle.is_moving()
+                || !matches!(stats.state, TorrentStatsState::Error)
+                || stats.error.as_deref().is_some_and(is_transient_engine_error)
+            {
+                continue;
+            }
+            let session = Arc::clone(&engine.session);
+            self.shared.spawn(async move {
+                session.unpause(&handle).await.map_err(|e| {
+                    BackendError::new(
+                        "無法重新開始這個 torrent",
+                        "請先排除造成錯誤的原因（例如磁碟空間、資料夾權限），再試一次",
+                    )
+                    .with_detail(format!("{e:#}"))
+                })
+            });
         }
     }
 
@@ -2797,7 +2815,7 @@ impl TorrentBackend for LibrqbitBackend {
     fn details(&self, id: &TorrentId) -> Option<TorrentDetails> {
         let (engine, handle) = self.handle(id).ok()?;
         let state = self.shared.lock();
-        let info = state.info.get(id.as_str()).cloned().unwrap_or_default();
+        let info = state.info(id.as_str()).cloned().unwrap_or_default();
         drop(state);
         let (pieces, pieces_have) = match engine.api.api_dump_haves(TorrentIdOrHash::Hash(handle.info_hash())) {
             Ok((bits, len)) => {
@@ -2833,7 +2851,7 @@ impl TorrentBackend for LibrqbitBackend {
         let now = Instant::now();
         let hash = id.as_str().to_string();
         let mut state = self.shared.lock();
-        let piece_count = state.info.get(&hash).map(|i| i.piece_count).unwrap_or(0);
+        let piece_count = state.info(&hash).map(|i| i.piece_count).unwrap_or(0);
         let mut peers: Vec<PeerInfo> = snapshot
             .peers
             .iter()
@@ -3163,7 +3181,9 @@ impl TorrentBackend for LibrqbitBackend {
                 self.edit_meta(&ids, |m| {
                     m.user_stopped = Some(false);
                     m.forced = false;
-                })
+                })?;
+                self.restart_errored(&ids);
+                Ok(())
             }
             Command::Stop(ids) => {
                 self.log_torrents(&ids, "已停止 torrent");
@@ -3172,10 +3192,14 @@ impl TorrentBackend for LibrqbitBackend {
                     m.forced = false;
                 })
             }
-            Command::ForceStart(ids) => self.edit_meta(&ids, |m| {
-                m.user_stopped = Some(false);
-                m.forced = true;
-            }),
+            Command::ForceStart(ids) => {
+                self.edit_meta(&ids, |m| {
+                    m.user_stopped = Some(false);
+                    m.forced = true;
+                })?;
+                self.restart_errored(&ids);
+                Ok(())
+            }
             Command::QueueTop(ids) => self.move_queue(&ids, QueueMove::Top),
             Command::QueueUp(ids) => self.move_queue(&ids, QueueMove::Up),
             Command::QueueDown(ids) => self.move_queue(&ids, QueueMove::Down),
@@ -3456,13 +3480,17 @@ impl TorrentBackend for LibrqbitBackend {
                     let session = Arc::clone(&engine.session);
                     let shared = Arc::clone(&self.shared);
                     self.shared.spawn(async move {
-                        session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
+                        let deleted = session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
                             BackendError::new(
                                 "無法移除這個 torrent",
                                 "請稍後再試一次；若要刪除檔案，請確認檔案沒有被其他程式開啟",
                             )
                             .with_detail(format!("{e:#}"))
-                        })?;
+                        });
+                        if deleted.is_err() && session.get(TorrentIdOrHash::Hash(hash)).is_some() {
+                            return deleted;
+                        }
+                        // torrent 已經不在清單裡了（可能只是檔案刪不掉）：App 層的資料也一起移除。
                         let mut state = shared.lock();
                         let key = id.as_str().to_string();
                         let name =
@@ -3477,7 +3505,7 @@ impl TorrentBackend for LibrqbitBackend {
                         );
                         state.meta.remove(&key);
                         state.persist(|store| store.remove(&key));
-                        Ok(())
+                        deleted
                     });
                 }
                 Ok(())
@@ -4002,6 +4030,162 @@ mod tests {
 
     fn snapshot(backend: &LibrqbitBackend, id: &TorrentId) -> Option<TorrentSnapshot> {
         backend.poll(0).changed.into_iter().find(|t| &t.id == id)
+    }
+
+    /// 寫入失敗（這裡用同名的檔案擋住資料夾）而停在錯誤狀態的 torrent：排除原因後按「開始」就會繼續。
+    #[test]
+    fn start_retries_after_an_error() {
+        let root = TempDir::new("engine-retry");
+        let content: Vec<u8> = (0..200 * 1024u32).map(|i| (i.wrapping_mul(2_246_822_519) >> 9) as u8).collect();
+        let source = root.0.join("做種").join("合集");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("一.bin"), &content).unwrap();
+        std::fs::write(source.join("二.bin"), &content).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let bytes = rt.block_on(async {
+            let options = librqbit::CreateTorrentOptions { piece_length: Some(16 * 1024), ..Default::default() };
+            let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+            librqbit::create_torrent(&source, options, &spawner).await.unwrap().as_bytes().unwrap().to_vec()
+        });
+        let _guard = rt.enter();
+        let start = |name: &str| {
+            let backend = LibrqbitBackend::start(EngineConfig {
+                download_dir: root.0.join(name),
+                data_dir: root.0.join(format!("{name}-資料")),
+                listen_port: Some(free_port()),
+                upnp: false,
+                dht: false,
+                lsd: false,
+            });
+            wait_ready(&backend);
+            let source = AddSource::Bytes { name: "合集".into(), data: bytes.clone() };
+            backend
+                .execute(Command::Add(AddRequest {
+                    source,
+                    save_path: String::new(),
+                    category: String::new(),
+                    tags: vec![],
+                    stopped: false,
+                    only_files: None,
+                    share_limits: Default::default(),
+                    content_layout: None,
+                    stop_condition: None,
+                    merge_trackers: MergeTrackers::Auto,
+                }))
+                .unwrap();
+            backend
+        };
+        let seeder = start("做種");
+        let peer = SocketAddr::from(([127, 0, 0, 1], seeder.listen_port().unwrap()));
+        let state_is = |backend: &LibrqbitBackend, state: fn(&TorrentSnapshot) -> bool| {
+            backend.poll(0).changed.into_iter().find(&state).map(|t| t.id)
+        };
+        wait_for("做種端檢查完", 20, || state_is(&seeder, |t| t.progress >= 1.0 && !t.state.is_checking()));
+
+        let blocked = root.0.join("下載").join("合集");
+        std::fs::create_dir_all(root.0.join("下載")).unwrap();
+        std::fs::write(&blocked, b"x").unwrap();
+        let client = start("下載");
+        let live = |t: &TorrentSnapshot| !t.state.is_checking() && !t.state.is_errored() && !t.stopped;
+        let id = wait_for("下載端開始", 20, || state_is(&client, live));
+        // 引擎開始執行後才能加 peer。
+        let add_peer = |id: &TorrentId| {
+            wait_for("加入做種端", 20, || {
+                client.poll(0);
+                client.execute(Command::AddPeers { id: id.clone(), peers: vec![peer] }).ok()
+            })
+        };
+        add_peer(&id);
+        wait_for("寫入失敗", 20, || state_is(&client, |t| t.state.is_errored()));
+
+        std::fs::remove_file(&blocked).unwrap();
+        client.execute(Command::Start(vec![id.clone()])).unwrap();
+        add_peer(&id);
+        wait_for("下載完成", 30, || state_is(&client, |t| t.progress >= 1.0 && !t.state.is_checking()));
+        assert_eq!(std::fs::read(blocked.join("二.bin")).unwrap(), content);
+        rt.block_on(client.shutdown());
+        rt.block_on(seeder.shutdown());
+    }
+
+    /// 不用檔案就能加入的 torrent：`files` 個 1 KiB 的檔案，內容不存在（檢查後是 0%）。
+    fn made_up_torrent(name: &str, files: usize, trackers: usize) -> Vec<u8> {
+        let length = files * 1024;
+        let mut out = b"d13:announce-listl".to_vec();
+        for t in 0..trackers {
+            let url = format!("http://127.0.0.1:9/{t}/announce");
+            out.extend_from_slice(format!("l{}:{url}e", url.len()).as_bytes());
+        }
+        out.extend_from_slice(b"e4:infod5:filesl");
+        for f in 0..files {
+            let file = format!("f{f:06}");
+            out.extend_from_slice(format!("d6:lengthi1024e4:pathl{}:{file}ee", file.len()).as_bytes());
+        }
+        out.extend_from_slice(format!("e4:name{}:{name}12:piece lengthi16384e6:pieces", name.len()).as_bytes());
+        let hashes = vec![b'x'; length.div_ceil(16384) * 20];
+        out.extend_from_slice(format!("{}:", hashes.len()).as_bytes());
+        out.extend_from_slice(&hashes);
+        out.extend_from_slice(b"ee");
+        out
+    }
+
+    /// 量測大量 torrent 時的成本（不是檢查對錯，平常不跑）：
+    /// `cargo test --release many_torrents -- --ignored --nocapture`
+    #[test]
+    #[ignore = "只是量測"]
+    fn many_torrents_cost() {
+        const TORRENTS: usize = 1000;
+        let root = TempDir::new("engine-many");
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let config = || EngineConfig {
+            download_dir: root.0.join("下載"),
+            data_dir: root.0.join("資料"),
+            listen_port: Some(free_port()),
+            upnp: false,
+            dht: false,
+            lsd: false,
+        };
+        let backend = LibrqbitBackend::start(config());
+        wait_ready(&backend);
+        let started = Instant::now();
+        for i in 0..TORRENTS {
+            let bytes = made_up_torrent(&format!("t{i}"), if i == 0 { 50_000 } else { 20 }, 5);
+            let source = AddSource::Bytes { name: format!("t{i}"), data: bytes };
+            backend
+                .execute(Command::Add(AddRequest {
+                    source,
+                    save_path: String::new(),
+                    category: String::new(),
+                    tags: vec![],
+                    stopped: true,
+                    only_files: None,
+                    share_limits: Default::default(),
+                    content_layout: None,
+                    stop_condition: None,
+                    merge_trackers: MergeTrackers::Auto,
+                }))
+                .unwrap();
+        }
+        wait_for("全部加入並檢查完", 300, || {
+            let d = backend.poll(0);
+            assert!(d.errors.is_empty(), "{:?}", d.errors);
+            (d.changed.len() == TORRENTS && d.changed.iter().all(|t| !t.state.is_checking())).then_some(())
+        });
+        println!("加入 {TORRENTS} 個：{:?}", started.elapsed());
+        let mut revision = backend.poll(0).revision;
+        let started = Instant::now();
+        const POLLS: u32 = 50;
+        for _ in 0..POLLS {
+            revision = backend.poll(revision).revision;
+        }
+        println!("輪詢一次：{:?}", started.elapsed() / POLLS);
+        rt.block_on(backend.shutdown());
+        drop(backend);
+        let started = Instant::now();
+        let backend = LibrqbitBackend::start(config());
+        wait_ready(&backend);
+        println!("重新啟動：{:?}", started.elapsed());
+        rt.block_on(backend.shutdown());
     }
 
     /// 下載設定：未完成的放在另一個路徑、完成後搬到儲存路徑再執行外部程式；加入後刪除 .torrent 檔；
@@ -5920,7 +6104,7 @@ mod tests {
             (t.completed_on.is_some() && !t.state.is_checking()).then_some(t)
         });
         assert_eq!(done.progress, 1.0, "檢查後仍然是完整的");
-        assert!(backend.shared.lock().unchecked.is_empty(), "只檢查一次");
+        assert!(backend.shared.lock().runtime.values().all(|r| !r.unchecked), "只檢查一次");
         backend.execute(Command::SetUploadLimit { ids: vec![id.clone()], limit: 50 * 1024 }).unwrap();
 
         // 強制重新宣告：tracker 立刻又收到一次宣告。

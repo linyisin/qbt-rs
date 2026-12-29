@@ -114,6 +114,8 @@ cargo fmt --all --check
   | `cargo test online_search_plugin -- --ignored` | 安裝 qBittorrent 的搜尋外掛並搜尋（需要 Python 3.13 以上） |
   | `QBT_GEOIP_GZ=<.mmdb.gz> cargo test --release real_dbip -- --ignored` | 真的 DB-IP 資料庫 |
 
+- **量測大量 torrent 的成本**：`cargo test --release many_torrents -- --ignored --nocapture`（1000 個 torrent 的加入、每秒輪詢、重新啟動；不連網路）。
+
 - **和 libtorrent 互傳**：見 [tools/lt-interop/README.md](../tools/lt-interop/README.md)。改到 fork 的儲存、v2、piece 處理時要跑。
 - **需要人工操作的部分**（右鍵選單、拖曳、tooltip、真的網路）：見 [manual-checks.md](manual-checks.md)。
 
@@ -188,7 +190,7 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
 
 ## rqbit fork 的維護
 
-- fork 在 [linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支，以上游 `v9.1.0` 為基礎。先提交、推送 fork，再在外層提交 submodule 的新 commit。
+- fork 在 [linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支，已合併上游 main 到 `f23bacdd`（v9.1.0 之後 5 個 commit）；`crates/librqbit-utp` 另外挑了 librqbit-utp 的 `1776dba3`。先提交、推送 fork，再在外層提交 submodule 的新 commit。
 - 同步上游：
 
   ```sh
@@ -199,7 +201,7 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
   ```
 
 - 同步後一定要確認這些修改還在（都有測試，測試沒過就是被蓋掉了）：
-  - **新增 torrent 的編號**：開啟 JSON persistence 時，兩個同時新增的 torrent 會拿到同一個編號（第二個變成 `AlreadyManaged`）。fork 改用原子計數器（`session.rs`）；回歸測試是 qbt-rs 的 `concurrent_adds_get_distinct_ids`。
+  - **沒有卡住的傳入連線、續傳資料的檢查、取消請求等**：2026-12-29 引擎檢查的修正，測試在 `tests/e2e_regressions.rs`。
   - **librqbit-utp**：`crates/librqbit-utp` 是從 crates.io 0.7.0 複製進來的，workspace 依賴是 path，加上了 LEDBAT 並設成預設。不要被 crates.io 的版本蓋掉。
   - **沒選的檔案不建立**：`storage/filesystem/part_file.rs` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `.<info hash>.parts`。新的 storage／middleware 要轉發 `TorrentStorage::set_file_wanted()`，而且要在第一次讀取前呼叫；不要被上游「init 時建立所有檔案」的寫法蓋掉。
 - API 地雷：`SessionOptions::default()` 的 `listen` 是 `None`（會關掉外來連線與做種），一定要自己設定；v8 到 v9 的 API 有重新整理過，不要照抄 v8 時代的範例。

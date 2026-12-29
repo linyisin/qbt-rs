@@ -60,7 +60,8 @@ qbt-rs/
 - librqbit 是 tokio async，iced 要開 `tokio` feature，讓兩邊共用同一個 runtime。
 - iced 對版本很敏感；iced_aw、表格元件的版本要跟 iced 0.14 對齊。
 - 大量 torrent 時，每秒的 Tick 只更新有變動的資料，列表只畫看得見的列。
-- librqbit 9.1 開啟 JSON persistence 時，同時新增兩個 torrent 會配到同一個編號（第二個變成 `AlreadyManaged`）；fork 的 `qbt-rs` 分支已修正，升級或同步上游時要確認修正還在。
+- 新增 torrent 的編號由 persistence store 配發（上游 582a0d9c；fork 原本自己的修法已經拿掉，2026-12-29）。qbt-rs 的 `concurrent_adds_get_distinct_ids` 是回歸測試。
+- fork 的 `tokio::select!`：`Some(Ok(x)) = futs.next()` 這種寫法在結果是 `Err` 時會停用該分支，其他還沒完成的 future 就沒人處理（傳入連線曾因此卡住，session 也無法釋放）；一律先收下結果再判斷。
 - fork 把 `librqbit-utp 0.7.0` 複製到 `rqbit/crates/librqbit-utp`（workspace 依賴改成 path），加上 LEDBAT 並設成預設（2026-12-26）；同步上游時不要被 crates.io 版本蓋掉。
 - iced 0.14 在 tokio runtime 裡呼叫 `boot`／`update`：可以用 `Handle::current()` 取得 runtime，但不能在裡面 `block_on`（會 panic），librqbit 的 async 呼叫一律 `spawn`。
 - 結束程式一定要走後端的 `shutdown()`（內部呼叫 `Session::stop()` 並等 `.bitv` 寫完）：直接 `iced::exit()` 會丟掉每個 torrent 最多 16 MiB 的已驗證進度，佇列也可能在關閉途中把 torrent 重新開始（2026-12-28 修正）。關機／睡眠前用 `flush()`。

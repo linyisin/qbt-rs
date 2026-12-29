@@ -256,7 +256,16 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
-- **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
+- **引擎檢查（2026-12-29）**：合併上游 main 的 5 個 commit，逐檔檢查 fork 的引擎與 `backend/engine.rs`。每一項都有測試或量測，除非另外註明。
+  - 連線：一個傳入連線握手失敗，其他握手中的連線會停住，直到又有人連進來；它們還握著 session，讓 session 無法釋放（CI 上 `test_e2e_download_utp` 偶發失敗的原因：低資源環境下修正前 8 次失敗 7 次，修正後 8 次全過）。連進來的 peer 之後會用它自己的監聽埠連回去。記住的 peer 最多 3000 個（libtorrent 的 `max_peerlist_size`）。PEX 不再把區網位址傳給外部的 peer，也不再連「已離開」的 peer（沒有專屬測試）。
+  - 上傳：支援 `cancel`；每個 peer 最多排 2000 個請求。調高速率限制的瞬間可能讓那個 torrent 的上傳永久停止（競爭條件，沒有專屬測試）。
+  - piece 與檔案：空檔案後面、同一個 piece 裡的檔案沒有進度，也不會拿掉 `.!qB`；雜湊檢查時讀不到檔案，那個 piece 要重新啟動才會再下載（沒有專屬測試）；磁碟寫到一半滿了會誤判成 peer 傳錯資料（沒有專屬測試）。
+  - 續傳與保存：檔案內容在關閉期間被改過會發現（原本只發現讀不到的）；`session.json` 與 `.torrent` 先寫到暫存檔、同步後再換上；`.torrent` 遺失不再讓引擎啟動不了。
+  - 檢查中按開始或停止一定有效；錯誤狀態的 torrent 按「開始」會重試（原本沒有反應）。
+  - tracker：HTTP 與 UDP 共用一個迴圈，失敗後照 libtorrent 的退避時間重試；HTTP 回應最多 1 MiB；多 tracker 的私人 torrent 固定用第一個。
+  - 效能（release）：找出一個區塊屬於哪個檔案，5 萬個檔案時 12 µs → 0.05 µs；挑一個 piece，5 萬個 piece 時 0.81 ms → 0.21 ms；1000 個 torrent 重新啟動 0.80 s → 0.40 s；每秒輪詢 9 ms，沒有明顯改變。
+  - 和 libtorrent 2.1.1 互傳 8 個情境全部通過。
+- **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
 - **不做 Web UI**（2026-12-27 決定）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
