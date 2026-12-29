@@ -783,6 +783,8 @@ impl App {
         if crate::instance::listening() {
             subscriptions.push(crate::instance::subscription().map(Message::Instance));
         }
+        #[cfg(unix)]
+        subscriptions.push(crate::platform::termination().map(|()| Message::Exit));
         #[cfg(target_os = "macos")]
         subscriptions.push(crate::macos_events::subscription().map(|request| match request {
             crate::macos_events::Request::Open(urls) => {

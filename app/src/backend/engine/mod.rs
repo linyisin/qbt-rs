@@ -98,6 +98,8 @@ struct Shared {
     state: Mutex<State>,
     /// 「自動從網址新增 tracker」的設定改變了（叫醒下載清單的工作）。
     tracker_list_changed: tokio::sync::Notify,
+    /// 還沒做完的移除有幾個。新增要等它們做完（見 `Removing`）。
+    removing: tokio::sync::watch::Sender<usize>,
     /// 程式正在結束（`shutdown`）：引擎已經或正在停止，不再排程。
     shutting_down: std::sync::atomic::AtomicBool,
 }
@@ -238,6 +240,7 @@ impl LibrqbitBackend {
             run_on_added: Vec::new(),
             previously_uploaded,
             previously_downloaded,
+            saved_all_time: (previously_uploaded, previously_downloaded),
         };
         state.reload_labels();
 
@@ -253,6 +256,7 @@ impl LibrqbitBackend {
             engine: OnceLock::new(),
             state: Mutex::new(state),
             tracker_list_changed: tokio::sync::Notify::new(),
+            removing: tokio::sync::watch::Sender::new(0),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
         });
 

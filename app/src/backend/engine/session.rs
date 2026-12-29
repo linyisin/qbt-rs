@@ -22,6 +22,9 @@ pub(super) fn encryption_policy(mode: EncryptionMode) -> librqbit::EncryptionPol
     }
 }
 
+/// DHT 的節點清單多久存一次（librqbit 預設每分鐘整個重寫）。舊一點沒關係，下次啟動一樣找得到節點。
+const DHT_SAVE_EVERY: Duration = Duration::from_secs(15 * 60);
+
 /// 隨機挑的埠被占用時最多試幾個。
 pub(super) const RANDOM_PORT_ATTEMPTS: usize = 5;
 
@@ -81,7 +84,7 @@ pub(super) async fn create_session(
             bootstrap_addrs: None,
             port: None,
             persistence: Some(DhtPersistenceConfig {
-                dump_interval: None,
+                dump_interval: Some(DHT_SAVE_EVERY),
                 config_filename: Some(config.data_dir.join("dht.json")),
             }),
         }),

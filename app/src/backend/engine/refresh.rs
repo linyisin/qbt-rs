@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// 累計時間多久寫回資料庫一次。
-pub(super) const TIMES_FLUSH_EVERY: Duration = Duration::from_secs(30);
+/// 累計時間與傳輸量多久寫回資料庫一次。執行中的 torrent 每秒都在變，寫太勤會一直用到硬碟（qBittorrent
+/// 的統計是 15 分鐘、續傳資料是 60 分鐘）；正常結束時另外會存，只有當掉才會少算這段時間。
+pub(super) const TIMES_FLUSH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// 兩次輪詢間隔超過這麼久就不算進啟用時間（例如電腦休眠）。
 pub(super) const MAX_TICK: Duration = Duration::from_secs(5);
 
@@ -512,7 +513,9 @@ impl LibrqbitBackend {
                 let session = Arc::clone(&engine.session);
                 let shared = Arc::clone(&self.shared);
                 let key = hash.to_string();
+                let removing = super::add::Removing::start(&self.shared);
                 self.shared.spawn(async move {
+                    let _removing = removing;
                     let result = session.delete(TorrentIdOrHash::Hash(id), delete_files).await;
                     let mut state = shared.lock();
                     state.pending_ops.remove(&key);

@@ -170,6 +170,9 @@ pub(super) fn load_auto_trackers(store: Option<&MetadataStore>) -> AutoTrackers 
 pub(super) fn save_all_time(state: &mut State, counters: &librqbit::session_stats::SessionCountersSnapshot) {
     let (ul, dl) =
         (state.previously_uploaded + counters.uploaded_bytes, state.previously_downloaded + counters.fetched_bytes);
+    if std::mem::replace(&mut state.saved_all_time, (ul, dl)) == (ul, dl) {
+        return;
+    }
     state.persist(|store| {
         store.set_setting("alltime_ul", ul)?;
         store.set_setting("alltime_dl", dl)

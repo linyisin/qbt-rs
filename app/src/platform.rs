@@ -91,6 +91,30 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
     }
 }
 
+/// 系統要程式結束：電腦關機、登出（SIGTERM），或在終端機按 Ctrl+C（SIGINT），同 qBittorrent 的
+/// `signalhandler`。不處理的話程式會直接消失，還沒存的下載進度要重新下載、再寫一次硬碟。
+#[cfg(unix)]
+pub fn termination() -> iced::Subscription<()> {
+    use iced::futures::SinkExt;
+    use tokio::signal::unix::{signal, SignalKind};
+    iced::Subscription::run(|| {
+        iced::stream::channel(1, async |mut output| {
+            let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+                return;
+            };
+            loop {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                }
+                if output.send(()).await.is_err() {
+                    return;
+                }
+            }
+        })
+    })
+}
+
 /// 叫醒事件迴圈用的函式；要在主執行緒呼叫，拿到的函式可以在別的執行緒用。
 ///
 /// winit 0.30 在 Windows 上有個問題：在「準備等待」的那一步要求結束時，它不會檢查就開始等下一個視窗訊息

@@ -550,6 +550,60 @@ fn content_layout_and_stop_conditions() {
         .is_err());
 }
 
+/// 回歸測試：移除（連同檔案）之後馬上重新加入同一個 torrent，舊的收尾不能刪掉新加入的設定與續傳檔。
+#[test]
+fn adding_again_right_after_removing() {
+    let root = TempDir::new("engine-readd");
+    let download_dir = root.0.join("dl");
+    std::fs::create_dir_all(&download_dir).unwrap();
+    let data_dir = root.0.join("data");
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let _guard = rt.enter();
+    let backend = LibrqbitBackend::start(EngineConfig {
+        download_dir,
+        data_dir: data_dir.clone(),
+        listen_port: Some(free_port()),
+        upnp: false,
+        dht: false,
+        lsd: false,
+    });
+    wait_ready(&backend);
+    let data = super::lifecycle::made_up_torrent("再一次", 20, 5);
+    let add = |category: &str| {
+        backend
+            .execute(Command::Add(AddRequest {
+                source: AddSource::Bytes { name: "再一次".into(), data: data.clone() },
+                save_path: String::new(),
+                category: category.into(),
+                tags: vec![],
+                stopped: true,
+                only_files: None,
+                share_limits: Default::default(),
+                content_layout: None,
+                stop_condition: None,
+                merge_trackers: MergeTrackers::Auto,
+            }))
+            .unwrap();
+    };
+    let current = || {
+        let errors = backend.poll(0).errors;
+        assert!(errors.is_empty(), "{errors:?}");
+        backend.shared.lock().snapshots.values().next().map(|(t, _)| t.clone())
+    };
+    add("第 0 次");
+    for i in 1..=10 {
+        let old = wait_for("加入", 30, || current().filter(|t| t.category == format!("第 {} 次", i - 1)));
+        backend.execute(Command::Remove { ids: vec![old.id], delete_files: true }).unwrap();
+        add(&format!("第 {i} 次"));
+    }
+    wait_for("最後一次加入", 30, || current().filter(|t| t.category == "第 10 次"));
+    // 等收尾的工作都做完，設定與續傳檔都還在。
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(current().unwrap().category, "第 10 次");
+    let saved = std::fs::read_dir(data_dir.join("session")).unwrap().filter_map(Result::ok);
+    assert_eq!(saved.filter(|f| f.path().extension().is_some_and(|e| e == "torrent")).count(), 1);
+}
+
 /// 回歸測試：同時新增兩個不同的 torrent，兩個都要加進去。
 /// librqbit 9.1 原本在開啟續傳保存時會給兩個新增配到同一個編號，第二個被誤判成「已經在清單裡」；
 /// 已在 rqbit fork 修正（crates/librqbit/src/session.rs 的 add_torrent）。
