@@ -299,6 +299,42 @@ fn seeds_a_local_torrent_without_network() {
     rt.shutdown_timeout(Duration::from_secs(2));
 }
 
+/// torrent 交給引擎之後、設定寫進來之前不顯示：不然使用者馬上做的事會被初始設定蓋掉。
+#[test]
+fn arriving_torrents_are_not_shown_yet() {
+    let root = TempDir::new("engine-arriving");
+    let file = root.0.join("甲.bin");
+    std::fs::write(&file, vec![7u8; 64 * 1024]).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let guard = rt.enter();
+    let backend = LibrqbitBackend::start(EngineConfig {
+        download_dir: root.0.join("dl"),
+        data_dir: root.0.join("data"),
+        listen_port: Some(free_port()),
+        upnp: false,
+        dht: false,
+        lsd: false,
+    });
+    wait_ready(&backend);
+    backend.shared.lock().adding = 1;
+    drop(guard);
+    rt.block_on(async {
+        let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
+        let options = librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(32 * 1024) };
+        let bytes = librqbit::create_torrent(&file, options, &spawner).await.unwrap().as_bytes().unwrap();
+        let options = AddTorrentOptions { paused: true, ..AddTorrentOptions::default() };
+        let session = &backend.shared.engine.get().unwrap().session;
+        session.add_torrent(AddTorrent::from_bytes(bytes), Some(options)).await.unwrap();
+    });
+    let guard = rt.enter();
+    assert!(backend.poll(0).changed.is_empty(), "設定還沒寫進來");
+    backend.shared.lock().adding = 0;
+    assert_eq!(backend.poll(0).changed.len(), 1);
+    drop(backend);
+    drop(guard);
+    rt.shutdown_timeout(Duration::from_secs(2));
+}
+
 /// 佇列（App 層實作）：上限 1 個下載時只有排在最前面的在跑，其餘「佇列中」；
 /// 調整順序、強制開始、停止都會即時重新分配名額，設定也會存進資料庫。
 #[test]

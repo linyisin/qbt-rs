@@ -85,6 +85,9 @@ pub(super) struct State {
     pub(super) limits: Limits,
     /// 引擎啟動完成前收到的新增要求。
     pub(super) pending_adds: Vec<AddRequest>,
+    /// 正在交給引擎的新增要求有幾個，以及因此暫時不顯示的 torrent（見 `is_arriving`）。
+    pub(super) adding: usize,
+    pub(super) arriving: HashMap<String, Instant>,
     pub(super) queue: QueueSettings,
     /// 全域分享限制。
     pub(super) share_limits: ShareLimits,
@@ -127,6 +130,17 @@ pub(super) struct State {
 }
 
 impl State {
+    /// 這個 torrent 是不是才剛交給引擎、分類與設定還沒寫進來。這時先不能顯示：使用者對它做的事（開始、
+    /// 限速、排隊）會被接著寫進來的初始設定蓋掉。
+    pub(super) fn is_arriving(&mut self, hash: &str) -> bool {
+        /// 寫入只要一瞬間。過了這麼久還沒有，就是別的原因（例如舊的續傳資料），照常顯示。
+        const AT_MOST: Duration = Duration::from_secs(10);
+        if self.adding == 0 || self.meta.contains_key(hash) {
+            return false;
+        }
+        self.arriving.entry(hash.to_string()).or_insert_with(Instant::now).elapsed() < AT_MOST
+    }
+
     pub(super) fn bump(&mut self) -> Revision {
         self.revision += 1;
         self.revision
