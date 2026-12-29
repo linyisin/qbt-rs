@@ -339,7 +339,7 @@ impl LibrqbitBackend {
         Ok(())
     }
 
-    pub(super) fn run_execute(&self, command: Command) -> Result<(), BackendError> {
+    pub(super) fn run_command(&self, command: Command) -> Result<(), BackendError> {
         match command {
             // 開始、停止、強制開始只改使用者的意圖，實際的開始／暫停由排程決定（同 qBittorrent：
             // 「開始」之後如果沒有名額，會變成「佇列中」）。
@@ -371,126 +371,12 @@ impl LibrqbitBackend {
             Command::QueueUp(ids) => self.move_queue(&ids, QueueMove::Up),
             Command::QueueDown(ids) => self.move_queue(&ids, QueueMove::Down),
             Command::QueueBottom(ids) => self.move_queue(&ids, QueueMove::Bottom),
-            Command::SetGlobalShareLimits(limits) => {
-                {
-                    let mut state = self.shared.lock();
-                    state.share_limits = limits;
-                    state.persist(|store| save_share_limits(store, &limits));
-                }
-                self.reschedule();
-                Ok(())
-            }
-            Command::SetCategoryShareLimits { category, limits } => {
-                let category = category.trim().trim_matches('/').to_string();
-                if category.is_empty() {
-                    return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
-                }
-                {
-                    let mut state = self.shared.lock();
-                    if limits == ShareLimits::default() {
-                        state.category_limits.remove(&category);
-                    } else {
-                        state.category_limits.insert(category.clone(), limits);
-                    }
-                    state.persist(|store| store.set_category_share_limits(&category, &limits));
-                    state.reload_labels();
-                }
-                self.reschedule();
-                Ok(())
-            }
-            Command::SetConnectionSettings(settings) => {
-                if settings.port == Some(0) {
-                    return Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字"));
-                }
-                let settings = ConnectionSettings { max_checking: settings.max_checking.max(1), ..settings };
-                crate::net::set(settings.proxy.clone());
-                let mut state = self.shared.lock();
-                state.persist(|store| save_connection_settings(store, &settings));
-                state.connection = settings;
-                Ok(())
-            }
-            Command::SetDownloadSettings(settings) => {
-                let absolute = |p: &str| p.trim().is_empty() || std::path::Path::new(p.trim()).is_absolute();
-                if settings.save_path.trim().is_empty() || !absolute(&settings.save_path) {
-                    return Err(BackendError::new("預設儲存路徑要是完整的資料夾路徑", folder_hint()));
-                }
-                if settings.use_download_path
-                    && (settings.download_path.trim().is_empty() || !absolute(&settings.download_path))
-                {
-                    return Err(BackendError::new("未完成的 torrent 的路徑要是完整的資料夾路徑", folder_hint()));
-                }
-                let settings = DownloadSettings {
-                    save_path: settings.save_path.trim().to_string(),
-                    download_path: settings.download_path.trim().to_string(),
-                    excluded_names: settings
-                        .excluded_names
-                        .iter()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect(),
-                    ..settings
-                };
-                // 同 qBittorrent：改了副檔名或 .unwanted 設定，每個 torrent 的檔案馬上改名。
-                if let Some(engine) = self.shared.engine.get() {
-                    let session = Arc::clone(&engine.session);
-                    let disk = settings.disk_options();
-                    self.shared.runtime.spawn_blocking(move || session.set_disk_options(disk));
-                }
-                let mut state = self.shared.lock();
-                state.persist(|store| save_download_settings(store, &settings));
-                state.downloads = settings;
-                Ok(())
-            }
-            Command::SetSpeedSettings(speed) => {
-                let mut state = self.shared.lock();
-                state.limits.download = speed.download;
-                state.limits.upload = speed.upload;
-                state.limits.alt_download = speed.alt_download;
-                state.limits.alt_upload = speed.alt_upload;
-                // 剛開啟（或改了時段）：下一次輪詢照目前的時段設定一次。
-                if !state.scheduler || state.schedule != speed.schedule {
-                    state.scheduled_alt = None;
-                }
-                state.scheduler = speed.scheduler;
-                state.schedule = speed.schedule;
-                state.limit_utp = speed.limit_utp;
-                state.limit_lan = speed.limit_lan;
-                state.persist(|store| {
-                    store.set_setting("download_limit", speed.download)?;
-                    store.set_setting("upload_limit", speed.upload)?;
-                    store.set_setting("alt_download_limit", speed.alt_download)?;
-                    store.set_setting("alt_upload_limit", speed.alt_upload)?;
-                    store.set_setting("scheduler_enabled", u8::from(speed.scheduler))?;
-                    store.set_setting(
-                        "scheduler_start",
-                        crate::model::speed_schedule::format_time(speed.schedule.start),
-                    )?;
-                    store
-                        .set_setting("scheduler_end", crate::model::speed_schedule::format_time(speed.schedule.end))?;
-                    store.set_setting("scheduler_days", speed.schedule.days.to_code())?;
-                    store.set_setting("limit_utp", u8::from(speed.limit_utp))?;
-                    store.set_setting("limit_lan", u8::from(speed.limit_lan))
-                });
-                let limits = state.limits;
-                drop(state);
-                self.shared.apply_limits(limits);
-                if let Some(engine) = self.shared.engine.get() {
-                    engine.session.set_rate_limit_scope(speed.limit_utp, speed.limit_lan);
-                }
-                self.reschedule();
-                Ok(())
-            }
-            Command::AddTrackers { id, urls } => {
-                let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
-                self.edit_trackers(&id, |list| {
-                    for url in urls {
-                        if !list.contains(&url) {
-                            list.push(url);
-                        }
-                    }
-                    Ok(())
-                })
-            }
+            Command::SetGlobalShareLimits(limits) => self.set_global_share_limits(limits),
+            Command::SetCategoryShareLimits { category, limits } => self.set_category_share_limits(category, limits),
+            Command::SetConnectionSettings(settings) => self.set_connection_settings(settings),
+            Command::SetDownloadSettings(settings) => self.set_download_settings(settings),
+            Command::SetSpeedSettings(speed) => self.set_speed_settings(speed),
+            Command::AddTrackers { id, urls } => self.add_trackers(id, urls),
             Command::EditTracker { id, old, new } => {
                 let new = crate::backend::parse_tracker_url(&new)?;
                 self.edit_trackers(&id, |list| edit_tracker_in(list, &old, new))
@@ -505,235 +391,28 @@ impl LibrqbitBackend {
                 engine.session.reannounce_trackers(&handle, &urls);
                 Ok(())
             }
-            Command::BanPeers(ips) => {
-                // 加到手動封鎖的清單（不受 IP 過濾開關影響），已經連上的馬上斷線。
-                let mut next = self.shared.lock().ip_filter.clone();
-                for ip in ips {
-                    let ip = ip.trim().to_string();
-                    // 同 qBittorrent `banSelectedPeers`。
-                    crate::log::log_msg(format!("已手動封鎖使用者「{ip}」"), crate::log::MsgType::Normal);
-                    crate::log::add_peer(ip.clone(), false, "");
-                    if !next.banned.contains(&ip) {
-                        next.banned.push(ip);
-                    }
-                }
-                self.run_execute(Command::SetIpFilter(next))
-            }
-            Command::AddPeers { id, peers } => {
-                let (_, handle) = self.handle(&id)?;
-                // 同 qBittorrent：私人 torrent 不能自己加 peer。
-                if handle.with_metadata(|m| m.info.info().private).unwrap_or(false) {
-                    return Err(BackendError::new(
-                        "私人 torrent 不能自己新增使用者",
-                        "私人 torrent 只能從它的 tracker 取得使用者",
-                    ));
-                }
-                if handle.live().is_none() {
-                    return Err(BackendError::new(
-                        "這個 torrent 沒有在執行，不能新增使用者",
-                        "請先開始這個 torrent，等檢查完成後再新增",
-                    ));
-                }
-                let failed: Vec<String> = peers
-                    .iter()
-                    .filter(|addr| handle.connect_peer(**addr).is_err())
-                    .map(std::string::ToString::to_string)
-                    .collect();
-                if failed.is_empty() {
-                    Ok(())
-                } else {
-                    Err(BackendError::new(
-                        format!("有 {} 個使用者無法新增", failed.len()),
-                        "請確認這個 torrent 還在執行，再試一次",
-                    )
-                    .with_detail(failed.join(", ")))
-                }
-            }
-            Command::SetIpFilter(filter) => {
-                if let Some(bad) = filter.banned.iter().find(|ip| crate::ip_filter::parse_ip(ip).is_none()) {
-                    return Err(BackendError::new(
-                        format!("「{bad}」不是正確的 IP 位址"),
-                        "請一行輸入一個 IPv4 或 IPv6 位址",
-                    ));
-                }
-                {
-                    let mut state = self.shared.lock();
-                    state.persist(|store| {
-                        store.set_setting("ip_filter_enabled", u8::from(filter.enabled))?;
-                        store.set_setting("ip_filter_path", filter.path.trim())?;
-                        store.set_setting("banned_ips", filter.banned.join("\n"))
-                    });
-                    state.ip_filter = filter;
-                }
-                self.shared.apply_ip_filter();
-                Ok(())
-            }
-            Command::SetAutoTrackers(auto) => {
-                {
-                    let mut state = self.shared.lock();
-                    state.persist(|store| {
-                        store.set_setting("add_trackers", u8::from(auto.enabled))?;
-                        store.set_setting("additional_trackers", &auto.list)?;
-                        store.set_setting("add_trackers_from_url", u8::from(auto.from_url_enabled))?;
-                        store.set_setting("additional_trackers_url", auto.url.trim())
-                    });
-                    if !auto.from_url_enabled || auto.url.trim().is_empty() {
-                        state.trackers_from_url.clear();
-                    }
-                    state.auto_trackers = auto;
-                }
-                self.shared.tracker_list_changed.notify_one();
-                Ok(())
-            }
-            Command::SetConnectionLimits(limits) => {
-                // 同 qBittorrent：0 和 -1 都是不限制。
-                let limits = ConnectionLimits {
-                    global: limits.global.filter(|&n| n > 0),
-                    per_torrent: limits.per_torrent.filter(|&n| n > 0),
-                };
-                {
-                    let mut state = self.shared.lock();
-                    state.connection_limits = limits;
-                    let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
-                    state.persist(|store| {
-                        store.set_setting("max_connections", limit(limits.global))?;
-                        store.set_setting("max_connections_per_torrent", limit(limits.per_torrent))
-                    });
-                }
-                self.shared.apply_connection_limits(limits);
-                Ok(())
-            }
-            Command::SetUploadSlots(slots) => {
-                // 同 qBittorrent：0 和 -1 都是不限制。
-                let slots = UploadSlots {
-                    global: slots.global.filter(|&n| n > 0),
-                    per_torrent: slots.per_torrent.filter(|&n| n > 0),
-                };
-                {
-                    let mut state = self.shared.lock();
-                    state.upload_slots = slots;
-                    let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
-                    state.persist(|store| {
-                        store.set_setting("max_uploads", limit(slots.global))?;
-                        store.set_setting("max_uploads_per_torrent", limit(slots.per_torrent))
-                    });
-                }
-                self.shared.apply_upload_slots(slots);
-                Ok(())
-            }
+            Command::BanPeers(ips) => self.ban_peers(ips),
+            Command::AddPeers { id, peers } => self.add_peers(id, peers),
+            Command::SetIpFilter(filter) => self.set_ip_filter(filter),
+            Command::SetAutoTrackers(auto) => self.set_auto_trackers(auto),
+            Command::SetConnectionLimits(limits) => self.set_connection_limits(limits),
+            Command::SetUploadSlots(slots) => self.set_upload_slots(slots),
             Command::SetShareLimits { ids, limits } => self.edit_meta(&ids, |m| m.share_limits = limits),
-            Command::SetSuperSeeding { ids, enabled } => {
-                self.edit_meta(&ids, |m| m.super_seeding = enabled)?;
-                for id in &ids {
-                    if let Ok((_, handle)) = self.handle(id) {
-                        handle.set_super_seeding(enabled);
-                    }
-                }
-                Ok(())
-            }
-            Command::SetQueueSettings(settings) => {
-                {
-                    let mut state = self.shared.lock();
-                    state.queue = settings;
-                    state.persist(|store| save_queue_settings(store, &settings));
-                }
-                self.reschedule();
-                Ok(())
-            }
-            Command::Remove { ids, delete_files } => {
-                let engine = self.shared.engine()?;
-                for id in ids {
-                    let hash = hash_of(&id)?;
-                    let session = Arc::clone(&engine.session);
-                    let shared = Arc::clone(&self.shared);
-                    self.shared.spawn(async move {
-                        let deleted = session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
-                            BackendError::new(
-                                "無法移除這個 torrent",
-                                "請稍後再試一次；若要刪除檔案，請確認檔案沒有被其他程式開啟",
-                            )
-                            .with_detail(format!("{e:#}"))
-                        });
-                        if deleted.is_err() && session.get(TorrentIdOrHash::Hash(hash)).is_some() {
-                            return deleted;
-                        }
-                        // torrent 已經不在清單裡了（可能只是檔案刪不掉）：App 層的資料也一起移除。
-                        let mut state = shared.lock();
-                        let key = id.as_str().to_string();
-                        let name =
-                            state.snapshots.get(&key).map(|(t, _)| t.name.clone()).unwrap_or_else(|| key.clone());
-                        crate::log::log_msg(
-                            if delete_files {
-                                format!("已移除 torrent 並刪除檔案「{name}」")
-                            } else {
-                                format!("已移除 torrent「{name}」")
-                            },
-                            crate::log::MsgType::Normal,
-                        );
-                        state.meta.remove(&key);
-                        state.persist(|store| store.remove(&key));
-                        deleted
-                    });
-                }
-                Ok(())
-            }
-            Command::Rename { id, name } => {
-                let mut state = self.shared.lock();
-                let hash = id.as_str().to_string();
-                let meta = state
-                    .meta
-                    .get_mut(&hash)
-                    .ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了，請重新整理清單"))?;
-                let name = name.trim();
-                meta.name_override = (!name.is_empty()).then(|| name.to_string());
-                state.save_meta(&hash);
-                Ok(())
-            }
-            Command::SetCategory { ids, category } => {
-                let category = category.trim().trim_matches('/').to_string();
-                let mut state = self.shared.lock();
-                for id in &ids {
-                    let hash = id.as_str().to_string();
-                    if let Some(meta) = state.meta.get_mut(&hash) {
-                        meta.category = category.clone();
-                        state.save_meta(&hash);
-                    }
-                }
-                state.reload_labels();
-                Ok(())
-            }
+            Command::SetSuperSeeding { ids, enabled } => self.set_super_seeding(ids, enabled),
+            Command::SetQueueSettings(settings) => self.set_queue_settings(settings),
+            Command::Remove { ids, delete_files } => self.remove(ids, delete_files),
+            Command::Rename { id, name } => self.rename(id, name),
+            Command::SetCategory { ids, category } => self.set_category(ids, category),
             Command::AddTags { ids, tags } => self.set_tags(&ids, |set| set.extend(tags.iter().cloned())),
             Command::RemoveTags { ids, tags } => self.set_tags(&ids, |set| set.retain(|t| !tags.contains(t))),
-            Command::RemoveCategory(name) => {
-                let mut state = self.shared.lock();
-                let prefix = format!("{name}/");
-                // 同 qBittorrent `removeCategory`：這個分類與子分類的 torrent 改到父分類。
-                let parent = share_limits::parent_category(&name).to_string();
-                for meta in state.meta.values_mut() {
-                    if meta.category == name || meta.category.starts_with(&prefix) {
-                        meta.category = parent.clone();
-                    }
-                }
-                state.category_limits.retain(|c, _| c != &name && !c.starts_with(&prefix));
-                state.persist(|store| store.remove_category(&name));
-                state.reload_labels();
-                Ok(())
-            }
+            Command::RemoveCategory(name) => self.remove_category(name),
             Command::CreateTag(name) => {
                 let mut state = self.shared.lock();
                 state.persist(|store| store.create_tag(name.trim()));
                 state.reload_labels();
                 Ok(())
             }
-            Command::RemoveTag(name) => {
-                let mut state = self.shared.lock();
-                for meta in state.meta.values_mut() {
-                    meta.tags.remove(&name);
-                }
-                state.persist(|store| store.remove_tag(&name));
-                state.reload_labels();
-                Ok(())
-            }
+            Command::RemoveTag(name) => self.remove_tag(name),
             Command::SetFilePriority { id, files, priority } => self.set_file_priority(&id, &files, priority),
             Command::Add(request) => self.shared.add(request),
             Command::SetGlobalDownloadLimit(limit) | Command::SetGlobalUploadLimit(limit) => {
@@ -765,177 +444,15 @@ impl LibrqbitBackend {
                 state.persist(|store| store.set_setting("encryption", mode.key()));
                 Ok(())
             }
-            Command::SetAltSpeed(enabled) => {
-                let mut state = self.shared.lock();
-                state.limits.alt_enabled = enabled;
-                let limits = state.limits;
-                state.persist(|store| store.set_setting("alt_speed_enabled", u8::from(enabled)));
-                drop(state);
-                self.shared.apply_limits(limits);
-                Ok(())
-            }
-            Command::Recheck(ids) => {
-                for id in &ids {
-                    let (engine, handle) = self.handle(id)?;
-                    let session = Arc::clone(&engine.session);
-                    self.shared.spawn(async move {
-                        session.recheck(&handle).await.map_err(|e| {
-                            let detail = format!("{e:#}");
-                            if detail.contains("already being checked") {
-                                BackendError::new("這個 torrent 正在檢查中", "請等目前的檢查完成").with_detail(detail)
-                            } else {
-                                BackendError::new("無法重新檢查這個 torrent", "請確認檔案沒有被其他程式鎖住，再試一次")
-                                    .with_detail(detail)
-                            }
-                        })
-                    });
-                }
-                Ok(())
-            }
-            Command::Reannounce(ids) => {
-                for id in &ids {
-                    let (engine, handle) = self.handle(id)?;
-                    // 同 qBittorrent：所有 tracker 立刻宣告（不管最短間隔），公開 torrent 另外查一次 DHT。
-                    // 只對執行中的 torrent 有作用（librqbit 暫停時不跟 tracker 聯絡）。
-                    engine.session.reannounce(&handle);
-                }
-                Ok(())
-            }
-            Command::SetLocation { ids, save_path, download_path } => {
-                let absolute = |p: &str| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_absolute();
-                if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
-                    return Err(BackendError::new("儲存位置要是完整的資料夾路徑", folder_hint()));
-                }
-                let save_path = save_path.trim().to_string();
-                for id in ids {
-                    let (_, handle) = self.handle(&id)?;
-                    let hash = id.as_str().to_string();
-                    let finished = handle.stats().finished;
-                    // 還沒下載完、有另一個路徑：放在那裡，完成後搬到儲存路徑（qBittorrent
-                    // `TorrentImpl::adjustStorageLocation`）。
-                    let (target, move_on_finish) = match download_path.as_deref().map(str::trim) {
-                        Some(dp) if !finished => (dp.to_string(), Some(save_path.clone())),
-                        _ => (save_path.clone(), None),
-                    };
-                    {
-                        let mut state = self.shared.lock();
-                        if let Some(meta) = state.meta.get_mut(&hash) {
-                            meta.move_on_finish = move_on_finish;
-                        }
-                        state.save_meta(&hash);
-                    }
-                    if std::path::Path::new(&target) != handle.save_path() {
-                        self.run_execute(Command::Move { ids: vec![id], save_path: target })?;
-                    }
-                }
-                Ok(())
-            }
+            Command::SetAltSpeed(enabled) => self.set_alt_speed(enabled),
+            Command::Recheck(ids) => self.recheck(ids),
+            Command::Reannounce(ids) => self.reannounce(ids),
+            Command::SetLocation { ids, save_path, download_path } => self.set_location(ids, save_path, download_path),
             Command::SetPeerDiscovery { ids, dht_disabled, pex_disabled, lsd_disabled } => {
-                for id in ids {
-                    let (engine, handle) = self.handle(&id)?;
-                    let hash = id.as_str().to_string();
-                    let flags = {
-                        let mut state = self.shared.lock();
-                        let Some(meta) = state.meta.get_mut(&hash) else { continue };
-                        meta.dht_disabled = dht_disabled.unwrap_or(meta.dht_disabled);
-                        meta.pex_disabled = pex_disabled.unwrap_or(meta.pex_disabled);
-                        meta.lsd_disabled = lsd_disabled.unwrap_or(meta.lsd_disabled);
-                        let flags = (meta.dht_disabled, meta.pex_disabled, meta.lsd_disabled);
-                        state.save_meta(&hash);
-                        flags
-                    };
-                    engine.session.set_peer_discovery(&handle, !flags.0, !flags.1, !flags.2);
-                }
-                Ok(())
+                self.set_peer_discovery(ids, dht_disabled, pex_disabled, lsd_disabled)
             }
-            Command::ExportTorrents { ids, folder } => {
-                let folder = PathBuf::from(folder.trim());
-                if !folder.is_absolute() || !folder.is_dir() {
-                    return Err(BackendError::new("找不到要存放匯出檔案的資料夾", "請輸入已經存在的資料夾的完整路徑"));
-                }
-                let mut failed = false;
-                for id in &ids {
-                    let (_, handle) = self.handle(id)?;
-                    let name = handle.name().unwrap_or_else(|| handle.info_hash().as_string());
-                    let path = unique_torrent_path(&folder, &valid_file_name(&name));
-                    let result = handle
-                        .export_torrent_bytes()
-                        .map_err(|e| format!("{e:#}"))
-                        .and_then(|bytes| std::fs::write(&path, &bytes).map_err(|e| e.to_string()));
-                    match result {
-                        Ok(()) => crate::log::log_msg(
-                            format!("已匯出 torrent「{name}」到「{}」", path.display()),
-                            crate::log::MsgType::Info,
-                        ),
-                        Err(reason) => {
-                            // 同 qBittorrent：每個失敗的寫一則警告，最後再告訴使用者看執行紀錄。
-                            crate::log::log_msg(
-                                format!("無法匯出 torrent「{name}」到「{}」：{reason}", path.display()),
-                                crate::log::MsgType::Warning,
-                            );
-                            failed = true;
-                        }
-                    }
-                }
-                if failed {
-                    return Err(BackendError::new(
-                        "有些 .torrent 檔匯出失敗",
-                        "詳細原因請看執行紀錄；可以換一個資料夾再試一次",
-                    ));
-                }
-                Ok(())
-            }
-            Command::Move { ids, save_path } => {
-                let target = PathBuf::from(save_path.trim());
-                if save_path.trim().is_empty() || !target.is_absolute() {
-                    return Err(BackendError::new(
-                        "搬移的目的地要是完整的資料夾路徑",
-                        if cfg!(windows) {
-                            "請輸入像「D:\\下載\\影片」這樣的路徑"
-                        } else {
-                            "請輸入像「/home/使用者/下載/影片」這樣、以 / 開頭的路徑"
-                        },
-                    ));
-                }
-                for id in &ids {
-                    let (engine, handle) = self.handle(id)?;
-                    let session = Arc::clone(&engine.session);
-                    let target = target.clone();
-                    let name = handle.name().unwrap_or_default();
-                    self.shared.spawn(async move {
-                        let shown = target.display().to_string();
-                        session
-                            .move_storage(&handle, target)
-                            .await
-                            .map(|()| {
-                                crate::log::log_msg(
-                                    format!("已搬移 torrent「{name}」到「{shown}」"),
-                                    crate::log::MsgType::Normal,
-                                );
-                            })
-                            .map_err(|e| {
-                                let detail = format!("{e:#}");
-                                if detail.contains("destination file already exists") {
-                                    BackendError::new(
-                                        "目的地已經有同名的檔案，沒有搬移任何檔案",
-                                        "請換一個資料夾，或先把那些檔案移走",
-                                    )
-                                } else if detail.contains("being checked") {
-                                    BackendError::new("這個 torrent 正在檢查中，不能搬移", "請等檢查完成後再搬移")
-                                } else if detail.contains("already being moved") {
-                                    BackendError::new("這個 torrent 正在搬移中", "請等目前的搬移完成")
-                                } else {
-                                    BackendError::new(
-                                        "無法搬移檔案，已經搬過去的檔案都搬回原處了",
-                                        "請確認目的地資料夾可以寫入、空間足夠，再試一次",
-                                    )
-                                }
-                                .with_detail(detail)
-                            })
-                    });
-                }
-                Ok(())
-            }
+            Command::ExportTorrents { ids, folder } => self.export_torrents(ids, folder),
+            Command::Move { ids, save_path } => self.move_torrents(ids, save_path),
             Command::AddWebSeeds { id, urls } => self.edit_web_seeds(&id, &urls, true),
             Command::RemoveWebSeeds { id, urls } => self.edit_web_seeds(&id, &urls, false),
             Command::SetDownloadLimit { ids, limit } => self.set_torrent_limit(&ids, limit, false),
@@ -943,5 +460,342 @@ impl LibrqbitBackend {
             Command::SetSequential { ids, enabled } => self.set_piece_order(&ids, |m| m.sequential = enabled),
             Command::SetFirstLastPiece { ids, enabled } => self.set_piece_order(&ids, |m| m.first_last_piece = enabled),
         }
+    }
+
+    pub(super) fn add_trackers(&self, id: TorrentId, urls: Vec<String>) -> Result<(), BackendError> {
+        let urls = urls.iter().map(|u| crate::backend::parse_tracker_url(u)).collect::<Result<Vec<_>, _>>()?;
+        self.edit_trackers(&id, |list| {
+            for url in urls {
+                if !list.contains(&url) {
+                    list.push(url);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn ban_peers(&self, ips: Vec<String>) -> Result<(), BackendError> {
+        // 加到手動封鎖的清單（不受 IP 過濾開關影響），已經連上的馬上斷線。
+        let mut next = self.shared.lock().ip_filter.clone();
+        for ip in ips {
+            let ip = ip.trim().to_string();
+            // 同 qBittorrent `banSelectedPeers`。
+            crate::log::log_msg(format!("已手動封鎖使用者「{ip}」"), crate::log::MsgType::Normal);
+            crate::log::add_peer(ip.clone(), false, "");
+            if !next.banned.contains(&ip) {
+                next.banned.push(ip);
+            }
+        }
+        self.run_command(Command::SetIpFilter(next))
+    }
+
+    pub(super) fn add_peers(&self, id: TorrentId, peers: Vec<std::net::SocketAddr>) -> Result<(), BackendError> {
+        let (_, handle) = self.handle(&id)?;
+        // 同 qBittorrent：私人 torrent 不能自己加 peer。
+        if handle.with_metadata(|m| m.info.info().private).unwrap_or(false) {
+            return Err(BackendError::new(
+                "私人 torrent 不能自己新增使用者",
+                "私人 torrent 只能從它的 tracker 取得使用者",
+            ));
+        }
+        if handle.live().is_none() {
+            return Err(BackendError::new(
+                "這個 torrent 沒有在執行，不能新增使用者",
+                "請先開始這個 torrent，等檢查完成後再新增",
+            ));
+        }
+        let failed: Vec<String> = peers
+            .iter()
+            .filter(|addr| handle.connect_peer(**addr).is_err())
+            .map(std::string::ToString::to_string)
+            .collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                format!("有 {} 個使用者無法新增", failed.len()),
+                "請確認這個 torrent 還在執行，再試一次",
+            )
+            .with_detail(failed.join(", ")))
+        }
+    }
+
+    pub(super) fn set_super_seeding(&self, ids: Vec<TorrentId>, enabled: bool) -> Result<(), BackendError> {
+        self.edit_meta(&ids, |m| m.super_seeding = enabled)?;
+        for id in &ids {
+            if let Ok((_, handle)) = self.handle(id) {
+                handle.set_super_seeding(enabled);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove(&self, ids: Vec<TorrentId>, delete_files: bool) -> Result<(), BackendError> {
+        let engine = self.shared.engine()?;
+        for id in ids {
+            let hash = hash_of(&id)?;
+            let session = Arc::clone(&engine.session);
+            let shared = Arc::clone(&self.shared);
+            self.shared.spawn(async move {
+                let deleted = session.delete(TorrentIdOrHash::Hash(hash), delete_files).await.map_err(|e| {
+                    BackendError::new(
+                        "無法移除這個 torrent",
+                        "請稍後再試一次；若要刪除檔案，請確認檔案沒有被其他程式開啟",
+                    )
+                    .with_detail(format!("{e:#}"))
+                });
+                if deleted.is_err() && session.get(TorrentIdOrHash::Hash(hash)).is_some() {
+                    return deleted;
+                }
+                // torrent 已經不在清單裡了（可能只是檔案刪不掉）：App 層的資料也一起移除。
+                let mut state = shared.lock();
+                let key = id.as_str().to_string();
+                let name = state.snapshots.get(&key).map(|(t, _)| t.name.clone()).unwrap_or_else(|| key.clone());
+                crate::log::log_msg(
+                    if delete_files {
+                        format!("已移除 torrent 並刪除檔案「{name}」")
+                    } else {
+                        format!("已移除 torrent「{name}」")
+                    },
+                    crate::log::MsgType::Normal,
+                );
+                state.meta.remove(&key);
+                state.persist(|store| store.remove(&key));
+                deleted
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn rename(&self, id: TorrentId, name: String) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        let hash = id.as_str().to_string();
+        let meta = state
+            .meta
+            .get_mut(&hash)
+            .ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了，請重新整理清單"))?;
+        let name = name.trim();
+        meta.name_override = (!name.is_empty()).then(|| name.to_string());
+        state.save_meta(&hash);
+        Ok(())
+    }
+
+    pub(super) fn set_category(&self, ids: Vec<TorrentId>, category: String) -> Result<(), BackendError> {
+        let category = category.trim().trim_matches('/').to_string();
+        let mut state = self.shared.lock();
+        for id in &ids {
+            let hash = id.as_str().to_string();
+            if let Some(meta) = state.meta.get_mut(&hash) {
+                meta.category = category.clone();
+                state.save_meta(&hash);
+            }
+        }
+        state.reload_labels();
+        Ok(())
+    }
+
+    pub(super) fn remove_category(&self, name: String) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        let prefix = format!("{name}/");
+        // 同 qBittorrent `removeCategory`：這個分類與子分類的 torrent 改到父分類。
+        let parent = share_limits::parent_category(&name).to_string();
+        for meta in state.meta.values_mut() {
+            if meta.category == name || meta.category.starts_with(&prefix) {
+                meta.category = parent.clone();
+            }
+        }
+        state.category_limits.retain(|c, _| c != &name && !c.starts_with(&prefix));
+        state.persist(|store| store.remove_category(&name));
+        state.reload_labels();
+        Ok(())
+    }
+
+    pub(super) fn remove_tag(&self, name: String) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        for meta in state.meta.values_mut() {
+            meta.tags.remove(&name);
+        }
+        state.persist(|store| store.remove_tag(&name));
+        state.reload_labels();
+        Ok(())
+    }
+
+    pub(super) fn recheck(&self, ids: Vec<TorrentId>) -> Result<(), BackendError> {
+        for id in &ids {
+            let (engine, handle) = self.handle(id)?;
+            let session = Arc::clone(&engine.session);
+            self.shared.spawn(async move {
+                session.recheck(&handle).await.map_err(|e| {
+                    let detail = format!("{e:#}");
+                    if detail.contains("already being checked") {
+                        BackendError::new("這個 torrent 正在檢查中", "請等目前的檢查完成").with_detail(detail)
+                    } else {
+                        BackendError::new("無法重新檢查這個 torrent", "請確認檔案沒有被其他程式鎖住，再試一次")
+                            .with_detail(detail)
+                    }
+                })
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn reannounce(&self, ids: Vec<TorrentId>) -> Result<(), BackendError> {
+        for id in &ids {
+            let (engine, handle) = self.handle(id)?;
+            // 同 qBittorrent：所有 tracker 立刻宣告（不管最短間隔），公開 torrent 另外查一次 DHT。
+            // 只對執行中的 torrent 有作用（librqbit 暫停時不跟 tracker 聯絡）。
+            engine.session.reannounce(&handle);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_location(
+        &self,
+        ids: Vec<TorrentId>,
+        save_path: String,
+        download_path: Option<String>,
+    ) -> Result<(), BackendError> {
+        let absolute = |p: &str| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_absolute();
+        if !absolute(&save_path) || download_path.as_deref().is_some_and(|p| !absolute(p)) {
+            return Err(BackendError::new("儲存位置要是完整的資料夾路徑", folder_hint()));
+        }
+        let save_path = save_path.trim().to_string();
+        for id in ids {
+            let (_, handle) = self.handle(&id)?;
+            let hash = id.as_str().to_string();
+            let finished = handle.stats().finished;
+            // 還沒下載完、有另一個路徑：放在那裡，完成後搬到儲存路徑（qBittorrent
+            // `TorrentImpl::adjustStorageLocation`）。
+            let (target, move_on_finish) = match download_path.as_deref().map(str::trim) {
+                Some(dp) if !finished => (dp.to_string(), Some(save_path.clone())),
+                _ => (save_path.clone(), None),
+            };
+            {
+                let mut state = self.shared.lock();
+                if let Some(meta) = state.meta.get_mut(&hash) {
+                    meta.move_on_finish = move_on_finish;
+                }
+                state.save_meta(&hash);
+            }
+            if std::path::Path::new(&target) != handle.save_path() {
+                self.run_command(Command::Move { ids: vec![id], save_path: target })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_peer_discovery(
+        &self,
+        ids: Vec<TorrentId>,
+        dht_disabled: Option<bool>,
+        pex_disabled: Option<bool>,
+        lsd_disabled: Option<bool>,
+    ) -> Result<(), BackendError> {
+        for id in ids {
+            let (engine, handle) = self.handle(&id)?;
+            let hash = id.as_str().to_string();
+            let flags = {
+                let mut state = self.shared.lock();
+                let Some(meta) = state.meta.get_mut(&hash) else { continue };
+                meta.dht_disabled = dht_disabled.unwrap_or(meta.dht_disabled);
+                meta.pex_disabled = pex_disabled.unwrap_or(meta.pex_disabled);
+                meta.lsd_disabled = lsd_disabled.unwrap_or(meta.lsd_disabled);
+                let flags = (meta.dht_disabled, meta.pex_disabled, meta.lsd_disabled);
+                state.save_meta(&hash);
+                flags
+            };
+            engine.session.set_peer_discovery(&handle, !flags.0, !flags.1, !flags.2);
+        }
+        Ok(())
+    }
+
+    pub(super) fn export_torrents(&self, ids: Vec<TorrentId>, folder: String) -> Result<(), BackendError> {
+        let folder = PathBuf::from(folder.trim());
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(BackendError::new("找不到要存放匯出檔案的資料夾", "請輸入已經存在的資料夾的完整路徑"));
+        }
+        let mut failed = false;
+        for id in &ids {
+            let (_, handle) = self.handle(id)?;
+            let name = handle.name().unwrap_or_else(|| handle.info_hash().as_string());
+            let path = unique_torrent_path(&folder, &valid_file_name(&name));
+            let result = handle
+                .export_torrent_bytes()
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|bytes| std::fs::write(&path, &bytes).map_err(|e| e.to_string()));
+            match result {
+                Ok(()) => crate::log::log_msg(
+                    format!("已匯出 torrent「{name}」到「{}」", path.display()),
+                    crate::log::MsgType::Info,
+                ),
+                Err(reason) => {
+                    // 同 qBittorrent：每個失敗的寫一則警告，最後再告訴使用者看執行紀錄。
+                    crate::log::log_msg(
+                        format!("無法匯出 torrent「{name}」到「{}」：{reason}", path.display()),
+                        crate::log::MsgType::Warning,
+                    );
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            return Err(BackendError::new(
+                "有些 .torrent 檔匯出失敗",
+                "詳細原因請看執行紀錄；可以換一個資料夾再試一次",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_torrents(&self, ids: Vec<TorrentId>, save_path: String) -> Result<(), BackendError> {
+        let target = PathBuf::from(save_path.trim());
+        if save_path.trim().is_empty() || !target.is_absolute() {
+            return Err(BackendError::new(
+                "搬移的目的地要是完整的資料夾路徑",
+                if cfg!(windows) {
+                    "請輸入像「D:\\下載\\影片」這樣的路徑"
+                } else {
+                    "請輸入像「/home/使用者/下載/影片」這樣、以 / 開頭的路徑"
+                },
+            ));
+        }
+        for id in &ids {
+            let (engine, handle) = self.handle(id)?;
+            let session = Arc::clone(&engine.session);
+            let target = target.clone();
+            let name = handle.name().unwrap_or_default();
+            self.shared.spawn(async move {
+                let shown = target.display().to_string();
+                session
+                    .move_storage(&handle, target)
+                    .await
+                    .map(|()| {
+                        crate::log::log_msg(
+                            format!("已搬移 torrent「{name}」到「{shown}」"),
+                            crate::log::MsgType::Normal,
+                        );
+                    })
+                    .map_err(|e| {
+                        let detail = format!("{e:#}");
+                        if detail.contains("destination file already exists") {
+                            BackendError::new(
+                                "目的地已經有同名的檔案，沒有搬移任何檔案",
+                                "請換一個資料夾，或先把那些檔案移走",
+                            )
+                        } else if detail.contains("being checked") {
+                            BackendError::new("這個 torrent 正在檢查中，不能搬移", "請等檢查完成後再搬移")
+                        } else if detail.contains("already being moved") {
+                            BackendError::new("這個 torrent 正在搬移中", "請等目前的搬移完成")
+                        } else {
+                            BackendError::new(
+                                "無法搬移檔案，已經搬過去的檔案都搬回原處了",
+                                "請確認目的地資料夾可以寫入、空間足夠，再試一次",
+                            )
+                        }
+                        .with_detail(detail)
+                    })
+            });
+        }
+        Ok(())
     }
 }

@@ -62,7 +62,7 @@ use crate::model::{
 
 pub(crate) use commands::edit_tracker_in;
 pub use config::EngineConfig;
-use {add::*, config::*, errors::*, session::*, settings::*, snapshot::*, state::*};
+use {config::*, errors::*, session::*, settings::*, snapshot::*, state::*};
 
 /// librqbit 的 `ManagedTorrentHandle`（沒有對外匯出，型別本身就是這個）。
 type Handle = Arc<librqbit::ManagedTorrent>;
@@ -700,6 +700,6 @@ impl TorrentBackend for LibrqbitBackend {
     }
 
     fn execute(&self, command: Command) -> Result<(), BackendError> {
-        self.run_execute(command)
+        self.run_command(command)
     }
 }

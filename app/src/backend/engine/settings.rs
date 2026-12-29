@@ -459,3 +459,206 @@ impl Shared {
         }
     }
 }
+
+impl LibrqbitBackend {
+    pub(super) fn set_global_share_limits(&self, limits: ShareLimits) -> Result<(), BackendError> {
+        {
+            let mut state = self.shared.lock();
+            state.share_limits = limits;
+            state.persist(|store| save_share_limits(store, &limits));
+        }
+        self.reschedule();
+        Ok(())
+    }
+
+    pub(super) fn set_category_share_limits(&self, category: String, limits: ShareLimits) -> Result<(), BackendError> {
+        let category = category.trim().trim_matches('/').to_string();
+        if category.is_empty() {
+            return Err(BackendError::new("分類名稱不能是空白", "請輸入分類名稱"));
+        }
+        {
+            let mut state = self.shared.lock();
+            if limits == ShareLimits::default() {
+                state.category_limits.remove(&category);
+            } else {
+                state.category_limits.insert(category.clone(), limits);
+            }
+            state.persist(|store| store.set_category_share_limits(&category, &limits));
+            state.reload_labels();
+        }
+        self.reschedule();
+        Ok(())
+    }
+
+    pub(super) fn set_connection_settings(&self, settings: ConnectionSettings) -> Result<(), BackendError> {
+        if settings.port == Some(0) {
+            return Err(BackendError::new("監聽埠不正確", "請輸入 1 到 65535 之間的數字"));
+        }
+        let settings = ConnectionSettings { max_checking: settings.max_checking.max(1), ..settings };
+        crate::net::set(settings.proxy.clone());
+        let mut state = self.shared.lock();
+        state.persist(|store| save_connection_settings(store, &settings));
+        state.connection = settings;
+        Ok(())
+    }
+
+    pub(super) fn set_download_settings(&self, settings: DownloadSettings) -> Result<(), BackendError> {
+        let absolute = |p: &str| p.trim().is_empty() || std::path::Path::new(p.trim()).is_absolute();
+        if settings.save_path.trim().is_empty() || !absolute(&settings.save_path) {
+            return Err(BackendError::new("預設儲存路徑要是完整的資料夾路徑", folder_hint()));
+        }
+        if settings.use_download_path
+            && (settings.download_path.trim().is_empty() || !absolute(&settings.download_path))
+        {
+            return Err(BackendError::new("未完成的 torrent 的路徑要是完整的資料夾路徑", folder_hint()));
+        }
+        let settings = DownloadSettings {
+            save_path: settings.save_path.trim().to_string(),
+            download_path: settings.download_path.trim().to_string(),
+            excluded_names: settings
+                .excluded_names
+                .iter()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect(),
+            ..settings
+        };
+        // 同 qBittorrent：改了副檔名或 .unwanted 設定，每個 torrent 的檔案馬上改名。
+        if let Some(engine) = self.shared.engine.get() {
+            let session = Arc::clone(&engine.session);
+            let disk = settings.disk_options();
+            self.shared.runtime.spawn_blocking(move || session.set_disk_options(disk));
+        }
+        let mut state = self.shared.lock();
+        state.persist(|store| save_download_settings(store, &settings));
+        state.downloads = settings;
+        Ok(())
+    }
+
+    pub(super) fn set_speed_settings(&self, speed: SpeedSettings) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        state.limits.download = speed.download;
+        state.limits.upload = speed.upload;
+        state.limits.alt_download = speed.alt_download;
+        state.limits.alt_upload = speed.alt_upload;
+        // 剛開啟（或改了時段）：下一次輪詢照目前的時段設定一次。
+        if !state.scheduler || state.schedule != speed.schedule {
+            state.scheduled_alt = None;
+        }
+        state.scheduler = speed.scheduler;
+        state.schedule = speed.schedule;
+        state.limit_utp = speed.limit_utp;
+        state.limit_lan = speed.limit_lan;
+        state.persist(|store| {
+            store.set_setting("download_limit", speed.download)?;
+            store.set_setting("upload_limit", speed.upload)?;
+            store.set_setting("alt_download_limit", speed.alt_download)?;
+            store.set_setting("alt_upload_limit", speed.alt_upload)?;
+            store.set_setting("scheduler_enabled", u8::from(speed.scheduler))?;
+            store.set_setting("scheduler_start", crate::model::speed_schedule::format_time(speed.schedule.start))?;
+            store.set_setting("scheduler_end", crate::model::speed_schedule::format_time(speed.schedule.end))?;
+            store.set_setting("scheduler_days", speed.schedule.days.to_code())?;
+            store.set_setting("limit_utp", u8::from(speed.limit_utp))?;
+            store.set_setting("limit_lan", u8::from(speed.limit_lan))
+        });
+        let limits = state.limits;
+        drop(state);
+        self.shared.apply_limits(limits);
+        if let Some(engine) = self.shared.engine.get() {
+            engine.session.set_rate_limit_scope(speed.limit_utp, speed.limit_lan);
+        }
+        self.reschedule();
+        Ok(())
+    }
+
+    pub(super) fn set_ip_filter(&self, filter: IpFilterSettings) -> Result<(), BackendError> {
+        if let Some(bad) = filter.banned.iter().find(|ip| crate::ip_filter::parse_ip(ip).is_none()) {
+            return Err(BackendError::new(format!("「{bad}」不是正確的 IP 位址"), "請一行輸入一個 IPv4 或 IPv6 位址"));
+        }
+        {
+            let mut state = self.shared.lock();
+            state.persist(|store| {
+                store.set_setting("ip_filter_enabled", u8::from(filter.enabled))?;
+                store.set_setting("ip_filter_path", filter.path.trim())?;
+                store.set_setting("banned_ips", filter.banned.join("\n"))
+            });
+            state.ip_filter = filter;
+        }
+        self.shared.apply_ip_filter();
+        Ok(())
+    }
+
+    pub(super) fn set_auto_trackers(&self, auto: AutoTrackers) -> Result<(), BackendError> {
+        {
+            let mut state = self.shared.lock();
+            state.persist(|store| {
+                store.set_setting("add_trackers", u8::from(auto.enabled))?;
+                store.set_setting("additional_trackers", &auto.list)?;
+                store.set_setting("add_trackers_from_url", u8::from(auto.from_url_enabled))?;
+                store.set_setting("additional_trackers_url", auto.url.trim())
+            });
+            if !auto.from_url_enabled || auto.url.trim().is_empty() {
+                state.trackers_from_url.clear();
+            }
+            state.auto_trackers = auto;
+        }
+        self.shared.tracker_list_changed.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn set_connection_limits(&self, limits: ConnectionLimits) -> Result<(), BackendError> {
+        // 同 qBittorrent：0 和 -1 都是不限制。
+        let limits = ConnectionLimits {
+            global: limits.global.filter(|&n| n > 0),
+            per_torrent: limits.per_torrent.filter(|&n| n > 0),
+        };
+        {
+            let mut state = self.shared.lock();
+            state.connection_limits = limits;
+            let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
+            state.persist(|store| {
+                store.set_setting("max_connections", limit(limits.global))?;
+                store.set_setting("max_connections_per_torrent", limit(limits.per_torrent))
+            });
+        }
+        self.shared.apply_connection_limits(limits);
+        Ok(())
+    }
+
+    pub(super) fn set_upload_slots(&self, slots: UploadSlots) -> Result<(), BackendError> {
+        // 同 qBittorrent：0 和 -1 都是不限制。
+        let slots =
+            UploadSlots { global: slots.global.filter(|&n| n > 0), per_torrent: slots.per_torrent.filter(|&n| n > 0) };
+        {
+            let mut state = self.shared.lock();
+            state.upload_slots = slots;
+            let limit = |v: Option<u32>| v.map(i64::from).unwrap_or(-1);
+            state.persist(|store| {
+                store.set_setting("max_uploads", limit(slots.global))?;
+                store.set_setting("max_uploads_per_torrent", limit(slots.per_torrent))
+            });
+        }
+        self.shared.apply_upload_slots(slots);
+        Ok(())
+    }
+
+    pub(super) fn set_queue_settings(&self, settings: QueueSettings) -> Result<(), BackendError> {
+        {
+            let mut state = self.shared.lock();
+            state.queue = settings;
+            state.persist(|store| save_queue_settings(store, &settings));
+        }
+        self.reschedule();
+        Ok(())
+    }
+
+    pub(super) fn set_alt_speed(&self, enabled: bool) -> Result<(), BackendError> {
+        let mut state = self.shared.lock();
+        state.limits.alt_enabled = enabled;
+        let limits = state.limits;
+        state.persist(|store| store.set_setting("alt_speed_enabled", u8::from(enabled)));
+        drop(state);
+        self.shared.apply_limits(limits);
+        Ok(())
+    }
+}

@@ -304,15 +304,15 @@ pub(super) fn build_snapshot(
 
     // Tracker 狀態（fork 補上的）：每次宣告與 scrape 的結果。從來沒有執行過的 torrent 還沒有紀錄，
     // 這時只列出網址、狀態是「尚未聯絡」。
-    let statuses: HashMap<String, librqbit::TrackerStatus> = handle.tracker_statuses().into_iter().collect();
-    let mut urls: Vec<String> = handle.trackers().iter().map(std::string::ToString::to_string).collect();
-    urls.sort();
+    // 兩份清單都照網址排序。
+    let statuses = handle.tracker_statuses();
     let now = Instant::now();
-    t.trackers = urls
+    t.trackers = handle
+        .trackers()
         .into_iter()
-        .map(|url| match statuses.get(&url) {
-            Some(status) => tracker_entry(url, status, now),
-            None => TrackerEntry { url, ..TrackerEntry::default() },
+        .map(|url| match statuses.binary_search_by(|(u, _)| u.as_str().cmp(url.as_str())) {
+            Ok(i) => tracker_entry(url.into(), &statuses[i].1, now),
+            Err(_) => TrackerEntry { url: url.into(), ..TrackerEntry::default() },
         })
         .collect();
     // 同 qBittorrent：括號裡的整個 swarm 數量取各 tracker 回報的最大值。

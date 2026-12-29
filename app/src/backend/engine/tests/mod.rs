@@ -1,6 +1,7 @@
 // qbt-rs — librqbit 後端的測試：單元測試與整合測試共用的工具
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::add::{add_torrent_source, is_torrent_file};
 use super::commands::valid_file_name;
 use super::*;
 
