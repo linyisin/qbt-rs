@@ -11,7 +11,7 @@ use iced::{Alignment, Element, Length};
 
 use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
-    SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
+    SettingsMessage, SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
 };
 use crate::backend::{ContentLayout, EncryptionMode, PeerProtocol, StopCondition, TorrentPreview};
 use crate::format::{self, UnitSystem};
@@ -200,12 +200,12 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         Some(d) => {
             torrents = torrents
                 .push(check("完成時重新檢查 torrent", d.recheck_on_completion, |v| {
-                    Message::SettingsDownloads(D::RecheckOnCompletion(v))
+                    Message::Settings(SettingsMessage::Downloads(D::RecheckOnCompletion(v)))
                 }))
                 .push(note("下載完成後再檢查一次所有檔案，確認資料正確才開始做種；只會檢查一次。"))
                 .push(labeled(
                     ".torrent 檔大小上限（MiB）",
-                    number_field(&d.size_limit, |v| Message::SettingsDownloads(D::SizeLimit(v))),
+                    number_field(&d.size_limit, |v| Message::Settings(SettingsMessage::Downloads(D::SizeLimit(v)))),
                 ))
                 .push(note("本機檔案、監視的資料夾與網址下載的 .torrent 檔超過這個大小就不加入（預設 100 MiB）。"));
         }
@@ -213,11 +213,11 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     }
     let confirms = column![
         section_title("確認"),
-        check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::SettingsAdvanced(
-            A::ConfirmRecheck(v)
+        check("重新檢查 torrent 前先確認", a.confirm_recheck, |v| Message::Settings(
+            SettingsMessage::Advanced(A::ConfirmRecheck(v))
         )),
-        check("移除所有標籤前先確認", a.confirm_remove_all_tags, |v| Message::SettingsAdvanced(
-            A::ConfirmRemoveAllTags(v)
+        check("移除所有標籤前先確認", a.confirm_remove_all_tags, |v| Message::Settings(
+            SettingsMessage::Advanced(A::ConfirmRemoveAllTags(v))
         )),
     ]
     .spacing(size::SPACE_2);
@@ -225,7 +225,12 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         section_title("介面"),
         labeled(
             "自訂應用程式執行個體名稱",
-            input("（不顯示）", &a.instance_name, |v| Message::SettingsAdvanced(A::InstanceName(v)), false),
+            input(
+                "（不顯示）",
+                &a.instance_name,
+                |v| Message::Settings(SettingsMessage::Advanced(A::InstanceName(v))),
+                false
+            ),
         ),
         note("會接在視窗標題後面，方便分辨同時開著的多個 qbt-rs。"),
     ]
@@ -251,7 +256,7 @@ fn advanced_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     let network = column![
         section_title("網路"),
         // 對照 qBittorrent「選項 → 進階 → 解析 peer 的國家」（預設關閉）。
-        check("解析 peer 的國家／地區", form.resolve_countries, Message::SettingsResolveCountries),
+        check("解析 peer 的國家／地區", form.resolve_countries, |v| Message::Settings(SettingsMessage::ResolveCountries(v))),
         note("開啟後會從 DB-IP（db-ip.com）下載免費的 IP 地理位置資料庫，之後每個月自動更新；「使用者」分頁會多一欄國家／地區。"),
     ]
     .spacing(size::SPACE_2);
@@ -1046,7 +1051,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
             .padding([0.0, size::SPACE_2])
             .style(theme::sidebar_item(selected))
-            .on_press(Message::SettingsPage(page)),
+            .on_press(Message::Settings(SettingsMessage::Page(page))),
         );
     }
     let nav = column![pages, space().height(Length::Fill), note("Ctrl+Tab 換頁")]
@@ -1120,7 +1125,7 @@ fn file_log_section<'a>(app: &'a App, f: &'a crate::app::FileLogForm) -> Element
     use crate::app::FileLogChange as C;
     use crate::file_logger::{AgeType, FileLogSettings};
     fn msg(change: C) -> Message {
-        Message::SettingsFileLog(change)
+        Message::Settings(SettingsMessage::FileLog(change))
     }
     let on = f.enabled;
     let number = |value: &'a str, active: bool, on_input: fn(String) -> C| -> Element<'a, Message> {
@@ -1238,7 +1243,7 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         return column![note("目前的引擎不支援下載設定。")];
     };
     fn msg(change: D) -> Message {
-        Message::SettingsDownloads(change)
+        Message::Settings(SettingsMessage::Downloads(change))
     }
     // 輸入框：`enabled` 為 false 時停用（同 qBittorrent，相依的欄位跟著上層的核取方塊）。
     let field = |placeholder: &'static str, value: &str, enabled: bool, mono: bool, on_input: fn(String) -> D| {
@@ -1366,7 +1371,7 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
     use crate::app::DownloadsChange as D;
     use crate::mail::SmtpEncryption;
     fn msg(change: D) -> Message {
-        Message::SettingsDownloads(change)
+        Message::Settings(SettingsMessage::Downloads(change))
     }
     let m = &f.mail;
     let on = m.enabled;
@@ -1459,7 +1464,7 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
     };
     let mut list = column![section_title("自動從這些資料夾加入 torrent")].spacing(size::SPACE_2);
     for (i, f) in folders.iter().enumerate() {
-        let msg = move |change: D| Message::SettingsDownloads(change);
+        let msg = move |change: D| Message::Settings(SettingsMessage::Downloads(change));
         let mut entry = column![
             row![
                 container(labeled(
@@ -1511,7 +1516,7 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
         }
         list = list.push(entry);
     }
-    list.push(row![secondary_button("新增資料夾", Some(Message::SettingsDownloads(D::WatchAdd)))])
+    list.push(row![secondary_button("新增資料夾", Some(Message::Settings(SettingsMessage::Downloads(D::WatchAdd))))])
         .push(note(
             "每 10 秒檢查一次資料夾裡的 .torrent 與 .magnet 檔（.magnet 檔一行一個磁力連結），直接加入、不顯示新增對話框，加入後刪除檔案。讀不懂的 .torrent 檔會再試幾次，最後改名成 .qbt_rejected。包含子資料夾時，子資料夾裡的 torrent 存到儲存路徑底下同名的資料夾。",
         ))
@@ -1525,7 +1530,7 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
     let Some(f) = &form.speed else {
         return column![note("目前的引擎不支援速度設定。")];
     };
-    let msg = |c: fn(String) -> S| move |v| Message::SettingsSpeed(c(v));
+    let msg = |c: fn(String) -> S| move |v| Message::Settings(SettingsMessage::Speed(c(v)));
     let rate_pair =
         |title: &'static str, down: &'a str, up: &'a str, on_down: fn(String) -> S, on_up: fn(String) -> S| {
             column![
@@ -1553,13 +1558,15 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
     };
     // pick_list 沒有停用狀態：排程關閉時改用停用的文字框顯示目前的選擇（同時間欄位）。
     let days: Element<'a, Message> = if f.scheduler {
-        iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| Message::SettingsSpeed(S::Days(d)))
-            .font(theme::FONT_UI)
-            .text_size(size::TEXT_BODY)
-            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-            .style(theme::pick_list)
-            .menu_style(theme::pick_list_menu)
-            .into()
+        iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| {
+            Message::Settings(SettingsMessage::Speed(S::Days(d)))
+        })
+        .font(theme::FONT_UI)
+        .text_size(size::TEXT_BODY)
+        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+        .style(theme::pick_list)
+        .menu_style(theme::pick_list_menu)
+        .into()
     } else {
         text_input("", f.days.label())
             .font(theme::FONT_UI)
@@ -1576,7 +1583,7 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         note("在狀態列按「替代速率」或用下面的排程切換。"),
         column![
             section_title("排程替代速率限制"),
-            check_box("在指定的時段自動改用替代速率限制", f.scheduler, Some(Box::new(|v| Message::SettingsSpeed(S::Scheduler(v))))),
+            check_box("在指定的時段自動改用替代速率限制", f.scheduler, Some(Box::new(|v| Message::Settings(SettingsMessage::Speed(S::Scheduler(v)))))),
             row![
                 labeled("從", time_input(&f.start, S::Start)),
                 labeled("到", time_input(&f.end, S::End)),
@@ -1588,8 +1595,8 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         .spacing(size::SPACE_2),
         column![
             section_title("速率限制設定"),
-            check_box("套用到 μTP 連線", f.limit_utp, Some(Box::new(|v| Message::SettingsSpeed(S::LimitUtp(v))))),
-            check_box("套用到區域網路的 peer", f.limit_lan, Some(Box::new(|v| Message::SettingsSpeed(S::LimitLan(v))))),
+            check_box("套用到 μTP 連線", f.limit_utp, Some(Box::new(|v| Message::Settings(SettingsMessage::Speed(S::LimitUtp(v)))))),
+            check_box("套用到區域網路的 peer", f.limit_lan, Some(Box::new(|v| Message::Settings(SettingsMessage::Speed(S::LimitLan(v)))))),
             note("速率只計算 torrent 的資料，不含通訊協定的額外流量。"),
         ]
         .spacing(size::SPACE_2),
@@ -1607,12 +1614,12 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
                     (
                         PeerProtocol::TcpOnly.label(),
                         protocol == PeerProtocol::TcpOnly,
-                        Message::SettingsPeerProtocol(PeerProtocol::TcpOnly)
+                        Message::Settings(SettingsMessage::PeerProtocol(PeerProtocol::TcpOnly))
                     ),
                     (
                         PeerProtocol::TcpAndUtp.label(),
                         protocol == PeerProtocol::TcpAndUtp,
-                        Message::SettingsPeerProtocol(PeerProtocol::TcpAndUtp),
+                        Message::Settings(SettingsMessage::PeerProtocol(PeerProtocol::TcpAndUtp)),
                     ),
                 ]),
                 note(
@@ -1635,8 +1642,10 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
                 labeled(
                     "用於連入連線的連接埠",
                     row![
-                        setting_number(&c.port, "51413", |v| Message::SettingsConnection(C::Port(v))),
-                        secondary_button("隨機", Some(Message::SettingsConnection(C::RandomPort))),
+                        setting_number(&c.port, "51413", |v| Message::Settings(SettingsMessage::Connection(C::Port(
+                            v
+                        )))),
+                        secondary_button("隨機", Some(Message::Settings(SettingsMessage::Connection(C::RandomPort)))),
                     ]
                     .spacing(size::SPACE_2)
                     .align_y(Alignment::Center)
@@ -1645,7 +1654,7 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
                 check_box(
                     "使用 UPnP / NAT-PMP 在路由器上轉送連接埠",
                     c.port_forwarding,
-                    Some(Box::new(|v| Message::SettingsConnection(C::PortForwarding(v)))),
+                    Some(Box::new(|v| Message::Settings(SettingsMessage::Connection(C::PortForwarding(v))))),
                 ),
                 note(current),
             ]
@@ -1660,11 +1669,15 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
                 row![
                     labeled(
                         "全部最多連線數",
-                        setting_number(conn_global, "-1", |v| Message::SettingsConnectionLimits(false, v))
+                        setting_number(conn_global, "-1", |v| Message::Settings(SettingsMessage::ConnectionLimits(
+                            false, v
+                        )))
                     ),
                     labeled(
                         "每個 torrent 最多連線數",
-                        setting_number(conn_per, "-1", |v| Message::SettingsConnectionLimits(true, v))
+                        setting_number(conn_per, "-1", |v| Message::Settings(SettingsMessage::ConnectionLimits(
+                            true, v
+                        )))
                     ),
                 ]
                 .spacing(size::SPACE_3),
@@ -1673,8 +1686,8 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
         limits = limits
             .push(
                 row![
-                    labeled("全部最多同時上傳給", setting_number(global, "-1", |v| Message::SettingsUploadSlots(false, v))),
-                    labeled("每個 torrent 最多同時上傳給", setting_number(per_torrent, "-1", |v| Message::SettingsUploadSlots(true, v))),
+                    labeled("全部最多同時上傳給", setting_number(global, "-1", |v| Message::Settings(SettingsMessage::UploadSlots(false, v)))),
+                    labeled("每個 torrent 最多同時上傳給", setting_number(per_torrent, "-1", |v| Message::Settings(SettingsMessage::UploadSlots(true, v)))),
                 ]
                 .spacing(size::SPACE_3),
             )
@@ -1700,7 +1713,7 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::text_field);
     if f.enabled {
-        path = path.on_input(|v| Message::SettingsIpFilter(F::Path(v)));
+        path = path.on_input(|v| Message::Settings(SettingsMessage::IpFilter(F::Path(v))));
     }
     let banned = iced::widget::text_editor(&f.banned.0)
         .placeholder("203.0.113.7")
@@ -1709,10 +1722,14 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
         .padding([size::SPACE_1, size::SPACE_2])
         .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
         .style(theme::text_area)
-        .on_action(|a| Message::SettingsIpFilter(F::Banned(a)));
+        .on_action(|a| Message::Settings(SettingsMessage::IpFilter(F::Banned(a))));
     let mut col = column![
         section_title("IP 過濾"),
-        check_box("啟用 IP 過濾", f.enabled, Some(Box::new(|v| Message::SettingsIpFilter(F::Enabled(v))))),
+        check_box(
+            "啟用 IP 過濾",
+            f.enabled,
+            Some(Box::new(|v| Message::Settings(SettingsMessage::IpFilter(F::Enabled(v)))))
+        ),
         labeled("過濾檔的路徑（.dat、.p2p、.p2b）", path.into()),
     ]
     .spacing(size::SPACE_2);
@@ -1729,7 +1746,7 @@ fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
     use crate::app::{ConnectionChange as C, ProxyChange as P};
     use crate::net::ProxyKind;
     fn msg(change: P) -> Message {
-        Message::SettingsConnection(C::Proxy(change))
+        Message::Settings(SettingsMessage::Connection(C::Proxy(change)))
     }
     let on = p.kind != ProxyKind::None;
     let field = |placeholder: &'static str,
@@ -1814,10 +1831,10 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
         page = page.push(
             column![
                 section_title("隱私"),
-                check_box("啟用 DHT（不靠 tracker 尋找使用者的網路）", c.dht, Some(Box::new(|v| Message::SettingsConnection(C::Dht(v))))),
-                check_box("啟用 Peer 交換（PeX），向連線中的使用者交換彼此知道的使用者", c.pex, Some(Box::new(|v| Message::SettingsConnection(C::Pex(v))))),
-                check_box("啟用區域網路的使用者探索（LSD）", c.lsd, Some(Box::new(|v| Message::SettingsConnection(C::Lsd(v))))),
-                check_box("啟用匿名模式", c.anonymous, Some(Box::new(|v| Message::SettingsConnection(C::Anonymous(v))))),
+                check_box("啟用 DHT（不靠 tracker 尋找使用者的網路）", c.dht, Some(Box::new(|v| Message::Settings(SettingsMessage::Connection(C::Dht(v)))))),
+                check_box("啟用 Peer 交換（PeX），向連線中的使用者交換彼此知道的使用者", c.pex, Some(Box::new(|v| Message::Settings(SettingsMessage::Connection(C::Pex(v)))))),
+                check_box("啟用區域網路的使用者探索（LSD）", c.lsd, Some(Box::new(|v| Message::Settings(SettingsMessage::Connection(C::Lsd(v)))))),
+                check_box("啟用匿名模式", c.anonymous, Some(Box::new(|v| Message::Settings(SettingsMessage::Connection(C::Anonymous(v)))))),
                 note("私人 torrent 一律不使用 DHT、PeX、LSD。匿名模式（同 libtorrent）：不告訴其他使用者用戶端的名稱與版本，對公開 torrent 的 tracker 與 HTTP 來源用通用的 User-Agent；IP 位址仍然看得到，要隱藏請搭配 proxy。變更後要重新啟動 qbt-rs 才會生效。"),
             ]
             .spacing(size::SPACE_2),
@@ -1830,7 +1847,7 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
                 segment(
                     EncryptionMode::ALL
                         .into_iter()
-                        .map(|m| (m.label(), mode == m, Message::SettingsEncryption(m)))
+                        .map(|m| (m.label(), mode == m, Message::Settings(SettingsMessage::Encryption(m))))
                         .collect()
                 ),
                 note("「允許加密」會先試加密連線，對方不支援就改用一般連線；「要求加密」只和支援加密的使用者連線，可以找到的使用者會比較少。變更後要重新啟動 qbt-rs 才會生效。"),
@@ -1844,7 +1861,9 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
         page = page.push(labeled(
             "同時檢查的 torrent 數",
             column![
-                setting_number(&c.max_checking, "1", |v| Message::SettingsConnection(C::MaxChecking(v))),
+                setting_number(&c.max_checking, "1", |v| Message::Settings(SettingsMessage::Connection(
+                    C::MaxChecking(v)
+                ))),
                 note("新增或重新檢查時，同時檢查檔案的 torrent 數。變更後要重新啟動 qbt-rs 才會生效。"),
             ]
             .spacing(size::SPACE_1)
@@ -1861,14 +1880,14 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
                 .width(Length::Fixed(size::SHARE_VALUE_WIDTH))
                 .style(theme::text_field);
             if queue.enabled {
-                input = input.on_input(move |text| Message::SettingsQueueLimit(which, text));
+                input = input.on_input(move |text| Message::Settings(SettingsMessage::QueueLimit(which, text)));
             }
             labeled(name, input.into())
         };
         page = page.push(
             column![
                 section_title("佇列"),
-                check("啟用 torrent 佇列", queue.enabled, Message::SettingsQueueEnabled),
+                check("啟用 torrent 佇列", queue.enabled, |v| Message::Settings(SettingsMessage::QueueEnabled(v))),
                 row![
                     field("同時下載", &queue.max_downloads, QueueLimit::Downloads),
                     field("同時上傳", &queue.max_uploads, QueueLimit::Uploads),
@@ -1894,7 +1913,7 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
             .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
             .style(theme::text_area);
         if auto.enabled {
-            list = list.on_action(|a| Message::SettingsAutoTrackers(A::List(a)));
+            list = list.on_action(|a| Message::Settings(SettingsMessage::AutoTrackers(A::List(a))));
         }
         let mut url = text_input("https://example.org/trackers.txt", &auto.url)
             .on_submit(Message::DialogSubmit)
@@ -1903,7 +1922,7 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
             .padding([size::SPACE_1 + 2.0, size::SPACE_2])
             .style(theme::text_field);
         if auto.from_url_enabled {
-            url = url.on_input(|v| Message::SettingsAutoTrackers(A::Url(v)));
+            url = url.on_input(|v| Message::Settings(SettingsMessage::AutoTrackers(A::Url(v))));
         }
         page = page.push(
             column![
@@ -1911,13 +1930,13 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
                 check_box(
                     "自動新增這些 tracker 到新的下載",
                     auto.enabled,
-                    Some(Box::new(|v| Message::SettingsAutoTrackers(A::Enabled(v))))
+                    Some(Box::new(|v| Message::Settings(SettingsMessage::AutoTrackers(A::Enabled(v)))))
                 ),
                 list,
                 check_box(
                     "自動從網址下載 tracker 清單，加到新的下載",
                     auto.from_url_enabled,
-                    Some(Box::new(|v| Message::SettingsAutoTrackers(A::FromUrl(v))))
+                    Some(Box::new(|v| Message::Settings(SettingsMessage::AutoTrackers(A::FromUrl(v)))))
                 ),
                 url,
                 note("一行一個網址。只加到之後新增的 torrent，私人 torrent 不加；網址的清單每 24 小時重新下載一次。"),
