@@ -1,4 +1,4 @@
-// qbt-rs — Linux 安裝／移除（`qbt-rs --install`、`--uninstall`）：裝到自己的家目錄，不需要 sudo。
+// qbt-rs — Linux 安裝／移除：裝到自己的家目錄，不需要 sudo。
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // 原本是 packaging/linux/install.sh，2026-12-29 改寫成 Rust。差別：
@@ -13,6 +13,7 @@
 //   授權文件 $XDG_DATA_HOME/doc/qbt-rs/{LICENSE,NOTICE,THIRD_PARTY_LICENSES.md}（內嵌在執行檔裡，
 //            執行檔不管被複製到哪裡都帶著它們；GPL 與相依套件的授權都要求散布時附上）
 
+use super::{copy_binary, write_file, Action, DOCS};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -24,40 +25,7 @@ const DESKTOP: &str = "qbt-rs.desktop";
 /// 設成預設程式的類型（同 .desktop 檔的 MimeType）。
 const MIME_TYPES: [&str; 2] = ["application/x-bittorrent", "x-scheme-handler/magnet"];
 /// 選單項目的範本：欄位照 qBittorrent 的 .desktop 檔，Exec 在安裝時換成完整路徑。
-const DESKTOP_TEMPLATE: &str = include_str!("../../packaging/linux/qbt-rs.desktop");
-/// 授權文件（檔名、內容）。
-const DOCS: [(&str, &str); 3] = [
-    ("LICENSE", include_str!("../../LICENSE")),
-    ("NOTICE", include_str!("../../NOTICE")),
-    ("THIRD_PARTY_LICENSES.md", include_str!("../../THIRD_PARTY_LICENSES.md")),
-];
-
-/// 安裝要做什麼。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    /// 安裝；`set_default`：設成 .torrent 檔與磁力連結的預設程式。
-    Install {
-        set_default: bool,
-    },
-    Uninstall,
-}
-
-/// 命令列上的 `--install`、`--install --no-default`、`--uninstall`；不是安裝相關的就回 None。
-pub fn request(args: &[String]) -> Option<Result<Action, String>> {
-    let has = |flag: &str| args.iter().any(|a| a == flag);
-    let action = match (has("--install"), has("--uninstall")) {
-        (false, false) => return None,
-        (true, true) => return Some(Err("--install 和 --uninstall 只能選一個".to_string())),
-        (true, false) => Action::Install { set_default: !has("--no-default") },
-        (false, true) => Action::Uninstall,
-    };
-    let known = ["--install", "--uninstall", "--no-default"];
-    if let Some(other) = args.iter().find(|a| !known.contains(&a.as_str())) {
-        return Some(Err(format!("安裝時不能加「{other}」，請只用 --install、--install --no-default 或 --uninstall")));
-    }
-    Some(Ok(action))
-}
-
+const DESKTOP_TEMPLATE: &str = include_str!("../../../packaging/linux/qbt-rs.desktop");
 /// 檔案放在哪裡。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -93,8 +61,12 @@ impl Paths {
     }
 }
 
-/// 照 `action` 安裝或移除，回傳要給使用者看的訊息（一行一則）。`exe`：要裝的執行檔。
-pub fn run(action: Action, paths: &Paths, exe: &Path) -> Result<Vec<String>, String> {
+/// 照 `action` 安裝或移除 `exe`，位置由環境變數決定。
+pub fn run(action: Action, exe: &Path) -> Result<Vec<String>, String> {
+    run_at(action, &Paths::from_env(|k| std::env::var(k).ok())?, exe)
+}
+
+fn run_at(action: Action, paths: &Paths, exe: &Path) -> Result<Vec<String>, String> {
     match action {
         Action::Install { set_default } => install(paths, exe, set_default),
         Action::Uninstall => Ok(uninstall(paths)),
@@ -230,54 +202,12 @@ fn validate_desktop_entry(entry: &str) -> Result<(), String> {
     result
 }
 
-/// 換掉 `to` 的執行檔：先寫到同一個資料夾的暫存檔再改名，qbt-rs 正在執行也可以更新。
-fn copy_binary(from: &Path, to: &Path) -> Result<(), String> {
-    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    if same(from, to) {
-        return Ok(());
-    }
-    let dir = to.parent().ok_or("安裝路徑不對")?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("無法建立「{}」（{e}），請確認有寫入權限或用 PREFIX 指定別的路徑", dir.display()))?;
-    let tmp = dir.join(format!(".qbt-rs.install-{}", std::process::id()));
-    let result = std::fs::copy(from, &tmp).and_then(|_| set_executable(&tmp)).and_then(|()| std::fs::rename(&tmp, to));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("無法安裝執行檔到「{}」（{e}），請確認有寫入權限或用 PREFIX 指定別的路徑", to.display()));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_executable(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-}
-
-#[cfg(not(unix))]
-fn set_executable(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("無法讀取 {}（{e}）", path.display())),
     }
-}
-
-/// 寫入檔案（需要的話建立資料夾）：先寫暫存檔再改名，寫到一半失敗也不會留下壞掉的檔案。
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("無法寫入 {}（{e}），請確認有寫入權限", path.display());
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(fail)?;
-    }
-    let tmp = path.with_extension(format!("qbt-rs-tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        fail(e)
-    })
 }
 
 /// 選單項目、圖示有變時通知桌面環境（沒有這些工具也沒關係，重新登入就會更新）。
@@ -377,20 +307,6 @@ fn remove_entries(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn args(a: &[&str]) -> Vec<String> {
-        a.iter().map(std::string::ToString::to_string).collect()
-    }
-
-    #[test]
-    fn parses_requests() {
-        assert_eq!(request(&args(&["a.torrent"])), None);
-        assert_eq!(request(&args(&["--install"])), Some(Ok(Action::Install { set_default: true })));
-        assert_eq!(request(&args(&["--no-default", "--install"])), Some(Ok(Action::Install { set_default: false })));
-        assert_eq!(request(&args(&["--uninstall"])), Some(Ok(Action::Uninstall)));
-        assert!(request(&args(&["--install", "--uninstall"])).unwrap().is_err());
-        assert!(request(&args(&["--install", "a.torrent"])).unwrap().is_err());
-    }
-
     #[test]
     fn paths_follow_the_environment() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
@@ -478,7 +394,7 @@ mod tests {
         std::fs::write(paths.config_dir.join("mimeapps.list"), "[Default Applications]\ntext/html=firefox.desktop;\n")
             .unwrap();
 
-        run(Action::Install { set_default: true }, &paths, &exe).unwrap();
+        run_at(Action::Install { set_default: true }, &paths, &exe).unwrap();
         assert_eq!(std::fs::read(paths.bin_dir.join("qbt-rs")).unwrap(), b"binary v1");
         #[cfg(unix)]
         {
@@ -503,13 +419,13 @@ mod tests {
 
         // 更新：換成新的執行檔；不改預設程式。
         std::fs::write(&exe, b"binary v2").unwrap();
-        run(Action::Install { set_default: false }, &paths, &exe).unwrap();
+        run_at(Action::Install { set_default: false }, &paths, &exe).unwrap();
         assert_eq!(std::fs::read(paths.bin_dir.join("qbt-rs")).unwrap(), b"binary v2");
         // 從裝好的那一份再裝一次：不用複製。
-        run(Action::Install { set_default: false }, &paths, &paths.bin_dir.join("qbt-rs")).unwrap();
+        run_at(Action::Install { set_default: false }, &paths, &paths.bin_dir.join("qbt-rs")).unwrap();
         assert_eq!(std::fs::read(paths.bin_dir.join("qbt-rs")).unwrap(), b"binary v2");
 
-        run(Action::Uninstall, &paths, &exe).unwrap();
+        run_at(Action::Uninstall, &paths, &exe).unwrap();
         assert!(!paths.bin_dir.join("qbt-rs").exists());
         assert!(!paths.app_dir.join(DESKTOP).exists());
         assert!(!paths.icon_dir.join("16x16/apps/qbt-rs.png").exists());
@@ -520,7 +436,7 @@ mod tests {
             "只拿掉 qbt-rs，其他程式的設定不動"
         );
         // 再移除一次也不會出錯。
-        run(Action::Uninstall, &paths, &exe).unwrap();
+        run_at(Action::Uninstall, &paths, &exe).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

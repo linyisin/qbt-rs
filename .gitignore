@@ -1,6 +1,8 @@
 # 建置輸出
 /target/
 **/target/
+# packaging/*/smoke-test.* 的截圖與紀錄
+/smoke-test/
 
 # 參考原始碼（淺層 clone，不納入版本控制，不要修改）
 /ref/

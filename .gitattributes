@@ -1,0 +1,3 @@
+# 內嵌在執行檔裡的文字與測試資料都以 LF 為準；Windows 上的 git 不要換成 CRLF。
+* text=auto eol=lf
+*.cmd text eol=crlf

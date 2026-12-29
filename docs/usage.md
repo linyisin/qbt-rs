@@ -2,11 +2,33 @@
 
 這份說明介紹 qbt-rs 怎麼安裝、怎麼啟動、命令列選項，以及資料存放的位置。介面的操作和 qBittorrent 相同；qbt-rs 和 qBittorrent 不同的地方見 [README](../README.md#和-qbittorrent-的差異)。
 
-## 安裝（Linux）
+## 安裝
 
-qbt-rs 裝在自己的家目錄裡，不需要 sudo。
+三個平台都是把 qbt-rs 裝到使用者自己的資料夾，不需要系統管理員權限；執行檔在 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載（v0.1.0 只有 Linux 版，Windows 與 macOS 版從下一版開始提供）。
 
-**用發佈的執行檔**：從 [Releases](https://github.com/linyisin/qbt-rs/releases) 下載 `qbt-rs-<版本>-linux-x86_64.tar.gz` 與 `SHA256SUMS`（glibc 2.35 以後的 x86_64 發行版都能執行）：
+### Windows
+
+1. 下載 `qbt-rs-<版本>-windows-x86_64.zip`，解壓縮。
+2. 點兩下 `install.cmd`（等於執行 `qbt-rs.exe --install`）。之後從開始選單開啟。
+
+- 執行檔沒有數位簽章，Windows 可能顯示「Windows 已保護您的電腦」；確認檔案是從上面的網址下載的，再按「其他資訊 → 仍要執行」。
+- 裝在 `%LOCALAPPDATA%\Programs\qbt-rs`。.torrent 檔與磁力連結的關聯寫在登錄檔的 `HKEY_CURRENT_USER`；已經有別的預設程式時，Windows 只允許使用者自己到「設定 → 應用程式 → 預設應用程式」改。
+- 移除：「設定 → 應用程式」裡的 qbt-rs，或執行 `qbt-rs.exe --uninstall`。
+- 搜尋功能需要 [Python](https://www.python.org/downloads/windows/) 3.13 以上。
+
+### macOS（11 以後，Intel 與 Apple 晶片）
+
+1. 下載 `qbt-rs-<版本>-macos-universal.dmg`，打開後把 qbt-rs 拖到「應用程式」。
+2. 執行檔沒有 Apple 開發者簽章，第一次開啟會被擋下來：到「系統設定 → 隱私權與安全性」，在 qbt-rs 那一列按「強制打開」。
+
+- 從原始碼建置的話，執行 `target/release/qbt-rs --install` 會裝到 `~/Applications/qbt-rs.app`；用 `--uninstall` 移除。
+- 要把 .torrent 檔的預設程式改成 qbt-rs：在 Finder 對檔案按右鍵，選「取得資訊 → 開啟檔案的應用程式」。
+- 快捷鍵的 Ctrl 換成 ⌘；移除是 delete 鍵，連檔案一起移除是 ⌘delete（同 qBittorrent）。
+- 搜尋功能需要 Python 3.13 以上，例如用 Homebrew 安裝。
+
+### Linux
+
+**用發佈的執行檔**：下載 `qbt-rs-<版本>-linux-x86_64.tar.gz` 與 `SHA256SUMS`（glibc 2.35 以後的 x86_64 發行版都能執行）：
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
@@ -40,8 +62,6 @@ target/release/qbt-rs --install --no-default   # 安裝，但不改預設程式
 **更新**：下載新版（或重新建置）後，用新的執行檔再執行一次 `--install`。qbt-rs 正在執行時也可以安裝，重新開啟後就是新版。
 
 **移除**：`qbt-rs --uninstall`。下載的檔案與 qbt-rs 的資料（見下方「資料存放位置」）都會保留，不需要的話請自己刪除。
-
-Windows、macOS 目前沒有安裝方式，要直接執行建置出來的執行檔。
 
 ## 啟動
 
@@ -79,7 +99,9 @@ qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittor
 | `--no-tray` | 不在通知區域顯示圖示 |
 | `--theme <system\|light\|dark>` | 主題（預設用上次的設定，第一次是跟隨系統） |
 | `--size <寬x高>` | 視窗大小，例如 `1280x800` |
-| `--install [--no-default]`、`--uninstall` | （Linux）安裝、移除，見上方 |
+| `--install [--no-default]`、`--uninstall` | 安裝、移除，見上方 |
+| `--export-app <資料夾>` | （macOS）在資料夾裡產生 `qbt-rs.app` |
+| `--` | 後面的都是要加入的 torrent，不是選項 |
 | `--export-icons <資料夾>` | 把應用程式圖示寫成 PNG 後結束（打包用） |
 | `-h`、`--help` | 顯示說明 |
 

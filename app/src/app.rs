@@ -783,6 +783,13 @@ impl App {
         if crate::instance::listening() {
             subscriptions.push(crate::instance::subscription().map(Message::Instance));
         }
+        #[cfg(target_os = "macos")]
+        subscriptions.push(crate::macos_events::subscription().map(|request| match request {
+            crate::macos_events::Request::Open(urls) => {
+                Message::Instance(urls.iter().map(|url| crate::local_source(url)).collect())
+            }
+            crate::macos_events::Request::Quit => Message::Exit,
+        }));
         if self.dialog.is_some() && !self.locked {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
             // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。

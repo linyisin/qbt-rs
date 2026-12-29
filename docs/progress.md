@@ -256,6 +256,13 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **等寬數字**：iced 0.14 的 `Font` 沒有 OpenType feature 欄位，無法啟用 Noto Sans TC 的 tabular figures，數字欄改用 JetBrains Mono。
 - **省略號**：iced 0.14 的文字元件沒有省略號功能，改用字元寬度估計來截斷（`ui/widgets.rs` 的 `ellipsize`），這是估計值，不是精確量測。
 - **選單列**：`iced_aw 0.14.1` 的 `MenuBar` 會在每次重建介面時，把「有下拉選單的項目」的狀態樹整個重設（`menu_tree.rs` 的 `Item::diff`），根項目的文字大多數時候畫不出來（用最小範例實測確認）。改為自行實作（`ui/menu_bar.rs`）：選單內容是資料，下拉選單疊在最上層，並支援 Alt+F／E／V／T／H、方向鍵、Enter、Esc。右鍵選單仍用 `iced_aw::ContextMenu`（它的 `diff` 寫法正確，但還沒實際點過確認）。
+- **跨平台（2026-12-29）**：Windows 與 macOS 從「有程式碼、沒執行過」改成由 CI 在真的系統上建置、測試、安裝並執行（`packaging/*/smoke-test.*`），發佈流程也產生三個平台的套件。
+  - **Windows**：`--install`（`install/windows.rs`：開始選單、檔案關聯、「設定 → 應用程式」裡的移除，全部不需要系統管理員權限）；第二份用具名管道把 torrent 交給第一份（原本只顯示「已經在執行」）；發佈版不再多一個主控台視窗，執行 Python 等外部程式時也不會閃過黑色視窗；執行檔有圖示與版本資訊；網址改用 `ShellExecuteW` 開啟。
+  - **macOS**：`--install`／`--export-app` 產生 `qbt-rs.app`（`install/macos.rs`）；從 Finder 或瀏覽器開啟 torrent（`macos_events.rs`；原本完全收不到，macOS 不是用命令列參數傳的）；⌘Q 與 Dock 的「結束」會先停好引擎（原本直接結束，會丟掉還沒記錄的進度；登出與關機時仍直接結束，否則會中止關機）；delete 鍵移除、選單顯示 ⌘（同 qBittorrent `Utils::KeySequence`）。
+  - **fork**：Windows 上種子裡的檔名照 libtorrent 的規則換掉不合法的字元。原本 `D:x` 這種名稱會寫到別的磁碟，`a:b` 會寫進隱藏的資料流。Windows 與 macOS 的檔案系統不分大小寫，只差大小寫的兩個檔案原本會寫進同一個檔案，現在後面的改名成 `名稱.1.副檔名`。
+  - 命令列加上 `--`，後面的都當作 torrent：檔案關聯用它，網址裡的引號不會變成別的選項。
+  - 資料資料夾的路徑很深（超過 socket 路徑的長度上限）時，第二份交不出 torrent：socket 改放使用者的執行期資料夾。
+  - **沒有實測**：通知區域、選單列、Dock 的外觀與滑鼠操作（沒有這兩種電腦）；執行檔沒有數位簽章。
 - **整體整理（2026-12-29）**：
   - 拆檔：`app.rs`（7,867 行）與 `backend/engine.rs`（6,472 行）依主題分成多個檔案，最長的 `update()`、`refresh()`、`execute()`、`submit_dialog()` 拆成一件事一個函式。截圖和拆分前逐像素相同。對照表見 [development.md](development.md)「要改哪個檔案」。
   - 錯誤修正（有測試）：搜尋外掛寫很多錯誤訊息或輸出不是 UTF-8 時會卡住；刪除分類時，名稱含 `_`、`%` 或只差大小寫的其他分類的子分類也被刪掉；proxy 設定無法使用時改成直接連線。

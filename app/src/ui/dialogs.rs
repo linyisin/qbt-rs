@@ -436,11 +436,12 @@ const ADD_DIALOG_WIDTH: f32 = 640.0;
 const FILE_LIST_MAX_HEIGHT: f32 = 240.0;
 
 fn add(form: &AddForm, link: bool, units: UnitSystem) -> Element<'_, Message> {
+    let example = crate::platform::example_path("下載/example.torrent");
     let (title, source_name, placeholder) = if link {
         ("新增 torrent 連結", "磁力連結或 .torrent 網址", "magnet:?xt=urn:btih:…")
     } else {
         // 原生的檔案選擇視窗之後再加（需要另外的 crate），目前先輸入路徑。
-        ("新增 torrent 檔案", ".torrent 檔案的路徑", "/home/使用者/下載/example.torrent")
+        ("新增 torrent 檔案", ".torrent 檔案的路徑", &*example)
     };
     let has_source = !form.source.trim().is_empty();
     let nothing_selected = matches!(&form.preview, PreviewState::Ready { selected, .. } if selected.is_empty());
@@ -1246,7 +1247,7 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         Message::Settings(SettingsMessage::Downloads(change))
     }
     // 輸入框：`enabled` 為 false 時停用（同 qBittorrent，相依的欄位跟著上層的核取方塊）。
-    let field = |placeholder: &'static str, value: &str, enabled: bool, mono: bool, on_input: fn(String) -> D| {
+    let field = |placeholder: &str, value: &str, enabled: bool, mono: bool, on_input: fn(String) -> D| {
         let mut input = text_input(placeholder, value)
             .on_submit(Message::DialogSubmit)
             .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
@@ -1338,9 +1339,9 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         .spacing(size::SPACE_2),
         column![
             section_title("儲存位置"),
-            labeled("預設儲存路徑", field("/home/使用者/下載", &f.save_path, true, false, D::SavePath)),
+            labeled("預設儲存路徑", field(&crate::platform::example_path("下載"), &f.save_path, true, false, D::SavePath)),
             toggle("未完成的 torrent 放在另一個路徑", f.use_download_path, true, D::UseDownloadPath),
-            indent(field("/home/使用者/下載/temp", &f.download_path, f.use_download_path, false, D::DownloadPath)),
+            indent(field(&crate::platform::example_path("下載/temp"), &f.download_path, f.use_download_path, false, D::DownloadPath)),
             note("下載完成後自動搬到儲存路徑。新增對話框裡沒有另外選資料夾時，使用預設儲存路徑。"),
         ]
         .spacing(size::SPACE_2),
@@ -1357,9 +1358,9 @@ fn downloads_page(form: &SettingsForm) -> Col<'_, Message> {
         column![
             section_title("執行外部程式"),
             toggle("新增 torrent 時執行", f.run_on_added_enabled, true, D::RunOnAddedEnabled),
-            indent(field("/usr/bin/notify-send \"已加入\" \"%N\"", &f.run_on_added, f.run_on_added_enabled, true, D::RunOnAdded)),
+            indent(field(&crate::platform::example_command("已加入"), &f.run_on_added, f.run_on_added_enabled, true, D::RunOnAdded)),
             toggle("torrent 下載完成時執行", f.run_on_finished_enabled, true, D::RunOnFinishedEnabled),
-            indent(field("/usr/bin/notify-send \"下載完成\" \"%N\"", &f.run_on_finished, f.run_on_finished_enabled, true, D::RunOnFinished)),
+            indent(field(&crate::platform::example_command("下載完成"), &f.run_on_finished, f.run_on_finished_enabled, true, D::RunOnFinished)),
             note(crate::autorun::HELP),
         ]
         .spacing(size::SPACE_2),
@@ -1449,19 +1450,17 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
 /// 欄位有標籤（不只靠 placeholder），有問題時就在那一列底下說明。
 fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Message> {
     use crate::app::DownloadsChange as D;
-    let input = |placeholder: &'static str,
-                 value: &str,
-                 on_input: Box<dyn Fn(String) -> Message>|
-     -> Element<'static, Message> {
-        text_input(placeholder, value)
-            .on_input(on_input)
-            .on_submit(Message::DialogSubmit)
-            .font(theme::FONT_UI)
-            .size(size::TEXT_BODY)
-            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-            .style(theme::text_field)
-            .into()
-    };
+    let input =
+        |placeholder: &str, value: &str, on_input: Box<dyn Fn(String) -> Message>| -> Element<'static, Message> {
+            text_input(placeholder, value)
+                .on_input(on_input)
+                .on_submit(Message::DialogSubmit)
+                .font(theme::FONT_UI)
+                .size(size::TEXT_BODY)
+                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                .style(theme::text_field)
+                .into()
+        };
     let mut list = column![section_title("自動從這些資料夾加入 torrent")].spacing(size::SPACE_2);
     for (i, f) in folders.iter().enumerate() {
         let msg = move |change: D| Message::Settings(SettingsMessage::Downloads(change));
@@ -1469,7 +1468,11 @@ fn watched_folders(folders: &[crate::watch::WatchedFolder]) -> Element<'_, Messa
             row![
                 container(labeled(
                     "監視的資料夾",
-                    input("/home/使用者/torrents", &f.path, Box::new(move |v| msg(D::WatchPath(i, v)))),
+                    input(
+                        &crate::platform::example_path("torrents"),
+                        &f.path,
+                        Box::new(move |v| msg(D::WatchPath(i, v)))
+                    ),
                 ))
                 .width(Length::Fill),
                 column![
@@ -1706,7 +1709,7 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
 /// IP 過濾（qBittorrent「選項 → 連線 → IP 過濾」與「手動封鎖的 IP 位址」）。
 fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Element<'a, Message> {
     use crate::app::IpFilterChange as F;
-    let mut path = text_input("/home/使用者/ipfilter.dat", &f.path)
+    let mut path = text_input(&crate::platform::example_path("ipfilter.dat"), &f.path)
         .on_submit(Message::DialogSubmit)
         .font(theme::FONT_MONO)
         .size(size::TEXT_BODY)

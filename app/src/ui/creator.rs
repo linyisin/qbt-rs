@@ -21,7 +21,7 @@ fn msg(m: CreatorMessage) -> Message {
 }
 
 fn field<'a>(
-    placeholder: &'a str,
+    placeholder: &str,
     value: &'a str,
     on_input: fn(String) -> CreatorMessage,
     busy: bool,
@@ -120,7 +120,9 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     let mut content: Column<'a, Message> = column![
         labeled(
             "要分享的檔案或資料夾（完整路徑）",
-            field("/home/使用者/影片/作品", &form.path, CreatorMessage::Path, busy).id(DIALOG_INPUT_ID).into(),
+            field(&crate::platform::example_path("影片/作品"), &form.path, CreatorMessage::Path, busy)
+                .id(DIALOG_INPUT_ID)
+                .into(),
         ),
         labeled("存成（.torrent 檔的完整路徑）", field("", &form.output, CreatorMessage::Output, busy).into()),
         settings,

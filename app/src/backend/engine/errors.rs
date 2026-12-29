@@ -97,12 +97,8 @@ pub(super) fn not_ready() -> BackendError {
     BackendError::new("BT 引擎還在啟動中", "請稍等幾秒再試一次")
 }
 
-pub(super) fn folder_hint() -> &'static str {
-    if cfg!(windows) {
-        "請輸入像「D:\\下載」這樣的路徑"
-    } else {
-        "請輸入像「/home/使用者/下載」這樣、以 / 開頭的路徑"
-    }
+pub(super) fn folder_hint() -> String {
+    format!("請輸入像「{}」這樣完整的路徑", crate::platform::example_path("下載"))
 }
 
 pub(super) fn external_program_error(detail: String) -> BackendError {

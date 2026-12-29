@@ -157,13 +157,13 @@ fn creator_dialog_from_tools_menu_and_seeding_after_create() {
     let _ = app.update(Message::Creator(CreatorMessage::Open));
     assert!(matches!(app.dialog, Some(Dialog::Creator(_))));
     // 存檔位置跟著來源走，直到使用者自己改。
-    let _ = app.update(Message::Creator(CreatorMessage::Path("/data/作品".into())));
+    let _ = app.update(Message::Creator(CreatorMessage::Path(crate::platform::abs("/data/作品"))));
     let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
-    assert_eq!(form.output, "/data/作品.torrent");
-    let _ = app.update(Message::Creator(CreatorMessage::Output("/tmp/x.torrent".into())));
-    let _ = app.update(Message::Creator(CreatorMessage::Path("/data/別的".into())));
+    assert_eq!(form.output, crate::platform::abs("/data/作品.torrent"));
+    let _ = app.update(Message::Creator(CreatorMessage::Output(crate::platform::abs("/tmp/x.torrent"))));
+    let _ = app.update(Message::Creator(CreatorMessage::Path(crate::platform::abs("/data/別的"))));
     let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
-    assert_eq!(form.output, "/tmp/x.torrent");
+    assert_eq!(form.output, crate::platform::abs("/tmp/x.torrent"));
     // 找不到來源：顯示怎麼處理，不開始製作。
     let _ = app.update(Message::Creator(CreatorMessage::Create));
     let Some(Dialog::Creator(form)) = &app.dialog else { panic!() };
@@ -174,8 +174,8 @@ fn creator_dialog_from_tools_menu_and_seeding_after_create() {
     let _ = app.update(Message::Creator(CreatorMessage::IgnoreShareLimits(true)));
     let before = app.order.len();
     let created = crate::app::creator::Created {
-        output: "/tmp/作品.torrent".into(),
-        save_path: "/data".into(),
+        output: crate::platform::abs("/tmp/作品.torrent").into(),
+        save_path: crate::platform::abs("/data").into(),
         piece_count: 3,
         format: librqbit::torrent_creator::TorrentFormat::Hybrid,
     };
@@ -522,12 +522,12 @@ fn torrent_options_dialog_applies_only_changes() {
     let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadPath("相對/路徑".into())));
     let _ = app.update(Message::DialogSubmit);
     assert!(matches!(app.dialog, Some(Dialog::TorrentOptions(_))));
-    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadPath("/暫存".into())));
-    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::SavePath("/新的位置".into())));
+    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::DownloadPath(crate::platform::abs("/暫存"))));
+    let _ = app.update(Message::TorrentOptions(TorrentOptionsChange::SavePath(crate::platform::abs("/新的位置"))));
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none());
     app.refresh();
-    assert_eq!(app.torrents[&ids[0]].save_path, "/新的位置");
+    assert_eq!(app.torrents[&ids[0]].save_path, crate::platform::abs("/新的位置"));
 
     // 選單有「Torrent 選項…」。
     let _ = app.update(Message::RowPressed(ids[0].clone()));

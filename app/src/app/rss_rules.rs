@@ -445,7 +445,7 @@ impl App {
                     selection.iter().map(|i| editor.rules[*i].clone()).collect()
                 };
                 editor.io_message = Some(if editor.io_path.trim().is_empty() || !path.is_absolute() {
-                    Err("請輸入要存檔的完整路徑，例如「/home/使用者/rss-rules.json」".into())
+                    Err(format!("請輸入要存檔的完整路徑，例如「{}」", crate::platform::example_path("rss-rules.json")))
                 } else if rules.is_empty() {
                     Err("沒有規則可以匯出，請先新增規則".into())
                 } else {

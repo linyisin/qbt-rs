@@ -1,10 +1,13 @@
-# qbt-rs — 發佈：push `v*` tag 時建置 Linux 執行檔，連同授權文件與完整原始碼建立 GitHub Release
+# qbt-rs — 發佈：push `v*` tag 時建置三個平台的執行檔，連同授權文件與完整原始碼建立 GitHub Release
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # 發佈說明放在 docs/releases/<tag>.md（例如 docs/releases/v0.1.0.md），沒有這個檔案時發佈會失敗。
+# 在 GitHub 的 Actions 頁面手動執行時只建置與打包，不發佈（附件在那次執行的頁面下載）。
 #
-# 附件：
-#   qbt-rs-<版本>-linux-x86_64.tar.gz  執行檔＋LICENSE、NOTICE、THIRD_PARTY_LICENSES.md、README、使用說明
+# 附件（執行檔的壓縮檔都附 LICENSE、NOTICE、THIRD_PARTY_LICENSES.md、README、使用說明）：
+#   qbt-rs-<版本>-linux-x86_64.tar.gz
+#   qbt-rs-<版本>-windows-x86_64.zip   含 install.cmd（點兩下安裝）
+#   qbt-rs-<版本>-macos-universal.dmg  qbt-rs.app，Intel 與 Apple 晶片都能執行
 #   qbt-rs-<版本>-source.tar.gz        完整原始碼，含 rqbit submodule（GitHub 自動產生的原始碼壓縮檔不含 submodule，
 #                                      GPL-3.0 第 6 條要求提供對應的完整原始碼）
 #   SHA256SUMS
@@ -14,56 +17,136 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  AWS_LC_SYS_PREBUILT_NASM: 1
 
 jobs:
-  linux:
-    # 用比較舊的 Ubuntu 建置：執行檔只依賴 glibc，22.04（glibc 2.35）以後的發行版都能執行。
-    runs-on: ubuntu-22.04
+  source:
+    name: 檢查版本與打包原始碼
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - name: 版本號要和 tag 一致
+        id: version
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)"
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "app/Cargo.toml 的版本是 $version，tag 是 $GITHUB_REF_NAME"; exit 1; }
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          test -f "docs/releases/$GITHUB_REF_NAME.md" || { echo "缺少發佈說明 docs/releases/$GITHUB_REF_NAME.md"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "app/Cargo.toml 的版本是 $version，tag 是 $GITHUB_REF_NAME"; exit 1; }
+            test -f "docs/releases/$GITHUB_REF_NAME.md" || { echo "缺少發佈說明 docs/releases/$GITHUB_REF_NAME.md"; exit 1; }
+          fi
       - name: THIRD_PARTY_LICENSES.md 是最新的
         run: cargo run --locked -p third-party-licenses -- --check
+      - name: 打包完整原始碼（含 rqbit submodule）
+        run: |
+          mkdir dist
+          prefix="qbt-rs-${{ steps.version.outputs.version }}"
+          git archive --format=tar --prefix="$prefix/" HEAD > source.tar
+          git -C rqbit archive --format=tar --prefix="$prefix/rqbit/" HEAD > rqbit.tar
+          tar --concatenate --file=source.tar rqbit.tar
+          gzip -9 -c source.tar > "dist/$prefix-source.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/
+
+  build:
+    name: ${{ matrix.name }}
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 用比較舊的 Ubuntu 建置：執行檔只依賴 glibc，22.04（glibc 2.35）以後的發行版都能執行。
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: windows-x86_64, os: windows-latest }
+          - { name: macos-universal, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: qbt-rs-${{ needs.source.outputs.version }}-${{ matrix.name }}
+      # 最低支援的 macOS，和 packaging/macos/Info.plist 一致。
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
       - name: 測試
         run: cargo test --locked
       - name: 建置
-        run: cargo build --locked --release -p qbt-rs
-      - name: 打包執行檔
         run: |
-          name="qbt-rs-$VERSION-linux-x86_64"
-          mkdir -p "dist/$name"
-          cp target/release/qbt-rs "dist/$name/"
-          cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md docs/usage.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-      - name: 打包完整原始碼（含 rqbit submodule）
+          if [ "$RUNNER_OS" = macOS ]; then
+            for target in x86_64-apple-darwin aarch64-apple-darwin; do
+              cargo build --locked --release -p qbt-rs --target "$target"
+            done
+            mkdir -p target/release
+            lipo -create -output target/release/qbt-rs target/{x86_64,aarch64}-apple-darwin/release/qbt-rs
+          else
+            cargo build --locked --release -p qbt-rs
+          fi
+      - name: 打包
         run: |
-          prefix="qbt-rs-$VERSION"
-          git archive --format=tar --prefix="$prefix/" HEAD > dist/source.tar
-          git -C rqbit archive --format=tar --prefix="$prefix/rqbit/" HEAD > dist/rqbit.tar
-          tar --concatenate --file=dist/source.tar dist/rqbit.tar
-          gzip -9 -c dist/source.tar > "dist/$prefix-source.tar.gz"
+          mkdir -p "dist/$NAME"
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md docs/usage.md "dist/$NAME/"
+          case "$RUNNER_OS" in
+            Linux)
+              cp target/release/qbt-rs "dist/$NAME/"
+              tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+              ;;
+            Windows)
+              cp target/release/qbt-rs.exe packaging/windows/install.cmd "dist/$NAME/"
+              (cd dist && 7z a "$NAME.zip" "$NAME")
+              ;;
+            macOS)
+              target/release/qbt-rs --export-app "dist/$NAME"
+              ln -s /Applications "dist/$NAME/Applications"
+              hdiutil create -volname qbt-rs -srcfolder "dist/$NAME" -format UDZO "dist/$NAME.dmg"
+              ;;
+          esac
+          rm -r "dist/$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: 建立 GitHub Release
+    needs: [source, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: 檢查碼
         working-directory: dist
-        run: sha256sum qbt-rs-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum qbt-rs-* > SHA256SUMS && cat SHA256SUMS
       - name: 建立 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            --title "qbt-rs $VERSION" \
+            --title "qbt-rs ${{ needs.source.outputs.version }}" \
             --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            dist/qbt-rs-*.tar.gz dist/SHA256SUMS
+            dist/qbt-rs-* dist/SHA256SUMS

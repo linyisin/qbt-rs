@@ -311,7 +311,7 @@ fn empty_state(app: &App) -> Element<'_, Message> {
         column![
             icon(Icon::Funnel, size::SPACE_6, IconTone::Secondary),
             super::widgets::heading(title),
-            small(hint).style(theme::text_secondary),
+            small(crate::platform::shortcuts(hint)).style(theme::text_secondary),
         ]
         .spacing(size::SPACE_2)
         .align_x(Alignment::Center),

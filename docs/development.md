@@ -52,6 +52,9 @@
 | 引擎的指令（一個指令一個函式） | `backend/engine/commands.rs`；設定類的在 `settings.rs` |
 | 新增 torrent／啟動 session／錯誤說明 | `backend/engine/add.rs`／`session.rs`／`errors.rs` |
 | librqbit 的狀態轉成列表的一列 | `backend/engine/snapshot.rs` |
+| 各平台寫法不同的小事（快捷鍵文字、範例路徑、開啟網址、主控台） | `platform.rs` |
+| 安裝與移除 | `install/{linux,macos,windows}.rs` |
+| 只執行一份（socket、具名管道）／macOS 從 Finder 開檔與 ⌘Q | `instance.rs`／`macos_events.rs` |
 
 測試在 `app/tests/` 與 `backend/engine/tests/`，依主題分檔。
 
@@ -65,7 +68,7 @@
 | `ref/` | 參考原始碼（不納入版本控制，不要修改），見下方「參考原始碼」 |
 | `tools/third-party-licenses/` | 產生 `THIRD_PARTY_LICENSES.md` 的工具 |
 | `tools/lt-interop/` | 和 libtorrent 互傳的相容性測試（Python，手動執行） |
-| `packaging/linux/` | .desktop 檔的範本（`--install` 內嵌使用） |
+| `packaging/` | 各平台安裝用的檔案（.desktop、Info.plist、.ico、install.cmd）與 CI 用的實際執行測試（`smoke-test.*`） |
 | `docs/` | 使用說明、開發紀錄、手動檢查清單、截圖 |
 
 外層是 Cargo workspace（成員 `app`、`tools/third-party-licenses`），`rqbit` 和 `ref` 被 `exclude`：rqbit 本身是另一個 workspace，不要把它併進來。建置輸出在專案根目錄的 `target/`。
@@ -76,7 +79,8 @@
 
 - Rust 1.95 以上（開發時用 1.101.0）。`rust-version` 寫在 `app/Cargo.toml`，由 CI 的 MSRV job 檢查。
 - Linux：已在 CachyOS（Wayland、COSMIC）上建置與執行，不需要額外的系統套件。通知區域圖示走 D-Bus（ksni），不需要 GTK。
-- Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載。
+- Windows：MSVC 工具鏈與 Visual Studio Build Tools 的 C++ 工作負載（含 Windows SDK，圖示要用它的 `rc.exe`）。不用裝 NASM（`.cargo/config.toml`）。
+- macOS：Xcode Command Line Tools。
 
 ```sh
 git clone --recurse-submodules https://github.com/linyisin/qbt-rs
@@ -131,6 +135,9 @@ cargo fmt --all --check
   | `cargo test online_search_plugin -- --ignored` | 安裝 qBittorrent 的搜尋外掛並搜尋（需要 Python 3.13 以上） |
   | `QBT_GEOIP_GZ=<.mmdb.gz> cargo test --release real_dbip -- --ignored` | 真的 DB-IP 資料庫 |
 
+- **平台**：CI 在 Ubuntu、Windows、macOS 上都跑 clippy 與測試，再用 `packaging/{windows,macos}/smoke-test.*` 實際安裝、開視窗、從系統開啟 torrent、結束、移除。截圖在 Actions 頁面的 `smoke-test-*` 附件。
+  - 測試裡需要完整路徑時用 `crate::platform::abs("/資料/影片")`：`/資料` 在 Windows 上不是完整路徑。
+  - 只有一個平台用得到的程式碼，盡量把規則寫成每個平台都會編譯的純函式再測（例如 `install/windows.rs` 的 `registry_values`、fork 的 `windows_file_name`），呼叫系統 API 的部分越薄越好。
 - **量測大量 torrent 的成本**：`cargo test --release many_torrents -- --ignored --nocapture`（1000 個 torrent 的加入、每秒輪詢、記憶體、CPU、重新啟動；不連網路）。介面每秒更新的成本：`cargo test --release tick_cost -- --ignored --nocapture`（5000 個 torrent）。
 
 - **和 libtorrent 互傳**：見 [tools/lt-interop/README.md](../tools/lt-interop/README.md)。改到 fork 的儲存、v2、piece 處理時要跑。
@@ -246,7 +253,9 @@ git tag -a v0.2.0 -m "qbt-rs 0.2.0"
 git push origin v0.2.0
 ```
 
-push tag 之後，`.github/workflows/release.yml` 會在 Ubuntu 22.04 上：確認版本號與 tag 一致、授權文件是最新的、測試通過，接著建置執行檔，打包執行檔與授權文件，再打包含 rqbit submodule 的完整原始碼，最後建立 GitHub Release 並附上 `SHA256SUMS`。GitHub 自動附的「Source code」壓縮檔不含 submodule，所以另外附上完整原始碼，履行 GPL-3.0 第 6 條。
+push tag 之後，`.github/workflows/release.yml` 會確認版本號與 tag 一致、授權文件是最新的，在三個平台上測試、建置並打包（Linux 在 Ubuntu 22.04 上建置；macOS 是 Intel 與 Apple 晶片合一的 .dmg），再打包含 rqbit submodule 的完整原始碼，最後建立 GitHub Release 並附上 `SHA256SUMS`。GitHub 自動附的「Source code」壓縮檔不含 submodule，所以另外附上完整原始碼，履行 GPL-3.0 第 6 條。在 Actions 頁面手動執行同一個 workflow 只會打包、不會發佈，可以先下載來試。
+
+Windows 與 macOS 的執行檔沒有數位簽章（需要付費的憑證），使用者第一次開啟時會看到警告，步驟寫在 [usage.md](usage.md#安裝)。
 
 ## CI
 

@@ -11,12 +11,13 @@ mod network;
 
 #[test]
 fn download_settings_round_trip_through_settings() {
-    let dir = std::path::Path::new("/下載");
+    let dir = crate::platform::abs("/下載");
+    let dir = std::path::Path::new(&dir);
     let mut store = MetadataStore::open_in_memory().unwrap();
     let d = load_download_settings(Some(&store), dir);
-    assert_eq!(d, DownloadSettings::with_save_path("/下載"));
+    assert_eq!(d, DownloadSettings::with_save_path(&crate::platform::abs("/下載")));
     assert!(d.show_add_dialog && !d.use_download_path && !d.add_stopped, "同 qBittorrent 的預設");
-    assert_eq!(d.download_path, "/下載/temp");
+    assert_eq!(d.download_path, crate::platform::abs("/下載/temp"));
     assert!(!d.preallocate && !d.append_extension && !d.unwanted_folder, "同 qBittorrent：三個磁碟選項預設關閉");
     assert!(!d.merge_trackers && d.confirm_merge_trackers, "同 qBittorrent：不合併 tracker、手動加入時詢問");
     assert_eq!(d.disk_options(), librqbit::storage::DiskOptions::default());
@@ -58,8 +59,8 @@ fn download_settings_round_trip_through_settings() {
     assert_eq!(load_download_settings(Some(&store), dir), changed);
     // 只存過儲存路徑：未完成的路徑跟著它。
     let mut store = MetadataStore::open_in_memory().unwrap();
-    store.set_setting("save_path", "/資料").unwrap();
-    assert_eq!(load_download_settings(Some(&store), dir).download_path, "/資料/temp");
+    store.set_setting("save_path", crate::platform::abs("/資料")).unwrap();
+    assert_eq!(load_download_settings(Some(&store), dir).download_path, crate::platform::abs("/資料/temp"));
     assert!(is_torrent_file("/a/b.TORRENT") && !is_torrent_file("/a/b.txt"));
 }
 
@@ -79,6 +80,8 @@ fn speed_extras_round_trip_through_settings() {
     assert_eq!(s.schedule.days, ScheduleDays::Sunday);
 }
 
+// Windows 沒有 user-dirs.dirs，`/home/…` 在那裡也不是完整路徑。
+#[cfg(unix)]
 #[test]
 fn xdg_download_dir() {
     let home = std::path::Path::new("/home/someone");
@@ -217,14 +220,17 @@ impl Drop for TempDir {
     }
 }
 
-/// 測試用的監聽埠：讓系統配一個目前沒人用的埠（TCP 與 UDP 都能綁）。
-/// 原本用 `random_port()`，範圍和系統配給對外連線的臨時埠重疊，完整測試時偶爾撞到被占用的埠，
-/// 引擎起不來，測試就卡到「等太久：引擎啟動」。
+/// 測試用的監聽埠：每次給不同的，而且 TCP 與 UDP 都能綁。
+/// 只用 20000～31999：各系統配給對外連線的臨時埠都在這個範圍之外（Linux 從 32768、Windows 與 macOS 從
+/// 49152 開始）。之前讓系統配一個埠再放開，偶爾會在引擎綁定之前被同時執行的測試拿走。
 fn free_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // 同時跑兩份測試程式時從不同的地方開始。
+    let start = std::process::id().wrapping_mul(97);
     loop {
-        let tcp = std::net::TcpListener::bind("[::]:0").unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        if std::net::UdpSocket::bind(("::", port)).is_ok() {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + (start.wrapping_add(n) % 12_000) as u16;
+        if std::net::TcpListener::bind(("::", port)).is_ok() && std::net::UdpSocket::bind(("::", port)).is_ok() {
             return port;
         }
     }

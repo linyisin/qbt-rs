@@ -54,7 +54,8 @@ libc = "0.2"
 # macOS：Dock 選單、選單列圖示、Dock 徽章（tray_macos.rs）。這幾個 crate 與版本都已經是 winit 的依賴。
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSGeometry"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSGeometry", "NSArray", "NSEnumerator", "NSURL", "NSNotification", "NSOperation", "NSAppleEventManager", "NSAppleEventDescriptor", "block2"] }
+block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
@@ -79,11 +80,21 @@ dispatch2 = "0.3"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# 開始選單的捷徑（IShellLinkW 是 COM 介面，windows-sys 沒有）。版本同 librqbit。
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
+# 執行檔的圖示與版本資訊（build.rs）；只在 Windows 上建置時用。
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 # 整合測試裡的假 tracker（本機 TCP 伺服器）。

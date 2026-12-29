@@ -199,14 +199,7 @@ fn open_url(url: &str) -> Result<(), BackendError> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(BackendError::new("這個連結不是網頁網址", "只能開啟 http:// 或 https:// 開頭的連結"));
     }
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("explorer").arg(url).spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
-    result
-        .map(|_| ())
+    crate::platform::open_url(url)
         .map_err(|e| BackendError::new("沒辦法開啟瀏覽器", "請複製連結，自己貼到瀏覽器開啟").with_detail(e.to_string()))
 }
 

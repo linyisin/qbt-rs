@@ -20,11 +20,17 @@ env:
   CARGO_TERM_COLOR: always
   # 測試失敗時印出 backtrace。
   RUST_BACKTRACE: 1
+  # Windows：aws-lc 用附帶的組譯結果，不用另外安裝 NASM。
+  AWS_LC_SYS_PREBUILT_NASM: 1
 
 jobs:
   app:
-    name: qbt-rs（build、test、clippy、fmt）
-    runs-on: ubuntu-latest
+    name: qbt-rs（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,13 +40,29 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: 格式
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: 測試
         run: cargo test --locked
       - name: THIRD_PARTY_LICENSES.md 是最新的
+        if: runner.os == 'Linux'
         run: cargo run --locked -p third-party-licenses -- --check
+      # 單元測試碰不到的部分：真的安裝、開視窗、從系統開啟 torrent、結束、移除。
+      - name: 實際執行（Windows）
+        if: runner.os == 'Windows'
+        run: ./packaging/windows/smoke-test.ps1 target/debug/qbt-rs.exe
+      - name: 實際執行（macOS）
+        if: runner.os == 'macOS'
+        run: ./packaging/macos/smoke-test.sh target/debug/qbt-rs
+      - name: 保存截圖與紀錄
+        if: always() && runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test-${{ matrix.os }}
+          path: smoke-test/
+          if-no-files-found: ignore
 
   msrv:
     name: 最低支援的 Rust 版本
@@ -59,8 +81,12 @@ jobs:
       - run: cargo check --locked -p qbt-rs
 
   rqbit:
-    name: rqbit fork（test、clippy、fmt）
-    runs-on: ubuntu-latest
+    name: rqbit fork（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: rqbit
@@ -75,9 +101,14 @@ jobs:
         with:
           workspaces: rqbit
       - name: 格式
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
       # rqbit-desktop 需要 Tauri 與 npm，不在測試範圍（同 docs/development.md）。
       - name: clippy
         run: cargo clippy --locked --workspace --exclude rqbit-desktop --all-targets -- -D warnings
+      # macOS 預設每個程式只能開 256 個檔案，端對端測試不夠用（上游的 CI 也這樣做）。
       - name: 測試
-        run: cargo test --locked --workspace --exclude rqbit-desktop
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then ulimit -n unlimited; fi
+          cargo test --locked --workspace --exclude rqbit-desktop
