@@ -760,6 +760,8 @@ fn content(app: &App) -> Element<'_, Message> {
             let index = f.index;
             let priority: Element<'_, Message> = if editable && f.priority != DownloadPriority::Mixed {
                 pick_list(DownloadPriority::SELECTABLE, Some(f.priority), move |p| Message::FilePriority(index, p))
+                    .on_open(Message::FileMenu(true))
+                    .on_close(Message::FileMenu(false))
                     .text_size(size::TEXT_TABLE)
                     .font(theme::FONT_UI)
                     .padding([2.0, size::SPACE_2])

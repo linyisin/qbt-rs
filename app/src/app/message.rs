@@ -149,6 +149,8 @@ pub enum Message {
     TabSelected(DetailTab),
     PaneResized(pane_grid::ResizeEvent),
     FilePriority(usize, DownloadPriority),
+    /// 「內容」分頁的優先度選單打開或關閉了。
+    FileMenu(bool),
 
     OpenDialog(Box<Dialog>),
     OpenGlobalLimit {

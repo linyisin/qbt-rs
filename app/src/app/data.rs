@@ -220,7 +220,15 @@ impl App {
                 }
                 DetailTab::Content => {
                     detail.files = self.backend.files(&id);
-                    self.file_sort.sort(&mut detail.files);
+                    let same = self.detail.id.as_ref() == Some(&id) && self.detail.files.len() == detail.files.len();
+                    if self.file_menu_open && same {
+                        let place: HashMap<usize, usize> =
+                            self.detail.files.iter().enumerate().map(|(place, f)| (f.index, place)).collect();
+                        detail.files.sort_by_key(|f| place.get(&f.index).copied().unwrap_or(usize::MAX));
+                    } else {
+                        self.file_menu_open = false;
+                        self.file_sort.sort(&mut detail.files);
+                    }
                 }
                 DetailTab::HttpSources => detail.web_seeds = self.backend.web_seeds(&id),
                 DetailTab::Trackers | DetailTab::Speed => {}

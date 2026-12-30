@@ -164,6 +164,8 @@ pub struct App {
     /// 「內容」分頁與新增對話框的檔案清單怎麼排。
     pub file_sort: FileSort,
     pub add_file_sort: FileSort,
+    /// 優先度選單開著：檔案清單先不重新排序。iced 的選單留在原來的列，那一列換成別的檔案就會改錯。
+    file_menu_open: bool,
     pub columns: Vec<ColumnState>,
 
     pub selection: HashSet<TorrentId>,
@@ -342,6 +344,7 @@ impl App {
             sort: SortSpec { column: Column::QueuePosition, ..SortSpec::default() },
             file_sort: FileSort::default(),
             add_file_sort: FileSort::default(),
+            file_menu_open: false,
             columns: Column::ALL
                 .iter()
                 .map(|c| ColumnState { column: *c, width: theme::column_width(*c), visible: c.default_visible() })
@@ -1128,7 +1131,14 @@ impl App {
                     self.details_ratio = event.ratio;
                 }
             }
+            Message::FileMenu(open) => {
+                self.file_menu_open = open;
+                if !open {
+                    self.file_sort.sort(&mut self.detail.files);
+                }
+            }
             Message::FilePriority(index, priority) => {
+                self.file_menu_open = false;
                 if let Some(id) = self.detail.id.clone() {
                     self.run(Command::SetFilePriority { id, files: vec![index], priority });
                 }
