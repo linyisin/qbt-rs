@@ -50,7 +50,7 @@ const BASE: Scenario = Scenario {
     disk: false,
 };
 
-const fn slow(rtt_ms: u32, loss_percent: f32) -> Option<NetworkSpec> {
+const fn slow(rtt_ms: f32, loss_percent: f32) -> Option<NetworkSpec> {
     Some(NetworkSpec { rtt_ms, loss_percent, mbit: 1000 })
 }
 
@@ -60,6 +60,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "下載-1", about: "1 個來源", kind: download(1, 1, 0), ..BASE },
     Scenario { name: "下載-3", about: "3 個來源", kind: download(3, 1, 0), ..BASE },
+    Scenario { name: "下載-3限速", about: "3 個來源，每個 200 MiB/s", kind: download(3, 1, 200), ..BASE },
     Scenario {
         name: "下載-50", about: "50 個來源，每個 20 MiB/s", kind: download(5, 10, 20), mib: 1024, ..BASE
     },
@@ -83,11 +84,19 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "檢查", about: "檢查已經下載好的檔案", ..BASE },
     Scenario {
+        name: "區網",
+        about: "來回 0.2 ms、1 Gbit/s",
+        kind: download(1, 1, 0),
+        mib: 512,
+        network: slow(0.2, 0.0),
+        ..BASE
+    },
+    Scenario {
         name: "延遲-20",
         about: "來回 20 ms、1 Gbit/s",
         kind: download(1, 1, 0),
         mib: 512,
-        network: slow(20, 0.0),
+        network: slow(20.0, 0.0),
         ..BASE
     },
     Scenario {
@@ -95,7 +104,7 @@ pub const SCENARIOS: &[Scenario] = &[
         about: "來回 200 ms、1 Gbit/s",
         kind: download(1, 1, 0),
         mib: 512,
-        network: slow(200, 0.0),
+        network: slow(200.0, 0.0),
         ..BASE
     },
     Scenario {
@@ -103,7 +112,7 @@ pub const SCENARIOS: &[Scenario] = &[
         about: "4 個來源，來回 50 ms、丟包 0.1%",
         kind: download(1, 4, 0),
         mib: 64,
-        network: slow(50, 0.1),
+        network: slow(50.0, 0.1),
         ..BASE
     },
     Scenario {
@@ -242,6 +251,17 @@ impl Scenario {
             }
         }
         let source_ports: Vec<u16> = sources.iter().flat_map(|s| s.ports.clone()).collect();
+        if matches!(self.kind, Kind::Download { limit_mib: 1.., .. }) {
+            // libtorrent 的來源有上限時，第一個連上的 peer 要多等 1 秒多（那時還沒有上傳額度）。先下載一次
+            // 不計分的，否則總是第一個跑的引擎吃虧。
+            let folder = setup.work.join("run");
+            empty(&folder)?;
+            let mut peer = Peer::start(&setup.other, &config(Role::Get, &folder, source_ports.clone()), network)?;
+            peer.go()?;
+            done(&mut peer)?;
+            peer.finish()?;
+            empty(&folder)?;
+        }
         for run in 0..setup.runs {
             let mut engines: Vec<_> = setup.engines.iter().collect();
             if run % 2 == 1 {

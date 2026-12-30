@@ -71,7 +71,9 @@ qbt-rs/
 - winit 0.30 在 Windows 上，視窗都關掉之後要求結束會卡住（等一個不會來的訊息）；結束一律走 `App::exit()` → `exit_now()`，由它叫醒事件迴圈。升級 winit／iced 時再確認還需不需要。
 - 種子裡的名稱要變成路徑時，一律經過 fork 的 `FileIteratorName::to_pathbuf()` 或 `os_file_name()`：Windows 上 `D:x` 接到資料夾後面會變成別的磁碟。
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
-- 下載的資料經過 fork 的 `piece_writer.rs`：邊收邊算雜湊，累積到 1 MiB 或 piece 完成才寫，不讀回來檢查（2026-12-29）。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
+- 下載的資料經過 fork 的 `piece_writer.rs`：每個區塊直接從 socket 收進自己的緩衝區（`chunk_to_receive`），不管順序；湊滿 1 MiB 或 piece 完成時，由另一個執行緒算雜湊並一次寫入，不讀回來檢查（2026-12-31）。被別的 peer 接手的 piece 會換一個新的 `PieceWriter`，舊的不可以再寫。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
+- fork 的 peer 連線（2026-12-31）：socket 一律開 `TCP_NODELAY`，所以要送的訊息要先湊在一起再寫（`peer_connection.rs` 的 `MAX_WRITE`），不要一個訊息寫一次；加密的串流會留著還沒送出的資料，寫完一定要 `flush()`。同一個檔案同時只讓一個執行緒寫（`OpenedFile::one_writer()`），Linux 上搶寫的執行緒會空轉。
+- 對手有上傳限速時，資料是一陣一陣來的（libtorrent 一秒兩次）。跟速度有關的規則（搶 piece 的 `is_worth_stealing`、`RequestWindow`）不能把短暫的停頓當成慢；改了要跑 engine-bench 的「下載-3限速」「下載-50」「硬碟-下載」。
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
 - tracker 清單一律用 fork 的 `TrackerList`（順序與層級，BEP 12），文字用 `backend/trackers.rs` 轉換（空行分隔層級）；不要改回 `HashSet<Url>`。誰該宣告由 `tracker_comms/src/tracker_tiers.rs` 的 `plan()` 決定，改規則先改它的測試表（2026-12-29）。
 - `--seed`／`--backend mock` 不能和 `--data-dir`、`--no-dht` 等引擎選項一起用（程式會拒絕）：以前後面的選項會默默換回真的引擎，截圖時就連上網路、請路由器開連接埠（2026-12-29）。
