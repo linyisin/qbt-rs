@@ -287,7 +287,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - 和 libtorrent 2.1.1 互傳 8 個情境全部通過。
 - **減少硬碟讀寫（2026-12-29，使用者提出）**：SSD 的壽命主要看寫入量，傳統硬碟怕零碎的讀寫。下載的資料一定要寫一次，減少的是其他部分。
   - **強制寫入**：librqbit 每下載 16 MiB 就對進度檔（`.bitv`）做一次 `fsync`。資料本身沒有 `fsync`，所以斷電後進度檔反而可能把沒寫完的 piece 當成有。改成照常寫入、由系統決定何時落地；程式當掉一樣不會丟進度。斷電仍可能有少數 piece 記錯（沒有絕對保證，只是比以前少），啟動時的抽查發現就會重新檢查。
-  - **下載**（fork 的 `piece_writer.rs`）：區塊到了就算雜湊並累積，滿 1 MiB 或 piece 完成才寫一次，不再寫完又整塊讀回來檢查；還在記憶體裡就發現是壞的資料不會寫進硬碟。全部的 piece 合計最多用 32 MiB，用完就直接寫。
+  - **下載**（fork 的 `piece_writer.rs`）：區塊到了就算雜湊並累積，滿 1 MiB 或 piece 完成才寫一次，不再寫完又整塊讀回來檢查；還在記憶體裡就發現是壞的資料不會寫進硬碟。全部的 piece 合計最多用 32 MiB，用完就直接寫。（2026-12-31 改寫，見「引擎的速度與 CPU」。）
   - **上傳**：peer 開始要求一段時，請系統一次載入最多 1 MiB（分兩個 512 KiB；`TorrentStorage::will_read()`）。Windows 沒有對應的功能，維持原樣。
   - **閒置時**：累計時間從每 30 秒改成每 5 分鐘存一次，歷來總量沒有變就不寫，DHT 節點清單從每分鐘改成每 15 分鐘與結束時。
   - **關機、登出（SIGTERM）與 Ctrl+C** 會先停好引擎再結束（`platform::termination()`，Linux 與 macOS）；原本直接消失，還沒存的進度要重新下載。
@@ -326,6 +326,22 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **和 qBittorrent 不同**：私人 torrent 一次只用一個 tracker，失敗才換下一個（BEP 27；qBittorrent 每一層都宣告）。換 tracker 時不中斷原本的 peer（BEP 27 要求中斷，libtorrent 也沒有做）。
   - **順便修正**：私人 torrent 只會用第一個 tracker，它失敗就沒有別的可用；自動新增的 tracker 重新啟動後會消失；移除的 tracker 重新啟動後可能再宣告一次；檢查途中替沒有 tracker 的 torrent 加上 tracker，要停止再開始才會用到；有 tracker 的 session 沒有呼叫 `stop()` 就無法釋放。
   - **測試**：規則的表（純函式）、排程、假 tracker 的端對端測試（換手、私人、換層、檢查途中新增、重新啟動、匯出）；和 libtorrent 2.1.1 互傳 8 個情境全部通過，傳輸速度與之前相同。**沒有實測**：公開網路上的 tracker。
+- **引擎的速度與 CPU（2026-12-31）**：用 `tools/engine-bench` 和 libtorrent 2.1.1（qBittorrent 的設定）比，數字見[它的說明](../tools/engine-bench/README.md#2026-12-31-的結果)。
+  - **修正的問題**
+    - 被對方暫停上傳（choke）時下載完允許的幾個 piece 後，恢復時沒有醒來，最多空等 5 秒。
+    - 對方 10 秒沒有送任何東西就斷線，等不到輪流的上傳名額；改成 120 秒（同 libtorrent），並且每 60 秒送一次 keep-alive。
+    - 有上傳限速時照先後順序送，先要求很多的 peer 會讓其他 peer 一直等到斷線；改成輪流（`FairQueue`）。
+    - 加密連線送到一半的資料，要等下一次有東西要送才會送出。
+    - 「比平均慢 10 倍就把 piece 搶過來」只要停頓幾十毫秒就會觸發，很快的來源會互相搶個不停；改成照進度估計剩餘時間，並且先等一段時間（`is_worth_stealing`）。
+  - **變快、變省的地方**
+    - 下載：區塊直接收進自己的緩衝區，任何順序都可以（libtorrent 送的順序不固定，以前順序不對就要寫完再讀回來）；雜湊與寫檔交給另一個執行緒，對方可以繼續送。
+    - 同時要求多少區塊看對方的速度與回應時間（128～500 個），一次補好幾個。
+    - 上傳：沒有限速時不繞經另一個工作，一次讀、送最多 8 個區塊。
+    - 訊息湊在一起送，並開啟 `TCP_NODELAY`（連線後開始傳的時間從 44 毫秒變成 3 毫秒）；「我有這個 piece」的通知最多等 100 毫秒一起送。
+    - 資料一個封包一個封包到達時，每毫秒才讀一次，不為每個封包醒來。
+    - RC4 快約四成。同一個檔案一次只讓一個執行緒寫，其他的不再空轉。
+  - **還沒做到**：來源多而且沒有速限時，每 GiB 的 CPU 仍比 libtorrent 多 4～10%（速度約是它的兩倍；速度相近時相同）。
+  - **測試**：每一項修正都有回歸測試；整套引擎測試重複執行；和 libtorrent 2.1.1 互傳 8 個情境。**沒有實測**：公開網路、傳統硬碟、Windows 與 macOS 上的速度。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
