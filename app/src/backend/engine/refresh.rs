@@ -7,7 +7,14 @@ use super::*;
 /// 的統計是 15 分鐘、續傳資料是 60 分鐘）；正常結束時另外會存，只有當掉才會少算這段時間。
 pub(super) const TIMES_FLUSH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// 兩次輪詢間隔超過這麼久就不算進啟用時間（例如電腦休眠）。
-pub(super) const MAX_TICK: Duration = Duration::from_secs(5);
+pub(super) const MAX_TICK: Duration = Duration::from_secs(10);
+/// 沒有動靜的 torrent 多久重讀一次，更新會隨時間變的欄位（啟用時間、下次宣告、分享限制的做種時間）；
+/// 有人連著的另外算，因為可得性會變。有動靜的、詳細面板顯示中的每次都讀。qBittorrent 只更新有變動的
+/// torrent（libtorrent 的 `post_torrent_updates`），沒有變動的這些欄位也不會每秒更新。
+const QUIET_FOR: Duration = Duration::from_secs(30);
+const QUIET_WITH_PEERS_FOR: Duration = Duration::from_secs(5);
+/// 使用者動過之後，這段時間每次都讀：有些操作在背景做，晚一點才看得到結果。
+const FRESH_FOR: Duration = Duration::from_secs(5);
 
 /// 讓 torrent 的 HTTP 來源和 `list` 一樣：少的加上、多的移除。
 pub(super) fn apply_web_seed_list(handle: &Handle, list: &[String]) {
@@ -22,16 +29,85 @@ pub(super) fn apply_web_seed_list(handle: &Handle, list: &[String]) {
     }
 }
 
-/// 這次輪詢讀到的一個 torrent。
+/// 上次讀到的一個 torrent。
 pub(super) struct Item {
     pub(super) hash: String,
     pub(super) handle: Handle,
+    /// 沒有每個檔案的進度。
     pub(super) stats: librqbit::TorrentStats,
+    /// 讀的時候引擎的動靜；一樣就不必重讀。
+    activity: librqbit::TorrentActivity,
+    read_at: Instant,
+    /// 到這個時間就算沒有動靜也要重讀。
+    next_read: Instant,
+    /// 在這之前每次都讀。
+    fresh_until: Option<Instant>,
+    /// 啟用時間算到哪裡（`State::clock`）。
+    counted: f64,
+    queue: Option<QueueInput>,
+}
+
+/// 上次讀到的所有 torrent，以引擎的編號為鍵。
+pub(super) type Items = HashMap<usize, Item>;
+
+/// 會影響佇列排程的資料：都沒有變就不必重排。
+#[derive(Clone, Debug, PartialEq)]
+struct QueueInput {
+    user_stopped: bool,
+    forced: bool,
+    finished: bool,
+    state: std::mem::Discriminant<TorrentStatsState>,
+    position: Option<u32>,
+    added_on: Option<i64>,
 }
 
 impl Item {
     fn name(&self) -> String {
         self.handle.name().unwrap_or_else(|| self.hash.clone())
+    }
+
+    /// 有 peer 的可能正在傳輸，引擎不會另外說：每次都要看。其他的等到該重讀的時候。
+    fn next_check(&self, now: Instant) -> Instant {
+        let connected = self.stats.live.as_ref().is_some_and(|live| live.snapshot.peer_stats.live > 0);
+        if connected || self.fresh_until.is_some_and(|until| now < until) {
+            now
+        } else {
+            self.next_read
+        }
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_read <= now
+            || self.fresh_until.is_some_and(|until| now < until)
+            || self.activity != self.handle.activity()
+    }
+
+    /// 上次讀了之後的啟用時間（整數秒），沒算到的零頭留給下次。
+    fn take_active_secs(&mut self, clock: f64) -> u64 {
+        if !matches!(self.stats.state, TorrentStatsState::Live) {
+            self.counted = clock;
+            return 0;
+        }
+        let secs = (clock - self.counted).max(0.0).floor();
+        self.counted += secs;
+        secs as u64
+    }
+}
+
+/// 把還沒算進去的啟用與做種時間加進資料庫的資料（沒有動靜的 torrent 不是每次都讀）。
+pub(super) fn settle_times(state: &mut State) {
+    for item in state.items.values_mut() {
+        let secs = item.take_active_secs(state.clock);
+        if let Some(meta) = state.meta.get_mut(&item.hash).filter(|_| secs > 0) {
+            add_active_secs(meta, secs, item.stats.finished);
+        }
+    }
+}
+
+fn add_active_secs(meta: &mut TorrentMeta, secs: u64, finished: bool) {
+    meta.active_secs += secs;
+    if finished {
+        meta.seeding_secs += secs;
     }
 }
 
@@ -99,7 +175,8 @@ fn apply_stored_settings(engine: &Engine, state: &mut State, hash: &str, handle:
 }
 
 /// 累計傳輸量與平滑速率：每秒取一次累計位元組數（libtorrent 的算法，見 rate.rs）。
-fn count_transfer(state: &mut State, item: &Item, now: Instant) {
+/// `skipped_until`：上次讀了之後，到這個時間為止都沒有動靜，所以沒有讀。
+fn count_transfer(state: &mut State, item: &Item, now: Instant, skipped_until: Option<Instant>) {
     let (Some(meta), Some(runtime)) = (state.meta.get_mut(&item.hash), state.runtime.get_mut(&item.hash)) else {
         return;
     };
@@ -116,6 +193,9 @@ fn count_transfer(state: &mut State, item: &Item, now: Instant) {
         runtime.session_transfer.1 += du;
     }
     if live.is_some() && matches!(item.stats.state, TorrentStatsState::Live) {
+        if let Some(at) = skipped_until {
+            runtime.rates.idle_until(at);
+        }
         runtime.rates.sample(fetched, uploaded, now);
     } else {
         runtime.rates.reset();
@@ -126,15 +206,14 @@ fn count_transfer(state: &mut State, item: &Item, now: Instant) {
 /// `processTorrentShareLimits`）。
 fn update_snapshots<'a>(
     state: &mut State,
-    items: &'a [Item],
-    should_run: &HashSet<String>,
+    items: impl Iterator<Item = &'a Item>,
 ) -> Vec<(&'a Item, ShareLimitAction, &'static str)> {
     let default_meta = TorrentMeta::default();
     let mut reached = Vec::new();
     for item in items {
-        let Item { hash, handle, stats } = item;
+        let Item { hash, handle, stats, .. } = item;
         let meta = state.meta.get(hash).unwrap_or(&default_meta);
-        let queued = !should_run.contains(hash)
+        let queued = !state.should_run.contains(hash)
             && !meta.user_stopped.unwrap_or(false)
             && !matches!(stats.state, TorrentStatsState::Error);
         let runtime = state.runtime.get(hash);
@@ -149,20 +228,25 @@ fn update_snapshots<'a>(
         }
         if state.snapshots.get(hash).is_none_or(|(old, _)| *old != snapshot) {
             let revision = state.bump();
-            state.snapshots.insert(hash.clone(), (snapshot, revision));
+            state.changes.insert(revision, hash.clone());
+            if let Some((_, old)) = state.snapshots.insert(hash.clone(), (snapshot, revision)) {
+                state.changes.remove(&old);
+            }
         }
     }
     reached
 }
 
 /// 清掉已經移除的 torrent 的資料，並記下來讓 GUI 下次輪詢時知道。
-fn forget_removed(state: &mut State, items: &[Item]) {
+fn forget_removed(state: &mut State, items: &Items) {
     /// 移除紀錄只需要保留到 GUI 下次輪詢；留最近的一些就夠了。
     const KEEP_REMOVED: usize = 4096;
-    let seen: HashSet<&str> = items.iter().map(|i| i.hash.as_str()).collect();
+    let seen: HashSet<&str> = items.values().map(|i| i.hash.as_str()).collect();
     let gone: Vec<String> = state.snapshots.keys().filter(|h| !seen.contains(h.as_str())).cloned().collect();
     for hash in gone {
-        state.snapshots.remove(&hash);
+        if let Some((_, old)) = state.snapshots.remove(&hash) {
+            state.changes.remove(&old);
+        }
         state.runtime.remove(&hash);
         state.peer_counters.retain(|(h, _), _| h != &hash);
         let revision = state.bump();
@@ -172,8 +256,34 @@ fn forget_removed(state: &mut State, items: &[Item]) {
     state.removed.drain(..excess);
 }
 
+/// 佇列把它當作下載完的。檢查完才知道還缺不缺；在那之前，完成過的不要排進下載的佇列又馬上移出來，
+/// 每次啟動都會把所有做種的位置寫進資料庫兩次。
+fn is_finished(stats: &librqbit::TorrentStats, meta: &TorrentMeta) -> bool {
+    let checking = matches!(stats.state, TorrentStatsState::Initializing { .. });
+    stats.finished || (checking && meta.completed_on.is_some())
+}
+
+/// 沒有動靜的話什麼時候重讀。還在變的（檢查中、搬移中、平滑速率還沒歸零、等 metadata）每次都讀。
+fn next_read(state: &State, item: &Item, now: Instant) -> Instant {
+    let Some(runtime) = state.runtime.get(&item.hash) else { return now };
+    let changing = matches!(item.stats.state, TorrentStatsState::Initializing { .. })
+        || item.handle.is_moving()
+        || runtime.rates.get() != (0, 0)
+        || runtime.info.is_none()
+        || !runtime.priorities_applied;
+    if changing {
+        return now;
+    }
+    if item.stats.live.as_ref().is_some_and(|live| live.snapshot.peer_stats.live > 0) {
+        return now + QUIET_WITH_PEERS_FOR;
+    }
+    // 錯開，不要同一秒讀全部。
+    now + QUIET_FOR - Duration::from_secs(item.handle.id() as u64 % 10)
+}
+
 impl LibrqbitBackend {
-    /// 讀取 librqbit 的狀態，更新快取的快照（只有內容真的改變的才會換新的版本號）。
+    /// 讀取 librqbit 的狀態，更新快取的快照（只有內容真的改變的才會換新的版本號）。沒有動靜的 torrent
+    /// 不重讀（見 `QUIET_FOR`）：有好幾千個 torrent 時，每秒全部讀一遍是閒置時最大的負擔。
     pub(super) fn refresh(&self, engine: &Engine, state: &mut State) {
         // 結束中：session 正在暫停所有 torrent，這時排程會以為有空位又把它們開始。
         if self.shared.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -182,31 +292,92 @@ impl LibrqbitBackend {
         log_blocked_peers(engine);
         self.follow_speed_schedule(state);
         let now = Instant::now();
-        let tick = state.last_tick.map(|t| now.saturating_duration_since(t)).filter(|d| *d <= MAX_TICK);
-        state.last_tick = Some(now);
+        let last_tick = state.last_tick.replace(now);
+        let tick = last_tick.map(|t| now.saturating_duration_since(t)).filter(|d| *d <= MAX_TICK);
+        state.clock += tick.unwrap_or_default().as_secs_f64();
 
-        let handles: Vec<Handle> =
-            engine.session.with_torrents(|iter| iter.map(|(_, handle)| Arc::clone(handle)).collect());
-        let handles: Vec<Handle> =
-            handles.into_iter().filter(|h| !state.is_arriving(&h.info_hash().as_string())).collect();
+        let mut items = std::mem::take(&mut state.items);
+        // 要看的：引擎說有變動的、剛操作過的、時間到了的。
+        let mut due: HashMap<usize, Handle> =
+            engine.session.take_changed_torrents().into_iter().map(|handle| (handle.id(), handle)).collect();
+        let mut touched = std::mem::take(&mut state.touched);
+        touched.append(&mut self.shared.touched());
+        for hash in touched {
+            let id = state.runtime.get(&hash).and_then(|r| r.engine_id);
+            if let Some(item) = id.and_then(|id| items.get_mut(&id)) {
+                item.fresh_until = Some(now + FRESH_FOR);
+                due.entry(item.handle.id()).or_insert_with(|| Arc::clone(&item.handle));
+            }
+        }
+        while let Some((_, id)) = state.checks.first().copied().filter(|(at, _)| *at <= now) {
+            state.checks.pop_first();
+            if let Some(item) = items.get(&id) {
+                due.entry(id).or_insert_with(|| Arc::clone(&item.handle));
+            }
+        }
+        let read_all = std::mem::take(&mut state.settings_changed);
+        // 數量對不起來：有移除的（或才剛交給引擎、還不顯示的），重新比對一次。
+        let known = items.len() + due.keys().filter(|id| !items.contains_key(id)).count();
+        let mut removed = false;
+        if read_all || known != engine.session.torrent_count() {
+            let all: HashMap<usize, Handle> =
+                engine.session.with_torrents(|torrents| torrents.map(|(id, t)| (id, Arc::clone(t))).collect());
+            let before = items.len();
+            items.retain(|id, item| all.get(id).is_some_and(|t| Arc::ptr_eq(t, &item.handle)));
+            due.retain(|id, _| all.contains_key(id));
+            removed = items.len() < before;
+            due.extend(all.into_iter().filter(|(id, _)| read_all || !items.contains_key(id)));
+        }
+        due.retain(|_, handle| !state.is_arriving(&handle.info_hash().as_string()));
+
         let mut finished = Vec::new();
-        let items: Vec<Item> =
-            handles.into_iter().map(|handle| self.read_torrent(engine, state, handle, tick, &mut finished)).collect();
-
-        let should_run = self.run_queue(engine, state, &items);
-        for item in &items {
-            count_transfer(state, item, now);
+        let mut reschedule = read_all || state.starting_or_stopping;
+        let mut update: HashSet<usize> = HashSet::with_capacity(due.len());
+        for (id, handle) in due {
+            // 編號會重複使用：同一個編號可能已經是另一個 torrent。
+            if items.get(&id).is_some_and(|item| !Arc::ptr_eq(&item.handle, &handle)) {
+                items.remove(&id);
+                removed = true;
+            }
+            if let Some(item) = items.get_mut(&id).filter(|item| !read_all && !item.is_due(now)) {
+                state.checks.insert((item.next_check(now), id));
+                continue;
+            }
+            let previous = items.remove(&id);
+            let queue = previous.as_ref().and_then(|item| item.queue.clone());
+            let skipped_until = last_tick.filter(|last| previous.as_ref().is_some_and(|item| item.read_at < *last));
+            let mut item = self.read_torrent(engine, state, handle, previous, now, &mut finished);
+            count_transfer(state, &item, now, skipped_until);
+            item.queue = state.meta.get(&item.hash).map(|meta| QueueInput {
+                user_stopped: meta.user_stopped.unwrap_or(false),
+                forced: meta.forced,
+                finished: is_finished(&item.stats, meta),
+                state: std::mem::discriminant(&item.stats.state),
+                position: meta.queue_position,
+                added_on: meta.added_on,
+            });
+            reschedule |= item.queue != queue;
+            item.next_read = next_read(state, &item, now);
+            state.checks.insert((item.next_check(now), id));
+            items.insert(id, item);
+            update.insert(id);
+        }
+        if reschedule || removed {
+            update.extend(self.run_queue(engine, state, &items));
         }
         let counters = engine.session.stats_snapshot().counters;
         state.session_rates.sample(counters.fetched_bytes, counters.uploaded_bytes, now);
 
-        for (item, action, why) in update_snapshots(state, &items, &should_run) {
+        for (item, action, why) in update_snapshots(state, update.iter().filter_map(|id| items.get(id))) {
             self.apply_share_limit_action(engine, state, &item.hash, &item.handle, action, why);
         }
         self.handle_finished(state, &items, finished);
         self.handle_added(state, &items);
         self.start_moves(engine, state, &items);
-        forget_removed(state, &items);
+        if removed {
+            forget_removed(state, &items);
+        }
+        state.items = items;
 
         if now.saturating_duration_since(state.last_flush) >= TIMES_FLUSH_EVERY {
             state.last_flush = now;
@@ -237,7 +408,8 @@ impl LibrqbitBackend {
         engine: &Engine,
         state: &mut State,
         handle: Handle,
-        tick: Option<Duration>,
+        mut previous: Option<Item>,
+        now: Instant,
         finished: &mut Vec<String>,
     ) -> Item {
         let hash = handle.info_hash().as_string();
@@ -254,8 +426,21 @@ impl LibrqbitBackend {
         }
         apply_stored_settings(engine, state, &hash, &handle);
 
-        let stats = handle.stats();
-        let item = Item { hash, handle, stats };
+        // 先記動靜再讀：讀的時候又變了的話，下次會再讀。
+        let activity = handle.activity();
+        let active_secs = previous.as_mut().map_or(0, |item| item.take_active_secs(state.clock));
+        let was_finished = previous.as_ref().is_some_and(|item| item.stats.finished);
+        let item = Item {
+            hash,
+            stats: handle.stats_without_files(),
+            handle,
+            activity,
+            read_at: now,
+            next_read: now,
+            fresh_until: previous.as_ref().and_then(|item| item.fresh_until),
+            counted: previous.as_ref().map_or(state.clock, |item| item.counted),
+            queue: None,
+        };
         let (Some(meta), Some(runtime)) = (state.meta.get_mut(&item.hash), state.runtime.get_mut(&item.hash)) else {
             return item;
         };
@@ -275,13 +460,7 @@ impl LibrqbitBackend {
             }
         }
         // 累計啟用與做種時間（只在引擎真的在跑的時候算）。
-        if let (Some(tick), TorrentStatsState::Live) = (tick, &stats.state) {
-            let secs = tick.as_secs_f64().round() as u64;
-            meta.active_secs += secs;
-            if stats.finished {
-                meta.seeding_secs += secs;
-            }
-        }
+        add_active_secs(meta, active_secs, was_finished);
         // 停止條件「檔案檢查完成時」：第一次檢查完（不再是 Initializing）就停止（qBittorrent
         // `handleTorrentChecked`）。
         let checked = runtime.stop_after_check && !matches!(stats.state, TorrentStatsState::Initializing { .. });
@@ -324,17 +503,17 @@ impl LibrqbitBackend {
         });
     }
 
-    /// 佇列：重新編號、決定哪些該執行，並讓引擎的狀態符合。回傳該執行的 torrent。
-    fn run_queue(&self, engine: &Engine, state: &mut State, items: &[Item]) -> HashSet<String> {
+    /// 佇列：重新編號、決定哪些該執行（`State::should_run`），並讓引擎的狀態符合。回傳因此有變的 torrent。
+    fn run_queue(&self, engine: &Engine, state: &mut State, items: &Items) -> Vec<usize> {
         let entries: Vec<QueueEntry> = items
-            .iter()
+            .values()
             .map(|Item { hash, stats, .. }| {
                 let meta = state.meta.get(hash);
                 QueueEntry {
                     id: hash.clone(),
                     user_stopped: meta.and_then(|m| m.user_stopped).unwrap_or(false),
                     forced: meta.is_some_and(|m| m.forced),
-                    finished: stats.finished,
+                    finished: meta.map_or(stats.finished, |meta| is_finished(stats, meta)),
                     errored: matches!(stats.state, TorrentStatsState::Error),
                     queue_position: meta.map(|m| m.queue_position).unwrap_or_default(),
                     added_on: meta.and_then(|m| m.added_on).unwrap_or(0),
@@ -351,17 +530,28 @@ impl LibrqbitBackend {
             }
         }
         if !moved.is_empty() {
-            state.persist(|store| store.save_queue_positions(&moved));
+            state.write(|store| store.save_queue_positions(&moved));
         }
         let should_run = queue::schedule(&state.queue, &entries);
+        let moved: HashSet<&str> = moved.iter().map(|(hash, _)| hash.as_str()).collect();
+        let changed = items
+            .iter()
+            .filter(|(_, Item { hash, .. })| {
+                moved.contains(hash.as_str()) || should_run.contains(hash) != state.should_run.contains(hash)
+            })
+            .map(|(id, _)| *id)
+            .collect();
 
-        for Item { hash, handle, stats } in items {
+        state.starting_or_stopping = false;
+        for Item { hash, handle, stats, .. } in items.values() {
             // 檢查中的不動：librqbit 在檢查時暫停會中斷檢查。
             let start = match stats.state {
                 TorrentStatsState::Live if !should_run.contains(hash) => false,
                 TorrentStatsState::Paused if should_run.contains(hash) => true,
                 _ => continue,
             };
+            // 失敗的話下次再試。
+            state.starting_or_stopping = true;
             if !state.pending_ops.insert(hash.clone()) {
                 continue;
             }
@@ -377,13 +567,14 @@ impl LibrqbitBackend {
                 })
             });
         }
-        should_run
+        state.should_run = should_run;
+        changed
     }
 
     /// 剛下載完成的 torrent：要搬到儲存路徑的先搬，再執行「完成時」的外部程式。
-    pub(super) fn handle_finished(&self, state: &mut State, items: &[Item], finished: Vec<String>) {
+    pub(super) fn handle_finished(&self, state: &mut State, items: &Items, finished: Vec<String>) {
         for hash in finished {
-            let Some(Item { handle, .. }) = items.iter().find(|i| i.hash == hash) else { continue };
+            let Some(Item { handle, .. }) = items.values().find(|i| i.hash == hash) else { continue };
             let program = state.downloads.run_on_finished_enabled.then(|| state.downloads.run_on_finished.clone());
             let target = state.meta.get_mut(&hash).and_then(|m| m.move_on_finish.take());
             self.send_finished_mail(state, &hash, handle, target.as_deref());
@@ -430,13 +621,13 @@ impl LibrqbitBackend {
 
     /// 剛加入的 torrent：執行「加入時」的外部程式（磁力連結等到有 metadata 才執行，同 qBittorrent
     /// 的 torrentAdded 在 metadata 之後才有完整資料）。
-    pub(super) fn handle_added(&self, state: &mut State, items: &[Item]) {
+    pub(super) fn handle_added(&self, state: &mut State, items: &Items) {
         if state.run_on_added.is_empty() {
             return;
         }
         let pending = std::mem::take(&mut state.run_on_added);
         for hash in pending {
-            let ready = items.iter().find(|i| i.hash == hash).and_then(|Item { handle, .. }| {
+            let ready = items.values().find(|i| i.hash == hash).and_then(|Item { handle, .. }| {
                 let (t, _) = state.snapshots.get(&hash)?;
                 t.has_metadata.then(|| run_info(handle, t, state.info(&hash)))
             });
@@ -448,7 +639,7 @@ impl LibrqbitBackend {
                     }
                 }
                 // 已經移除的就不執行；還沒有 metadata 的等下一次。
-                None if items.iter().any(|i| i.hash == hash) => state.run_on_added.push(hash),
+                None if items.values().any(|i| i.hash == hash) => state.run_on_added.push(hash),
                 None => {}
             }
         }
@@ -559,5 +750,32 @@ impl LibrqbitBackend {
             };
         }
         stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 重新啟動後還在確認進度的 torrent：完成過的不排進下載的佇列。
+    #[test]
+    fn finished_torrents_keep_out_of_the_queue_while_checked() {
+        let stats = |state, finished| librqbit::TorrentStats {
+            state,
+            file_progress: Vec::new(),
+            error: None,
+            progress_bytes: 0,
+            uploaded_bytes: 0,
+            total_bytes: 1,
+            finished,
+            live: None,
+        };
+        let checking = stats(TorrentStatsState::Initializing { paused: false }, false);
+        let done = TorrentMeta { completed_on: Some(1), ..TorrentMeta::default() };
+        assert!(is_finished(&checking, &done));
+        assert!(!is_finished(&checking, &TorrentMeta::default()));
+        // 檢查完發現有缺：要重新下載。
+        assert!(!is_finished(&stats(TorrentStatsState::Live, false), &done));
+        assert!(is_finished(&stats(TorrentStatsState::Live, true), &TorrentMeta::default()));
     }
 }

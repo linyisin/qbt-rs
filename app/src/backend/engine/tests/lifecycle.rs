@@ -287,6 +287,19 @@ fn seeds_a_local_torrent_without_network() {
     assert!(session.alt_speed_enabled);
     assert_eq!(session.download_limit, DEFAULT_ALT_LIMIT, "開著替代速率時顯示替代那一組");
 
+    // 沒有動靜的 torrent 不會每次都重讀，詳細面板正在看的（不管哪個分頁）會。
+    wait_for("安靜下來", 20, || {
+        backend.poll(0);
+        backend.is_quiet().then_some(())
+    });
+    let active = |t: Option<TorrentSnapshot>| t.unwrap().active_time_secs;
+    let before = active(snapshot(&backend, &id));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(active(snapshot(&backend, &id)), before);
+    backend.watch(&id);
+    assert!(!backend.is_quiet());
+    assert!(active(snapshot(&backend, &id)) > before);
+
     // 資料庫裡要有分類、標籤、重新命名與設定。
     {
         let store = MetadataStore::open(&data_dir.join("qbt-rs.sqlite")).unwrap();

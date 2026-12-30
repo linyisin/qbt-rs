@@ -277,7 +277,7 @@ fn scroll_target_keeps_cursor_visible() {
 fn speed_history_is_bounded() {
     let mut app = app(10);
     for _ in 0..(size::SPEED_HISTORY_SECS + 50) {
-        app.push_speed_sample();
+        app.push_speed_sample((1, 1));
     }
     assert_eq!(app.speed_history.len(), size::SPEED_HISTORY_SECS);
 }
@@ -619,6 +619,27 @@ fn hidden_details_are_not_fetched() {
     assert!(app.detail.files.is_empty() && app.detail.id.as_ref() == Some(&ids[1]));
     let _ = app.update(Message::ToggleDetails);
     assert!(!app.detail.files.is_empty());
+}
+
+/// 只在有關的資料變了才重算數量與順序；結果要和每次都重算一樣。
+#[test]
+fn skipping_unrelated_changes_keeps_the_list_right() {
+    let mut app = app(150);
+    for status in [StatusFilter::All, StatusFilter::Active, StatusFilter::Downloading] {
+        app.filter.status = status;
+        for column in Column::ALL {
+            app.sort.column = column;
+            app.rebuild_order();
+            for _ in 0..3 {
+                app.refresh();
+                let shown = (app.order.clone(), app.counts.clone());
+                app.recount();
+                app.rebuild_order();
+                assert_eq!(shown.1, app.counts, "{column:?}");
+                assert_eq!(shown.0, app.order, "{column:?}");
+            }
+        }
+    }
 }
 
 /// 量測每秒更新一次的成本（不是檢查對錯，平常不跑）：

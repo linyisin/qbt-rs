@@ -17,8 +17,8 @@ pub(super) fn save_png(path: &PathBuf, shot: &window::Screenshot) -> Result<(), 
 
 impl App {
     /// 每秒：每 10 秒在背景執行緒看一次監視的資料夾（qBittorrent `TorrentFilesWatcher` 的 `WATCH_INTERVAL`）。
-    pub(super) fn watch_tick(&mut self) -> Task<Message> {
-        self.watch_ticks += 1;
+    pub(super) fn watch_tick(&mut self, seconds: u32) -> Task<Message> {
+        self.watch_ticks += seconds;
         if u64::from(self.watch_ticks) < crate::watch::WATCH_INTERVAL.as_secs() {
             return Task::none();
         }

@@ -342,6 +342,13 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
     - RC4 快約四成。同一個檔案一次只讓一個執行緒寫，其他的不再空轉。
   - **還沒做到**：來源多而且沒有速限時，每 GiB 的 CPU 仍比 libtorrent 多 4～10%（速度約是它的兩倍；速度相近時相同）。
   - **測試**：每一項修正都有回歸測試；整套引擎測試重複執行；和 libtorrent 2.1.1 互傳 8 個情境。**沒有實測**：公開網路、傳統硬碟、Windows 與 macOS 上的速度。
+- **整個程式的速度與資源（2026-12-31）**：和 qBittorrent 5.3.2 比啟動、閒置 CPU、記憶體、點選與捲動，數字見 [engine-bench 的說明](../tools/engine-bench/README.md#整個程式2026-12-31)。
+  - **沒有動靜的 torrent 不花時間**：fork 記下哪些 torrent 有變動（`Session::take_changed_torrents`，同 libtorrent 的 `post_torrent_updates`），後端只重讀這些、有 peer 的、剛操作過的和詳細面板正在看的，其他的 30 秒重讀一次（`engine/refresh.rs`）。所以列表上閒置 torrent 的「啟用時間」「下次宣告」不是每秒更新，qBittorrent 也是；做種時間的分享限制最多晚 30 秒生效。
+  - **引擎**：每個 torrent 的工作與通道等第一個 peer 出現才建立，寫進度檔的工作用到才開，估計速度改成整個 session 一個工作；用 info hash 找 torrent 不再逐一比對（以前每次加入、宣告都把全部看一遍）；啟動時同時讀多個續傳檔，並用所有的執行緒恢復。
+  - **介面**：引擎一準備好就顯示清單，不等下一次每秒更新；沒有動靜時 5 秒才更新一次畫面（`app/ticks.rs`）；變動和篩選、排序無關時不重算；列表記住每一列，沒變的不重建也不重新排版（`ui/torrent_rows.rs`）。
+  - **繪圖**：Linux 上預設用 CPU 畫，不載入顯示卡驅動程式（少 60 MiB 以上）。iced 原本的 CPU 繪圖捲動一次要 340 毫秒，`vendor/iced_tiny_skia` 改了矩形、文字、重疊的重畫範圍，並且只把有變的部分送給視窗系統。`ICED_BACKEND=wgpu` 可以改回顯示卡。Windows 與 macOS 維持原樣，因為沒有實測。
+  - **順便修正**：啟動時還在確認進度的已完成 torrent 會被排進下載佇列再移出，每次啟動都把所有佇列位置寫進資料庫兩次；狀態淡入的動畫一秒畫好幾百次；好幾個 peer 同時要上傳名額時會拿到同一個（PR #12）。
+  - **測試**：量測工具最後會檢查沒有殘影（操作之後的畫面和整張重畫的相同）。**沒有實測**：Wayland 上的畫面只確認能開啟；Windows 與 macOS 的啟動、記憶體與速度。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。

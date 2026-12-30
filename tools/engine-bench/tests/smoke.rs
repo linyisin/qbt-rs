@@ -24,5 +24,5 @@ fn runs_without_libtorrent() {
     let out = run("檢查", &["--compare", path]);
     let _ = std::fs::remove_file(&json);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("之前的 rqbit"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("| 之前 |"));
 }

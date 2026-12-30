@@ -8,7 +8,7 @@
 // 正在檢查的等檢查完，正在搬的等搬完（同 qBittorrent 的搬移佇列），不會同時搬同一個 torrent。每個
 // torrent 只記最後要去的地方。這份清單不存檔，所以重新啟動不會搬任何檔案。
 
-use super::refresh::Item;
+use super::refresh::Items;
 use super::*;
 use crate::backend::category_paths::{self, CategoryPaths, Effect, PathRules};
 
@@ -202,7 +202,7 @@ impl LibrqbitBackend {
     }
 
     /// 開始可以搬的（每次輪詢）。
-    pub(super) fn start_moves(&self, engine: &Engine, state: &mut State, items: &[Item]) {
+    pub(super) fn start_moves(&self, engine: &Engine, state: &mut State, items: &Items) {
         let waiting: Vec<String> = state
             .moves
             .iter()
@@ -210,7 +210,7 @@ impl LibrqbitBackend {
             .map(|(hash, _)| hash.clone())
             .collect();
         for hash in waiting {
-            let Some(item) = items.iter().find(|i| i.hash == hash) else {
+            let Some(item) = items.values().find(|i| i.hash == hash) else {
                 // 已經移除了。
                 state.moves.remove(&hash);
                 continue;

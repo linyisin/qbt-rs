@@ -42,6 +42,13 @@ impl RateAverager {
         self.last = Some((total_bytes, now));
     }
 
+    /// 到 `at` 為止都沒有傳輸（所以沒有取樣），從那時候開始算下一次。
+    fn idle_until(&mut self, at: Instant) {
+        if let Some((_, last)) = &mut self.last {
+            *last = at.max(*last);
+        }
+    }
+
     /// 停止傳輸（暫停、佇列中、錯誤）時歸零，同 qBittorrent 顯示 0。
     pub fn reset(&mut self) {
         *self = RateAverager::default();
@@ -68,6 +75,12 @@ impl Rates {
     pub fn sample(&mut self, downloaded: u64, uploaded: u64, now: Instant) {
         self.download.sample(downloaded, now);
         self.upload.sample(uploaded, now);
+    }
+
+    /// 平均是 0 的時候可以不取樣；再取樣之前先說明到什麼時候為止都沒有傳輸，否則會平均到整段時間。
+    pub fn idle_until(&mut self, at: Instant) {
+        self.download.idle_until(at);
+        self.upload.idle_until(at);
     }
 
     pub fn reset(&mut self) {

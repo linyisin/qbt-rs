@@ -37,6 +37,7 @@ mod search_page;
 mod selection;
 mod settings_form;
 mod share_limits_form;
+mod ticks;
 mod torrent_options;
 pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
 use desktop::{save_png, DEFAULT_WINDOW_SIZE};
@@ -218,6 +219,12 @@ pub struct App {
     exiting: bool,
     /// 這次輪詢剛好全部下載完成（下一次 Tick 處理）。
     all_finished: bool,
+    /// 引擎還在啟動。
+    starting: bool,
+    /// 引擎什麼時候啟動好的。
+    started: Option<Instant>,
+    /// 上次每秒更新的時間（見 ticks.rs）。
+    last_tick: Option<Instant>,
     /// 確認對話框出現時原本開著的對話框（取消後放回去）。
     stashed_dialog: Option<Box<Dialog>>,
     /// 監視資料夾：讀不懂的 .torrent 試了幾次（檢查中是 `None`）與距離上次檢查幾秒。
@@ -378,6 +385,9 @@ impl App {
             lock_after_submit: false,
             exiting: false,
             all_finished: false,
+            starting: false,
+            started: None,
+            last_tick: None,
             stashed_dialog: None,
             watch_state: Some(Default::default()),
             watch_ticks: 0,
@@ -458,7 +468,8 @@ impl App {
         app.add_from_command_line(&options.add);
 
         app.refresh();
-        app.push_speed_sample();
+        app.starting = app.backend.is_starting();
+        app.push_speed_sample((app.session.download_rate, app.session.upload_rate));
 
         let mut startup_menu = None;
         if let Some(root) = options.menu {
@@ -787,13 +798,17 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
-            iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+            self.ticks(),
             keyboard::listen().map(Message::Keyboard),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
             window::close_requests().map(Message::WindowCloseRequested),
             window::close_events().map(Message::WindowClosed),
         ];
+        if self.starting {
+            // 不等下一次每秒的更新：之前的 torrent 一載入就顯示。
+            subscriptions.push(iced::time::every(Duration::from_millis(20)).map(|_| Message::Starting));
+        }
         if self.tray_enabled {
             subscriptions.push(tray::subscription().map(Message::Tray));
         }
@@ -827,7 +842,8 @@ impl App {
             }));
         }
         if !self.flash.is_empty() && !self.settings.reduce_motion {
-            subscriptions.push(window::frames().map(Message::Frame));
+            // 不用 `window::frames()`：用 CPU 畫圖時不等螢幕更新，會一秒畫幾百次。
+            subscriptions.push(iced::time::every(Duration::from_millis(16)).map(Message::Frame));
         }
         Subscription::batch(subscriptions)
     }
@@ -890,12 +906,26 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
+                let seconds = self.seconds_since_tick();
                 self.refresh();
-                self.push_speed_sample();
+                // 中間沒有更新的那幾秒沒有傳輸。
+                for _ in 1..seconds {
+                    self.push_speed_sample((0, 0));
+                }
+                self.push_speed_sample((self.session.download_rate, self.session.upload_rate));
                 self.save_ui_state();
                 crate::file_logger::flush();
                 let auto = self.auto_action_tick();
-                return Task::batch([self.sync_tray(), self.rss_tick(), auto, self.watch_tick()]);
+                return Task::batch([self.sync_tray(), self.rss_tick(), auto, self.watch_tick(seconds)]);
+            }
+            Message::Starting => {
+                if !self.backend.is_starting() {
+                    self.refresh();
+                    // 上次的進度還在確認：一下子就好，不要讓「檢查中」停在畫面上一秒。
+                    let started = *self.started.get_or_insert_with(Instant::now);
+                    self.starting = started.elapsed() < Duration::from_secs(2)
+                        && self.torrents.values().any(|t| t.state.is_checking());
+                }
             }
             Message::WatchScanned(result) => self.watch_scanned(*result),
             Message::TestMailSent(results) => {
