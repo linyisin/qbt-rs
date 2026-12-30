@@ -686,10 +686,10 @@ fn watched_folders_add_torrents() {
     let before: Vec<TorrentId> = app.order.clone();
     // 10 秒才檢查一次。
     for _ in 0..9 {
-        let _ = app.watch_tick();
+        let _ = app.watch_tick(1);
         assert!(app.watch_state.is_some());
     }
-    let _ = app.watch_tick();
+    let _ = app.watch_tick(1);
     assert!(app.watch_state.is_none(), "背景檢查中");
     // 測試裡 Task 不會執行：直接在這裡檢查。
     let mut state = crate::watch::WatchState::default();

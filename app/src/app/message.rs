@@ -105,6 +105,8 @@ pub enum Message {
     Settings(SettingsMessage),
     /// 每秒一次。
     Tick,
+    /// 引擎啟動中，看它好了沒。
+    Starting,
     /// 動畫用的畫面更新（只有淡入淡出進行中才會訂閱）。
     Frame(Instant),
     SystemTheme(iced::theme::Mode),

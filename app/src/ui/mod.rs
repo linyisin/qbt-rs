@@ -16,5 +16,6 @@ pub mod sidebar;
 pub mod speed_graph;
 pub mod status_bar;
 pub mod toolbar;
+pub mod torrent_rows;
 pub mod torrent_table;
 pub mod widgets;

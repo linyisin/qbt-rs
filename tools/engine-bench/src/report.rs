@@ -17,6 +17,15 @@ pub enum Metric {
     Cpu,
     /// MiB
     Memory,
+    /// 完整的程式：從開始執行到畫面載入完，毫秒
+    Start,
+    /// 閒置時的 CPU，一個核心是 100%
+    IdleCpu,
+    /// 閒置時佔用的記憶體，MiB
+    Pss,
+    /// 點選與捲動之後到畫面更新，毫秒
+    Select,
+    Scroll,
     Reads,
     /// MiB
     Written,
@@ -31,6 +40,11 @@ impl Metric {
             Metric::Time => "時間 ms",
             Metric::Cpu => "CPU 秒/GiB",
             Metric::Memory => "記憶體 MiB",
+            Metric::Start => "啟動 ms",
+            Metric::IdleCpu => "閒置 CPU %",
+            Metric::Pss => "閒置記憶體 MiB",
+            Metric::Select => "點選 ms",
+            Metric::Scroll => "捲動 ms",
             Metric::Reads => "讀取次數",
             Metric::Written => "寫入 MiB",
             Metric::Writes => "寫入次數",
@@ -40,7 +54,8 @@ impl Metric {
 
     fn show(self, v: f64) -> String {
         match self {
-            Metric::Cpu => format!("{v:.2}"),
+            Metric::Cpu | Metric::IdleCpu => format!("{v:.2}"),
+            Metric::Select | Metric::Scroll => format!("{v:.1}"),
             Metric::Time | Metric::Memory | Metric::Speed if v.abs() < 100.0 => format!("{v:.1}"),
             _ => format!("{v:.0}"),
         }
@@ -91,13 +106,9 @@ impl Results {
     }
 
     /// Markdown 表格。`before`：同一個工具之前存的結果，多一欄 rqbit 的變化。
-    pub fn table(&self, order: &[&str], before: Option<&Results>) -> String {
-        let mut out = String::from("| 情境 | 項目 | rqbit | libtorrent | 結果 |");
-        out += if before.is_some() {
-            " 之前的 rqbit |\n|---|---|---|---|---|---|\n"
-        } else {
-            "\n|---|---|---|---|---|\n"
-        };
+    pub fn table(&self, [ours, theirs]: [&str; 2], order: &[&str], before: Option<&Results>) -> String {
+        let mut out = format!("| 情境 | 項目 | {ours} | {theirs} | 結果 |");
+        out += if before.is_some() { " 之前 |\n|---|---|---|---|---|---|\n" } else { "\n|---|---|---|---|---|\n" };
         let cell = |metric: Metric, v: Option<&Vec<f64>>| match v {
             None => "—".to_string(),
             Some(v) => {
@@ -107,16 +118,17 @@ impl Results {
         };
         for name in order {
             for (metric, engines) in self.0.get(*name).into_iter().flatten() {
-                let (ours, theirs) = (engines.get("rqbit"), engines.get("libtorrent"));
-                let result = match (ours, theirs) {
+                let (a, b) = (engines.get(ours), engines.get(theirs));
+                let new = a;
+                let result = match (a, b) {
                     (Some(a), Some(b)) => verdict(*metric, a, b),
                     _ => "—".into(),
                 };
-                let (a, b) = (cell(*metric, ours), cell(*metric, theirs));
+                let (a, b) = (cell(*metric, a), cell(*metric, b));
                 let _ = write!(out, "| {name} | {} | {a} | {b} | {result} |", metric.label());
                 if let Some(before) = before {
-                    let old = before.0.get(*name).and_then(|m| m.get(metric)).and_then(|e| e.get("rqbit"));
-                    let change = match (old, ours) {
+                    let old = before.0.get(*name).and_then(|m| m.get(metric)).and_then(|e| e.get(ours));
+                    let change = match (old, new) {
                         (Some(old), Some(new)) if median(old) != 0.0 => {
                             format!("，{:+.1}%", (median(new) / median(old) - 1.0) * 100.0)
                         }
@@ -155,7 +167,7 @@ mod tests {
         let mut r = Results::default();
         r.add("硬碟", "rqbit", Metric::Flushes, -0.4);
         r.add("硬碟", "libtorrent", Metric::Flushes, 0.3);
-        assert!(r.table(&["硬碟"], None).ends_with("| 0（0～0） | 0（0～0） | 平手 |\n"));
+        assert!(r.table(["rqbit", "libtorrent"], &["硬碟"], None).ends_with("| 0（0～0） | 0（0～0） | 平手 |\n"));
     }
 
     #[test]
@@ -167,7 +179,7 @@ mod tests {
         }
         new.add("下載", "libtorrent", Metric::Speed, 200.0);
         old.add("下載", "rqbit", Metric::Speed, 100.0);
-        let table = new.table(&["沒跑的", "下載"], Some(&old));
+        let table = new.table(["rqbit", "libtorrent"], &["沒跑的", "下載"], Some(&old));
         let row = table.lines().last().unwrap();
         assert_eq!(row, "| 下載 | 速度 MiB/s | 110（100～120） | 200（200～200） | 輸 | 100（100～100），+10.0% |");
         let json = serde_json::to_string(&new).unwrap();

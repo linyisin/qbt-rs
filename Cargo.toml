@@ -2,9 +2,13 @@
 resolver = "2"
 members = ["app", "tools/engine-bench", "tools/third-party-licenses"]
 # rqbit 自己是一個 Cargo workspace；ref 只是參考原始碼。兩者都不納入外層 workspace。
-exclude = ["rqbit", "ref"]
+exclude = ["rqbit", "ref", "vendor"]
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = true
+
+# iced 用 CPU 畫圖的部分，加上矩形的快速路徑（見 vendor/iced_tiny_skia/src/engine.rs 開頭）。
+[patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

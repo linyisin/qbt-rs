@@ -30,11 +30,12 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -97,6 +98,8 @@ struct Shared {
     config: EngineConfig,
     engine: OnceLock<Engine>,
     state: Mutex<State>,
+    /// 操作過、或詳細面板正在看的 torrent：下次輪詢要重讀。不放在 `State`：取用時可能正鎖著。
+    touched: Mutex<Vec<String>>,
     /// 「自動從網址新增 tracker」的設定改變了（叫醒下載清單的工作）。
     tracker_list_changed: tokio::sync::Notify,
     /// 還沒做完的移除有幾個。新增要等它們做完（見 `Removing`）。
@@ -109,6 +112,15 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         // 鎖只在很短的同步區段持有；萬一某段 panic，仍然沿用裡面的資料。
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 取出 `touched`。
+    fn touched(&self) -> Vec<String> {
+        std::mem::take(&mut *self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn touch(&self, hash: &str) {
+        self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(hash.to_string());
     }
 
     fn engine(&self) -> Result<&Engine, BackendError> {
@@ -132,6 +144,8 @@ impl Shared {
 /// librqbit 後端。
 pub struct LibrqbitBackend {
     shared: Arc<Shared>,
+    /// 還在開啟引擎與載入之前的 torrent。
+    starting: Arc<AtomicBool>,
 }
 
 impl LibrqbitBackend {
@@ -207,7 +221,15 @@ impl LibrqbitBackend {
             tags: Vec::new(),
             runtime: HashMap::new(),
             snapshots: HashMap::new(),
+            changes: BTreeMap::new(),
             removed: Vec::new(),
+            items: HashMap::new(),
+            checks: BTreeSet::new(),
+            should_run: HashSet::new(),
+            starting_or_stopping: false,
+            touched: Vec::new(),
+            settings_changed: false,
+            clock: 0.0,
             revision: 0,
             labels_revision: 0,
             errors,
@@ -259,6 +281,7 @@ impl LibrqbitBackend {
             _own_runtime: own_runtime,
             config,
             engine: OnceLock::new(),
+            touched: Mutex::default(),
             state: Mutex::new(state),
             tracker_list_changed: tokio::sync::Notify::new(),
             removing: tokio::sync::watch::Sender::new(0),
@@ -266,6 +289,8 @@ impl LibrqbitBackend {
         });
 
         let task = Arc::clone(&shared);
+        let starting = Arc::new(AtomicBool::new(true));
+        let started = Arc::clone(&starting);
         shared.runtime.spawn(async move {
             let attempts = if random { RANDOM_PORT_ATTEMPTS } else { 1 };
             match create_session_retrying(
@@ -324,9 +349,10 @@ impl LibrqbitBackend {
                 }
                 Err(error) => task.lock().push_error(error),
             }
+            started.store(false, Ordering::Release);
         });
 
-        LibrqbitBackend { shared }
+        LibrqbitBackend { shared, starting }
     }
 
     /// 引擎是否已經啟動完成（測試用）。
@@ -353,6 +379,7 @@ impl LibrqbitBackend {
             .session
             .get(TorrentIdOrHash::Hash(hash))
             .ok_or_else(|| BackendError::new("找不到這個 torrent", "它可能已經被移除了，請重新整理清單"))?;
+        self.shared.touch(id.as_str());
         Ok((engine, handle))
     }
 }
@@ -368,6 +395,22 @@ impl Drop for LibrqbitBackend {
 impl TorrentBackend for LibrqbitBackend {
     fn name(&self) -> &'static str {
         "librqbit 9.1（rqbit fork）"
+    }
+
+    fn is_starting(&self) -> bool {
+        self.starting.load(Ordering::Acquire)
+    }
+
+    fn watch(&self, id: &TorrentId) {
+        self.shared.touch(id.as_str());
+    }
+
+    fn is_quiet(&self) -> bool {
+        let Some(engine) = self.shared.engine.get() else { return false };
+        let state = self.shared.lock();
+        !engine.session.has_changed_torrents()
+            && self.shared.touched.lock().is_ok_and(|touched| touched.is_empty())
+            && state.is_quiet(Instant::now())
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -393,7 +436,11 @@ impl TorrentBackend for LibrqbitBackend {
         }
         Delta {
             revision: state.revision,
-            changed: state.snapshots.values().filter(|(_, rev)| *rev > since).map(|(t, _)| t.clone()).collect(),
+            changed: state
+                .changes
+                .range(since + 1..)
+                .filter_map(|(_, hash)| state.snapshots.get(hash).map(|(t, _)| t.clone()))
+                .collect(),
             removed: if since == 0 {
                 Vec::new()
             } else {

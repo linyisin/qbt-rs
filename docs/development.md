@@ -71,7 +71,8 @@
 | `ref/` | 參考原始碼（不納入版本控制，不要修改），見下方「參考原始碼」 |
 | `tools/third-party-licenses/` | 產生 `THIRD_PARTY_LICENSES.md` 的工具 |
 | `tools/lt-interop/` | 和 libtorrent 互傳的相容性測試（Python，手動執行） |
-| `tools/engine-bench/` | 和 libtorrent 比較引擎的速度、CPU、記憶體與硬碟讀寫（手動執行） |
+| `tools/engine-bench/` | 和 libtorrent 比較引擎、和 qBittorrent 比較整個程式的速度、CPU 與記憶體（手動執行） |
+| `vendor/iced_tiny_skia/` | iced 用 CPU 繪圖的部分（MIT），改成只重畫有變的地方；`Cargo.toml` 的 `[patch.crates-io]` 指到這裡 |
 | `packaging/` | 各平台安裝用的檔案（.desktop、Info.plist、.ico、install.cmd）與 CI 用的實際執行測試（`smoke-test.*`） |
 | `docs/` | 使用說明、開發紀錄、手動檢查清單、截圖 |
 
@@ -146,6 +147,7 @@ cargo fmt --all --check
 
 - **和 libtorrent 互傳**：見 [tools/lt-interop/README.md](../tools/lt-interop/README.md)。改到 fork 的儲存、v2、piece 處理時要跑。
 - **和 libtorrent 比較效能**：見 [tools/engine-bench/README.md](../tools/engine-bench/README.md)。改到 fork 的傳輸、儲存、檢查時，之前與之後各跑一次，有退步就不合併。
+- **和 qBittorrent 比較整個程式**：改到啟動、列表、輪詢或繪圖時，用同一個工具的 `--app`（同一份說明）。
 - **需要人工操作的部分**（右鍵選單、拖曳、tooltip、真的網路）：見 [manual-checks.md](manual-checks.md)。
 
 ### 截圖與除錯用的啟動參數

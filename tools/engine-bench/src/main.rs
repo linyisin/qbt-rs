@@ -3,6 +3,8 @@
 //
 // 只走本機，DHT、LSD、UPnP、tracker 全部關閉。用法與讀法見 README.md。
 
+#[cfg(target_os = "linux")]
+mod app;
 mod peer;
 mod proc;
 mod report;
@@ -28,7 +30,10 @@ const USAGE: &str = "\
   --json <路徑>       把結果存起來
   --compare <路徑>    和之前存的結果比
   --mib <大小>        每個情境的內容都改成這個大小（檢查工具本身用）
-  --list              列出情境";
+  --list              列出情境
+  --app <qbt-rs>      改成比較完整的程式：這個 qbt-rs 執行檔和 Flatpak 的 qBittorrent
+  --torrents <數量,…>  --app：分別用幾個 torrent（預設 0,1000,5000）
+  --screen <寬x高>     --app：視窗大小（預設 1280x800）";
 
 #[derive(Default)]
 struct Args {
@@ -41,10 +46,13 @@ struct Args {
     json: Option<PathBuf>,
     compare: Option<PathBuf>,
     mib: Option<u64>,
+    app: Option<PathBuf>,
+    torrents: Vec<usize>,
+    screen: Option<(u16, u16)>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>> {
-    let mut out = Args { runs: 5, ..Args::default() };
+    let mut out = Args { runs: 5, torrents: vec![0, 1000, 5000], ..Args::default() };
     while let Some(flag) = args.next() {
         let mut value = || args.next().with_context(|| format!("{flag} 後面少了參數值"));
         match flag.as_str() {
@@ -57,6 +65,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>> {
             "--json" => out.json = Some(value()?.into()),
             "--compare" => out.compare = Some(value()?.into()),
             "--mib" => out.mib = Some(value()?.parse::<u64>()?.max(1)),
+            "--app" => out.app = Some(value()?.into()),
+            "--screen" => {
+                let size = value()?;
+                let (width, height) = size.split_once('x').context("--screen 要像 3840x2160")?;
+                out.screen = Some((width.parse()?, height.parse()?));
+            }
+            "--torrents" => {
+                out.torrents = value()?.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>()?;
+            }
             "--list" => {
                 for s in SCENARIOS {
                     println!("{}：{}（{} MiB）", s.name, s.about, s.mib);
@@ -90,6 +107,36 @@ impl Drop for WorkDir {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn compare_apps(app: &Path, args: &Args, before: Option<&Results>) -> Result<()> {
+    let installed = std::process::Command::new("flatpak")
+        .args(["info", "--user", "org.qbittorrent.qBittorrent"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let work = WorkDir::new(&args.work.clone().unwrap_or_else(std::env::temp_dir))?;
+    let setup = app::Setup {
+        qbt_rs: app.canonicalize().with_context(|| format!("找不到 {}", app.display()))?,
+        qbittorrent: installed.is_ok_and(|s| s.success()),
+        runs: args.runs,
+        torrents: args.torrents.clone(),
+        screen: args.screen,
+        work: work.0.clone(),
+    };
+    let (results, names) = app::run(&setup)?;
+    let order: Vec<&str> = names.iter().map(String::as_str).collect();
+    println!("{}", results.table(["qbt-rs", "qBittorrent"], &order, before));
+    if let Some(path) = &args.json {
+        std::fs::write(path, serde_json::to_vec_pretty(&results)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn compare_apps(_: &Path, _: &Args, _: Option<&Results>) -> Result<()> {
+    bail!("--app 只能在 Linux 上用")
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     // 子行程：rqbit 的 peer。
@@ -104,6 +151,9 @@ fn main() -> Result<()> {
         Some(path) => Some(serde_json::from_slice(&std::fs::read(path)?).context("看不懂之前的結果")?),
         None => None,
     };
+    if let Some(app) = &args.app {
+        return compare_apps(app, &args, before.as_ref());
+    }
     let me = std::env::current_exe()?.to_str().context("執行檔的路徑不是 UTF-8")?.to_string();
     let rqbit = Program(vec![args.rqbit.clone().unwrap_or_else(|| me.clone()), "peer".into()]);
     let work = WorkDir::new(&args.work.clone().unwrap_or_else(std::env::temp_dir))?;
@@ -144,7 +194,7 @@ fn main() -> Result<()> {
         }
     }
     let order: Vec<&str> = SCENARIOS.iter().map(|s| s.name).collect();
-    println!("{}", results.table(&order, before.as_ref()));
+    println!("{}", results.table(["rqbit", "libtorrent"], &order, before.as_ref()));
     if let Some(path) = &args.json {
         std::fs::write(path, serde_json::to_vec_pretty(&results)?)?;
     }

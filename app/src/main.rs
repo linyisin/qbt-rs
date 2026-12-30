@@ -385,6 +385,12 @@ fn main() -> iced::Result {
     }
     limit_malloc_arenas();
     // iced 固定要「高效能」的顯示卡，有兩張顯示卡的筆電會因此叫醒獨立顯示卡；清單用省電的那張就夠了。
+    // Linux 上用 CPU 畫圖：載入顯示卡驅動程式要多用 60 MiB 以上、啟動多 0.1 秒，而這個介面用 CPU 畫（只畫有變的
+    // 部分，見 vendor/iced_tiny_skia）連 4K 都比 qBittorrent 快。Windows 與 macOS 沒有實測過，照 iced 的預設
+    // （macOS 每次都要送整張畫面）。使用者自己設了就照他的，例如 ICED_BACKEND=wgpu。
+    if cfg!(target_os = "linux") && std::env::var_os("ICED_BACKEND").is_none() {
+        std::env::set_var("ICED_BACKEND", "tiny-skia");
+    }
     // 使用者自己設了 WGPU_POWER_PREF 就照他的。
     if std::env::var_os("WGPU_POWER_PREF").is_none() {
         std::env::set_var("WGPU_POWER_PREF", "low");

@@ -158,7 +158,7 @@ fn anon_kib(pid: u32) -> Option<u64> {
 /// 要模擬的網路。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetworkSpec {
-    pub rtt_ms: u32,
+    pub rtt_ms: f32,
     pub loss_percent: f32,
     pub mbit: u32,
 }
@@ -176,7 +176,7 @@ impl Network {
         let script = format!(
             "ip link set lo mtu 1500 gso_max_segs 1 up && \
              tc qdisc add dev lo root netem limit 200000 delay {}us loss {}% rate {}mbit && echo ready && exec cat",
-            spec.rtt_ms * 500,
+            spec.rtt_ms * 500.0,
             spec.loss_percent,
             spec.mbit
         );

@@ -72,7 +72,23 @@ pub(super) struct State {
     pub(super) tags: Vec<String>,
     pub(super) runtime: HashMap<String, Runtime>,
     pub(super) snapshots: HashMap<String, (TorrentSnapshot, Revision)>,
+    /// 每個快照最後一次改變的版本 → torrent，用來找出某個版本之後改變的。
+    pub(super) changes: BTreeMap<Revision, String>,
     pub(super) removed: Vec<(Revision, TorrentId)>,
+    /// 上次從引擎讀到的（見 refresh.rs）。
+    pub(super) items: super::refresh::Items,
+    /// 每個 torrent 下次什麼時候要看（編號）；同一個可能有好幾筆，多看一次沒有關係。
+    pub(super) checks: BTreeSet<(Instant, usize)>,
+    /// 佇列決定該執行的。
+    pub(super) should_run: HashSet<String>,
+    /// 引擎還沒照佇列的決定開始或停止。
+    pub(super) starting_or_stopping: bool,
+    /// 資料剛改過、要重讀的 torrent。
+    pub(super) touched: Vec<String>,
+    /// 設定剛改過：全部重讀。
+    pub(super) settings_changed: bool,
+    /// 這次執行的時間（秒），不含電腦休眠。
+    pub(super) clock: f64,
     pub(super) revision: Revision,
     pub(super) labels_revision: Revision,
     pub(super) errors: Vec<BackendError>,
@@ -149,6 +165,20 @@ impl State {
         self.arriving.entry(hash.to_string()).or_insert_with(Instant::now).elapsed() < AT_MOST
     }
 
+    /// 除了引擎那邊的動靜，也沒有等著處理的事。
+    pub(super) fn is_quiet(&self, now: Instant) -> bool {
+        self.checks.first().is_none_or(|(at, _)| *at > now)
+            && self.touched.is_empty()
+            && !self.settings_changed
+            && !self.starting_or_stopping
+            && self.session_rates.get() == (0, 0)
+            && self.errors.is_empty()
+            && self.duplicates.is_empty()
+            && self.moves.is_empty()
+            && self.run_on_added.is_empty()
+            && self.adding == 0
+    }
+
     pub(super) fn bump(&mut self) -> Revision {
         self.revision += 1;
         self.revision
@@ -175,8 +205,14 @@ impl State {
         self.errors.push(error);
     }
 
-    /// 寫入資料庫；失敗時記下錯誤（資料仍保留在記憶體裡，本次執行期間不會遺失）。
+    /// 儲存設定；下次輪詢時所有的 torrent 都重讀。
     pub(super) fn persist(&mut self, write: impl FnOnce(&mut MetadataStore) -> Result<(), BackendError>) {
+        self.settings_changed = true;
+        self.write(write);
+    }
+
+    /// 寫入資料庫；失敗時記下錯誤（資料仍保留在記憶體裡，本次執行期間不會遺失）。
+    pub(super) fn write(&mut self, write: impl FnOnce(&mut MetadataStore) -> Result<(), BackendError>) {
         let result = match self.store.as_mut() {
             Some(store) => write(store),
             None => Ok(()),
@@ -188,6 +224,7 @@ impl State {
 
     /// 把累計時間與傳輸量寫進資料庫；只寫上次之後有變的。
     pub(super) fn save_times(&mut self) {
+        super::refresh::settle_times(self);
         let mut rows = Vec::new();
         for (hash, runtime) in &mut self.runtime {
             let Some(meta) = self.meta.get(hash) else { continue };
@@ -198,13 +235,14 @@ impl State {
             }
         }
         if !rows.is_empty() {
-            self.persist(|store| store.save_times(&rows));
+            self.write(|store| store.save_times(&rows));
         }
     }
 
     pub(super) fn save_meta(&mut self, hash: &str) {
         if let Some(meta) = self.meta.get(hash).cloned() {
-            self.persist(|store| store.save(hash, &meta));
+            self.write(|store| store.save(hash, &meta));
+            self.touched.push(hash.to_string());
         }
     }
 
