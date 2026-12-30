@@ -19,15 +19,14 @@ use crate::backend::category_paths::AutoManagement;
 use crate::backend::{ContentLayout, EncryptionMode, PeerProtocol, StopCondition, TorrentPreview};
 use crate::format::{self, UnitSystem};
 use crate::model::share_limits::{parent_category, ShareLimitAction, ShareLimits, ShareLimitsMode};
-use crate::model::StatusGroup;
-use crate::model::TorrentId;
+use crate::model::{FileColumn, FileSort, StatusGroup, TorrentId};
 use crate::rss::session::relative_name;
 use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
 use super::widgets::{
-    body, ellipsize, heading, icon_button, label, note, number, primary_button, secondary_button, small, small_number,
-    tip, vline,
+    body, ellipsize, file_header_cell, heading, icon_button, label, note, number, primary_button, secondary_button,
+    small, small_number, tip, vline,
 };
 
 /// 對話框；「瀏覽…」沒有結果時，原因接在底下。
@@ -514,7 +513,7 @@ fn add<'a>(app: &'a App, form: &'a AddForm, link: bool) -> Element<'a, Message> 
                     browse(source, true, pick.and_then(Message::AddLoadFiles))
                 }
             ),
-            files_section(form, has_source, units),
+            files_section(form, has_source, app.add_file_sort, units),
             labeled(
                 "Torrent 管理",
                 segment(vec![
@@ -626,7 +625,7 @@ fn path_warning<'a>(text: String) -> Element<'a, Message> {
 }
 
 /// 「要下載的檔案」區塊：依讀取狀態顯示按鈕、讀取中、錯誤或勾選清單。
-fn files_section(form: &AddForm, has_source: bool, units: UnitSystem) -> Element<'_, Message> {
+fn files_section(form: &AddForm, has_source: bool, sort: FileSort, units: UnitSystem) -> Element<'_, Message> {
     let body: Element<'_, Message> = match &form.preview {
         PreviewState::NotLoaded => column![
             row![secondary_button("讀取檔案清單", has_source.then_some(Message::AddLoadFiles))],
@@ -652,14 +651,18 @@ fn files_section(form: &AddForm, has_source: bool, units: UnitSystem) -> Element
         ]
         .spacing(size::SPACE_2)
         .into(),
-        PreviewState::Ready { preview, selected } => file_list(preview, selected, units),
+        PreviewState::Ready { preview, selected } => file_list(preview, selected, sort, units),
     };
     labeled("要下載的檔案", body)
 }
 
+/// 檔案清單「大小」欄的寬度。
+const FILE_SIZE_WIDTH: f32 = 96.0;
+
 fn file_list<'a>(
     preview: &'a TorrentPreview,
     selected: &'a BTreeSet<usize>,
+    sort: FileSort,
     units: UnitSystem,
 ) -> Element<'a, Message> {
     let chosen: u64 = preview.files.iter().filter(|f| selected.contains(&f.index)).map(|f| f.size).sum();
@@ -687,7 +690,8 @@ fn file_list<'a>(
     .align_y(Alignment::Center);
 
     // 路徑欄可用寬度：對話框寬度扣掉內距、核取方塊、大小欄與捲軸。
-    let path_width = ADD_DIALOG_WIDTH - size::SPACE_6 * 2.0 - size::ICON - size::SPACE_2 * 3.0 - 96.0 - size::SCROLLBAR;
+    let path_width =
+        ADD_DIALOG_WIDTH - size::SPACE_6 * 2.0 - size::ICON - size::SPACE_2 * 3.0 - FILE_SIZE_WIDTH - size::SCROLLBAR;
     let mut rows: Col<'a, Message> = column![].spacing(2.0);
     for file in &preview.files {
         let index = file.index;
@@ -705,7 +709,7 @@ fn file_list<'a>(
                     .style(theme::check),
                 container(name).width(Length::Fill),
                 container(small_number(format::format_size(Some(file.size), units)))
-                    .width(Length::Fixed(96.0))
+                    .width(Length::Fixed(FILE_SIZE_WIDTH))
                     .align_x(Alignment::End),
             ]
             .spacing(size::SPACE_2)
@@ -723,7 +727,17 @@ fn file_list<'a>(
     .max_height(FILE_LIST_MAX_HEIGHT)
     .style(theme::surface(theme::Surface::List));
 
-    column![header, list].spacing(size::SPACE_2).into()
+    // 點表頭排序；文字對齊下面的名稱與大小。
+    let sort_by = |column, width| file_header_cell(column, sort, width, size::SPACE_1, Message::AddSortFiles);
+    let titles = row![
+        space().width(Length::Fixed(size::ICON_SMALL)),
+        sort_by(FileColumn::Name, Length::Fill),
+        sort_by(FileColumn::Size, Length::Fixed(FILE_SIZE_WIDTH)),
+    ]
+    .spacing(size::SPACE_1);
+    let titles = container(titles).padding([0.0, size::SPACE_2]).style(theme::surface(theme::Surface::Header));
+
+    column![header, column![titles, list]].spacing(size::SPACE_2).into()
 }
 
 // ───────────────────────────── 確認移除 ─────────────────────────────

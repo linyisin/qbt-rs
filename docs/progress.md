@@ -326,6 +326,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **和 qBittorrent 不同**：私人 torrent 一次只用一個 tracker，失敗才換下一個（BEP 27；qBittorrent 每一層都宣告）。換 tracker 時不中斷原本的 peer（BEP 27 要求中斷，libtorrent 也沒有做）。
   - **順便修正**：私人 torrent 只會用第一個 tracker，它失敗就沒有別的可用；自動新增的 tracker 重新啟動後會消失；移除的 tracker 重新啟動後可能再宣告一次；檢查途中替沒有 tracker 的 torrent 加上 tracker，要停止再開始才會用到；有 tracker 的 session 沒有呼叫 `stop()` 就無法釋放。
   - **測試**：規則的表（純函式）、排程、假 tracker 的端對端測試（換手、私人、換層、檢查途中新增、重新啟動、匯出）；和 libtorrent 2.1.1 互傳 8 個情境全部通過，傳輸速度與之前相同。**沒有實測**：公開網路上的 tracker。
+- **檔案清單的排序（2026-12-31，使用者回報）**：「內容」分頁與新增對話框以前照 torrent 內部的順序顯示，不能排序。現在點表頭就能依名稱、大小（「內容」分頁還有進度、優先度、剩餘、可得性）排序，再點一次反向，兩個清單各自記住。預設同 qBittorrent 的 `TorrentContentFilterModel`：名稱用自然排序（EP2 在 EP10 前面），同一層的資料夾在檔案前面（`model/file_sort.rs`）。只改顯示，不影響下載的先後。
 - **引擎的速度與 CPU（2026-12-31）**：用 `tools/engine-bench` 和 libtorrent 2.1.1（qBittorrent 的設定）比，數字見[它的說明](../tools/engine-bench/README.md#2026-12-31-的結果)。
   - **修正的問題**
     - 被對方暫停上傳（choke）時下載完允許的幾個 piece 後，恢復時沒有醒來，最多空等 5 秒。

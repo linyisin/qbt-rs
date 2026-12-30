@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::backend::PreviewFile;
 
 /// 執行 `preview` 的 future（假資料後端馬上就有結果），模擬 Task::perform 回來的訊息。
 fn load_preview(app: &mut App) -> u64 {
@@ -42,6 +43,35 @@ fn choose_files_before_adding() {
         let expected = if f.index == 4 || f.index == 5 { DownloadPriority::Ignored } else { DownloadPriority::Normal };
         assert_eq!(f.priority, expected, "{}", f.path);
     }
+}
+
+#[test]
+fn sort_the_files_to_add() {
+    let mut app = app(10);
+    let _ = app.update(key_with(Key::Character("o".into()), Modifiers::COMMAND | Modifiers::SHIFT));
+    let _ = app.update(Message::DialogSource("magnet:?xt=urn:btih:abc&dn=影集".into()));
+    let _ = app.update(Message::AddLoadFiles);
+    let file = |index, path: &str, size| PreviewFile { index, path: path.into(), size };
+    let preview = TorrentPreview {
+        name: "影集".into(),
+        files: vec![file(0, "EP10.mkv", 30), file(1, "EP2.mkv", 20), file(2, "Bonus/Menu.mkv", 50)],
+    };
+    let request = app.add_form().unwrap().preview_request;
+    let _ = app.update(Message::AddPreviewLoaded(request, Ok(preview)));
+    // 檔案編號，依顯示的順序；以及勾選的。
+    let shown = |app: &mut App| match &app.add_form().unwrap().preview {
+        PreviewState::Ready { preview, selected } => {
+            (preview.files.iter().map(|f| f.index).collect::<Vec<_>>(), selected.iter().copied().collect::<Vec<_>>())
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(shown(&mut app).0, [2, 1, 0], "預設依名稱，EP2 在 EP10 前面");
+    let _ = app.update(Message::AddToggleFile(1));
+    let _ = app.update(Message::AddSortFiles(FileColumn::Size));
+    assert_eq!(shown(&mut app), (vec![1, 0, 2], vec![0, 2]), "排序不影響勾選的檔案");
+    let _ = app.update(Message::AddSortFiles(FileColumn::Size));
+    assert_eq!(shown(&mut app), (vec![2, 0, 1], vec![0, 2]));
+    assert_eq!(app.file_sort, FileSort::default(), "「內容」分頁有自己的排序");
 }
 
 #[test]

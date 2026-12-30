@@ -5,10 +5,11 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, rule, text, tooltip, Rule, Text};
-use iced::{Element, Length};
+use iced::widget::{button, container, row, rule, space, text, tooltip, Rule, Text};
+use iced::{Alignment, Element, Length};
 
 use crate::app::Message;
+use crate::model::{FileColumn, FileSort};
 use crate::theme::{self, size, IconTone};
 
 use super::icons::{icon, Icon};
@@ -63,6 +64,41 @@ pub fn tip<'a>(
         .delay(Duration::from_millis(theme::TOOLTIP_DELAY_MS))
         .style(theme::tooltip)
         .into()
+}
+
+/// 檔案清單可以點的表頭；目前排序的欄位有方向箭頭（不只靠顏色），做法同 torrent 列表。
+pub fn file_header_cell<'a>(
+    column: FileColumn,
+    sort: FileSort,
+    width: Length,
+    padding: f32,
+    on_press: fn(FileColumn) -> Message,
+) -> Element<'a, Message> {
+    let sorted = sort.column == column;
+    let title = small(column.title()).font(theme::FONT_UI_MEDIUM);
+    let glyph = if sort.descending { Icon::ChevronDown } else { Icon::ChevronUp };
+    let arrow = sorted.then(|| icon(glyph, size::ICON_SMALL, IconTone::Secondary));
+    let filler = space().width(Length::Fill);
+    let content = if matches!(column, FileColumn::Size | FileColumn::Remaining | FileColumn::Availability) {
+        row![].push(arrow).push(filler).push(title)
+    } else {
+        row![].push(title).push(filler).push(arrow)
+    };
+    let direction = match (sorted, sort.descending) {
+        (false, _) => "",
+        (true, false) => "（目前遞增，再按一次改成遞減）",
+        (true, true) => "（目前遞減，再按一次改成遞增）",
+    };
+    tip(
+        button(content.spacing(size::SPACE_1).align_y(Alignment::Center).height(Length::Fill))
+            .width(width)
+            .height(Length::Fixed(size::HEADER_HEIGHT))
+            .padding([0.0, padding])
+            .style(theme::header_cell)
+            .on_press(on_press(column)),
+        format!("依{}排序{direction}", column.title()),
+        tooltip::Position::Bottom,
+    )
 }
 
 /// 工具列的純圖示按鈕。純圖示按鈕一定要有 tooltip 文字（CLAUDE.md §8）。

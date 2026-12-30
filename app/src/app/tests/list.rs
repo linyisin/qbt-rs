@@ -168,6 +168,61 @@ fn details_follow_selection_and_tab() {
 }
 
 #[test]
+fn content_tab_is_sorted_and_stays_sorted() {
+    let mut app = app(60);
+    let files = |app: &App| app.detail.files.iter().map(|f| (f.path.clone(), f.size)).collect::<Vec<_>>();
+    let id = app.order.iter().max_by_key(|id| app.backend.files(id).len()).unwrap().clone();
+    let _ = app.update(Message::RowPressed(id));
+    let _ = app.update(Message::TabSelected(DetailTab::Content));
+    let by_name = files(&app);
+    assert!(by_name.len() > 2);
+
+    let _ = app.update(Message::SortFiles(FileColumn::Size));
+    let _ = app.update(Message::SortFiles(FileColumn::Size));
+    let by_size = files(&app);
+    assert!(by_size.is_sorted_by_key(|(_, size)| std::cmp::Reverse(*size)));
+    assert_ne!(by_name, by_size);
+    // 每秒更新時重新取資料，順序不能跳回去。
+    let _ = app.update(Message::Tick);
+    assert_eq!(files(&app), by_size);
+
+    // 改優先度認的是檔案編號，不是第幾列。
+    let first = app.detail.files[0].clone();
+    let _ = app.update(Message::FilePriority(first.index, DownloadPriority::Maximum));
+    let changed = app.detail.files.iter().find(|f| f.path == first.path).unwrap();
+    assert_eq!(changed.priority, DownloadPriority::Maximum);
+
+    let _ = app.update(Message::SortFiles(FileColumn::Name));
+    assert_eq!(files(&app), by_name);
+}
+
+// iced 的選單留在原來的那一列：開著的時候那一列不能換成別的檔案。
+#[test]
+fn files_keep_their_place_while_a_priority_menu_is_open() {
+    let mut app = app(60);
+    let id = app.order.iter().max_by_key(|id| app.backend.files(id).len()).unwrap().clone();
+    let _ = app.update(Message::RowPressed(id.clone()));
+    let _ = app.update(Message::TabSelected(DetailTab::Content));
+    let _ = app.update(Message::SortFiles(FileColumn::Priority));
+    let shown = |app: &App| app.detail.files.iter().map(|f| f.index).collect::<Vec<_>>();
+    let before = shown(&app);
+    let raise = |app: &App| {
+        let files = vec![app.detail.files[0].index];
+        app.backend
+            .execute(Command::SetFilePriority { id: id.clone(), files, priority: DownloadPriority::Maximum })
+            .unwrap();
+    };
+
+    let _ = app.update(Message::FileMenu(true));
+    raise(&app);
+    let _ = app.update(Message::Tick);
+    assert_eq!(shown(&app), before, "選單開著：順序不變");
+    assert_eq!(app.detail.files[0].priority, DownloadPriority::Maximum, "內容照樣更新");
+    let _ = app.update(Message::FileMenu(false));
+    assert_eq!(shown(&app).last(), before.first(), "關掉之後才重新排");
+}
+
+#[test]
 fn web_seeds_can_be_added_edited_and_removed() {
     let mut app = app(60);
     let id = app.order[0].clone();

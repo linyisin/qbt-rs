@@ -122,6 +122,9 @@ pub enum Message {
     SearchChanged(String),
 
     Sort(Column),
+    /// 「內容」分頁與新增對話框的檔案清單各自排序。
+    SortFiles(FileColumn),
+    AddSortFiles(FileColumn),
     RowPressed(TorrentId),
     RowRightPressed(TorrentId),
     /// 「使用者」分頁的一列（鍵是「IP:連接埠」）：左鍵選取（Ctrl 切換、Shift 範圍）、右鍵先選取再開選單。
@@ -148,6 +151,8 @@ pub enum Message {
     TabSelected(DetailTab),
     PaneResized(pane_grid::ResizeEvent),
     FilePriority(usize, DownloadPriority),
+    /// 「內容」分頁的優先度選單打開或關閉了。
+    FileMenu(bool),
 
     OpenDialog(Box<Dialog>),
     OpenGlobalLimit {

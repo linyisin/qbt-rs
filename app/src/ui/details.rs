@@ -23,12 +23,14 @@ use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
 use crate::app::{App, DetailTab, Message, WebSeedMessage, WEB_SEED_INPUT_ID};
 use crate::format::{self, UnitSystem};
-use crate::model::{DownloadPriority, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
+use crate::model::{DownloadPriority, FileColumn, FileSort, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
 use super::icons::{icon, Icon};
 use super::speed_graph;
-use super::widgets::{ellipsize, hline, icon_button, label, number, primary_button, secondary_button, small, tip};
+use super::widgets::{
+    ellipsize, file_header_cell, hline, icon_button, label, number, primary_button, secondary_button, small, tip,
+};
 
 /// 「一般」分頁裡欄位名稱的寬度。
 const FIELD_LABEL_WIDTH: f32 = 112.0;
@@ -414,6 +416,15 @@ fn cell<'a>(c: Col_, content: Element<'a, Message>) -> Element<'a, Message> {
 
 /// 表頭固定、內容可上下捲動、整體可左右捲動的表格。
 fn table<'a>(columns: &[Col_], rows: Vec<Element<'a, Message>>, empty_message: &'a str) -> Element<'a, Message> {
+    table_with_header(header_row(columns), columns, rows, empty_message)
+}
+
+fn table_with_header<'a>(
+    header: Element<'a, Message>,
+    columns: &[Col_],
+    rows: Vec<Element<'a, Message>>,
+    empty_message: &'a str,
+) -> Element<'a, Message> {
     let width: f32 = columns.iter().map(|c| c.width).sum();
     let body: Element<'a, Message> = if rows.is_empty() {
         container(small(empty_message).style(theme::text_secondary))
@@ -427,7 +438,7 @@ fn table<'a>(columns: &[Col_], rows: Vec<Element<'a, Message>>, empty_message: &
             .height(Length::Fill)
             .into()
     };
-    scrollable(column![header_row(columns), hline(), body].width(Length::Fixed(width + size::SCROLLBAR + 4.0)))
+    scrollable(column![header, hline(), body].width(Length::Fixed(width + size::SCROLLBAR + 4.0)))
         .direction(scrollable::Direction::Horizontal(bar()))
         .style(theme::scrollbar)
         .width(Length::Fill)
@@ -707,6 +718,7 @@ fn peers(app: &App) -> Element<'_, Message> {
 
 // ───────────────────────────── 內容 ─────────────────────────────
 
+/// 順序同 `FileColumn::ALL`。
 const CONTENT_COLUMNS: [Col_; 6] = [
     col("名稱", 360.0, false),
     col("大小", 96.0, true),
@@ -715,6 +727,14 @@ const CONTENT_COLUMNS: [Col_; 6] = [
     col("剩餘", 96.0, true),
     col("可得性", 80.0, true),
 ];
+
+/// 點表頭排序。
+fn content_header(sort: FileSort) -> Element<'static, Message> {
+    let cells = CONTENT_COLUMNS.iter().zip(FileColumn::ALL).map(|(c, column)| {
+        file_header_cell(column, sort, Length::Fixed(c.width), size::CELL_PADDING, Message::SortFiles)
+    });
+    container(Row::with_children(cells)).style(theme::surface(Surface::Header)).into()
+}
 
 fn content(app: &App) -> Element<'_, Message> {
     let c = CONTENT_COLUMNS;
@@ -740,6 +760,8 @@ fn content(app: &App) -> Element<'_, Message> {
             let index = f.index;
             let priority: Element<'_, Message> = if editable && f.priority != DownloadPriority::Mixed {
                 pick_list(DownloadPriority::SELECTABLE, Some(f.priority), move |p| Message::FilePriority(index, p))
+                    .on_open(Message::FileMenu(true))
+                    .on_close(Message::FileMenu(false))
                     .text_size(size::TEXT_TABLE)
                     .font(theme::FONT_UI)
                     .padding([2.0, size::SPACE_2])
@@ -766,7 +788,7 @@ fn content(app: &App) -> Element<'_, Message> {
             ])
         })
         .collect();
-    table(&c, rows, "還沒有檔案清單（正在下載 metadata）")
+    table_with_header(content_header(app.file_sort), &c, rows, "還沒有檔案清單（正在下載 metadata）")
 }
 
 #[cfg(test)]
