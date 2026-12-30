@@ -68,8 +68,8 @@ use crate::backend::{
 };
 use crate::format::{self, UnitSystem};
 use crate::model::{
-    Column, DownloadPriority, FileEntry, PeerInfo, SessionStats, SortSpec, StatusFilter, StatusGroup, TorrentDetails,
-    TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
+    Column, DownloadPriority, FileColumn, FileEntry, FileSort, PeerInfo, SessionStats, SortSpec, StatusFilter,
+    StatusGroup, TorrentDetails, TorrentFilter, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
 use crate::theme::{self, size, Tokens};
 use crate::tray::{self, TrayEvent, TrayHandle, TrayMessage, TrayState};
@@ -161,6 +161,9 @@ pub struct App {
     pub filter: TorrentFilter,
     pub search: String,
     pub sort: SortSpec,
+    /// 「內容」分頁與新增對話框的檔案清單怎麼排。
+    pub file_sort: FileSort,
+    pub add_file_sort: FileSort,
     pub columns: Vec<ColumnState>,
 
     pub selection: HashSet<TorrentId>,
@@ -337,6 +340,8 @@ impl App {
             filter: TorrentFilter::default(),
             search: String::new(),
             sort: SortSpec { column: Column::QueuePosition, ..SortSpec::default() },
+            file_sort: FileSort::default(),
+            add_file_sort: FileSort::default(),
             columns: Column::ALL
                 .iter()
                 .map(|c| ColumnState { column: *c, width: theme::column_width(*c), visible: c.default_visible() })
@@ -677,6 +682,8 @@ impl App {
             log_types: self.log_page.types,
             columns: self.columns.clone(),
             sort: self.sort,
+            file_sort: self.file_sort,
+            add_file_sort: self.add_file_sort,
             details_ratio: self.details_ratio,
             detail_tab: self.active_tab,
             window_size: self.window_size,
@@ -700,6 +707,8 @@ impl App {
             self.log_page.types = s.log_types;
             self.columns = s.columns;
             self.sort = s.sort;
+            self.file_sort = s.file_sort;
+            self.add_file_sort = s.add_file_sort;
             self.auto_action = s.auto_action;
             self.dont_confirm_auto_exit = s.dont_confirm_auto_exit;
             self.advanced = s.advanced;
@@ -969,6 +978,17 @@ impl App {
                 self.sort = self.sort.toggled(column);
                 self.rebuild_order();
             }
+            Message::SortFiles(column) => {
+                self.file_sort = self.file_sort.toggled(column);
+                self.file_sort.sort(&mut self.detail.files);
+            }
+            Message::AddSortFiles(column) => {
+                let sort = self.add_file_sort.toggled(column);
+                self.add_file_sort = sort;
+                if let Some(PreviewState::Ready { preview, .. }) = self.add_form().map(|f| &mut f.preview) {
+                    sort.sort(&mut preview.files);
+                }
+            }
             Message::RowPressed(id) => {
                 self.focus = FocusArea::Table;
                 self.click_row(id);
@@ -1139,10 +1159,12 @@ impl App {
             Message::Picked(pick, result) => return self.picked(pick, result),
             Message::AddLoadFiles => return self.load_preview(),
             Message::AddPreviewLoaded(request, result) => {
+                let sort = self.add_file_sort;
                 if let Some(form) = self.add_form() {
                     if form.preview_request == request {
                         form.preview = match result {
-                            Ok(preview) => {
+                            Ok(mut preview) => {
+                                sort.sort(&mut preview.files);
                                 let selected = preview.files.iter().map(|f| f.index).collect();
                                 PreviewState::Ready { preview, selected }
                             }

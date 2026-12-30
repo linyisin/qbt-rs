@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod column;
+pub mod file_sort;
 pub mod filter;
 pub mod share_limits;
 pub mod speed_schedule;
@@ -10,6 +11,7 @@ pub mod torrent;
 pub mod torrent_state;
 
 pub use column::{natural_cmp, Align, Column, SortSpec};
+pub use file_sort::{FileColumn, FileSort};
 pub use filter::{tracker_host_of, StatusFilter, TorrentFilter};
 pub use status_group::{StatusGroup, StatusIcon};
 pub use torrent::{

@@ -218,7 +218,10 @@ impl App {
                     detail.peers = self.backend.peers(&id);
                     self.resolve_peer_countries(&mut detail.peers);
                 }
-                DetailTab::Content => detail.files = self.backend.files(&id),
+                DetailTab::Content => {
+                    detail.files = self.backend.files(&id);
+                    self.file_sort.sort(&mut detail.files);
+                }
                 DetailTab::HttpSources => detail.web_seeds = self.backend.web_seeds(&id),
                 DetailTab::Trackers | DetailTab::Speed => {}
             }

@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::app::{ColumnState, DetailTab, Settings, ThemePref};
 use crate::format::UnitSystem;
 use crate::log::MsgTypes;
-use crate::model::{Column, SortSpec};
+use crate::model::{Column, FileColumn, FileSort, SortSpec};
 use crate::theme::size;
 
 const FILE_NAME: &str = "ui.json";
@@ -37,6 +37,9 @@ pub struct UiState {
     pub log_types: MsgTypes,
     pub columns: Vec<ColumnState>,
     pub sort: SortSpec,
+    /// 「內容」分頁與新增對話框的檔案清單（TorrentContentWidget 的表頭狀態）。
+    pub file_sort: FileSort,
+    pub add_file_sort: FileSort,
     /// 列表佔上下分隔的比例（0～1）。
     pub details_ratio: f32,
     pub detail_tab: DetailTab,
@@ -65,6 +68,17 @@ fn find<T: Copy + std::fmt::Debug>(all: &[T], text: Option<&str>) -> Option<T> {
     all.iter().copied().find(|v| key(*v) == text)
 }
 
+fn file_sort_to_json(sort: FileSort) -> Value {
+    json!({ "column": key(sort.column), "descending": sort.descending })
+}
+
+fn file_sort_from_json(value: &Value, base: FileSort) -> FileSort {
+    FileSort {
+        column: find(&FileColumn::ALL, value["column"].as_str()).unwrap_or(base.column),
+        descending: value["descending"].as_bool().unwrap_or(base.descending),
+    }
+}
+
 impl UiState {
     pub fn to_json(&self) -> Value {
         let s = &self.settings;
@@ -87,6 +101,8 @@ impl UiState {
                 "sub_column": key(self.sort.sub_column),
                 "sub_descending": self.sort.sub_descending,
             },
+            "file_sort": file_sort_to_json(self.file_sort),
+            "add_file_sort": file_sort_to_json(self.add_file_sort),
             "details_ratio": self.details_ratio,
             "detail_tab": key(self.detail_tab),
             "window": { "width": self.window_size.width, "height": self.window_size.height },
@@ -149,6 +165,8 @@ impl UiState {
             log_types: value["log"]["types"].as_u64().map(|b| MsgTypes::from_bits(b as u8)).unwrap_or(base.log_types),
             columns,
             sort,
+            file_sort: file_sort_from_json(&value["file_sort"], base.file_sort),
+            add_file_sort: file_sort_from_json(&value["add_file_sort"], base.add_file_sort),
             details_ratio: value["details_ratio"]
                 .as_f64()
                 .filter(|r| r.is_finite())
@@ -231,6 +249,8 @@ mod tests {
                 })
                 .collect(),
             sort: SortSpec { column: Column::QueuePosition, ..SortSpec::default() },
+            file_sort: FileSort::default(),
+            add_file_sort: FileSort::default(),
             details_ratio: 0.62,
             detail_tab: DetailTab::General,
             window_size: Size::new(1280.0, 800.0),
@@ -255,6 +275,8 @@ mod tests {
         s.columns.iter_mut().find(|c| c.column == Column::SavePath).unwrap().visible = true;
         s.sort =
             SortSpec { column: Column::DlSpeed, descending: true, sub_column: Column::Name, sub_descending: false };
+        s.file_sort = FileSort { column: FileColumn::Remaining, descending: true };
+        s.add_file_sort = FileSort { column: FileColumn::Size, descending: false };
         s.details_ratio = 0.5;
         s.detail_tab = DetailTab::Peers;
         s.window_size = Size::new(1440.0, 900.0);
@@ -285,6 +307,7 @@ mod tests {
                 { "column": "Size", "width": f64::NAN }
             ],
             "sort": { "column": "Eta", "descending": true },
+            "file_sort": { "column": "Eta", "descending": 1 },
             "details_ratio": 5.0,
             "detail_tab": "Nope",
             "window": { "width": 10, "height": 700 },
@@ -297,6 +320,7 @@ mod tests {
         assert_eq!(name.width, size::COLUMN_MIN_WIDTH, "太窄的改成最小寬度");
         assert_eq!(s.columns.len(), Column::COUNT);
         assert_eq!((s.sort.column, s.sort.descending), (Column::Eta, true));
+        assert_eq!(s.file_sort, b.file_sort);
         assert_eq!(s.sort.sub_column, b.sort.sub_column, "缺少的用預設值");
         assert_eq!(s.details_ratio, 0.9);
         assert_eq!(s.detail_tab, DetailTab::General);
