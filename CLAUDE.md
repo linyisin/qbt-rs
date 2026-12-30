@@ -73,6 +73,10 @@ qbt-rs/
 - 從網路讀內容一律用 `net::read_limited`，不要用 reqwest 的 `bytes()`／`text()`：沒有 Content-Length 的 chunked 回應可以無限送；HTTP client 一律用 `net::client`（有逾時、照 proxy 設定），不要用 `reqwest::get`。
 - 下載的資料經過 fork 的 `piece_writer.rs`：每個區塊直接從 socket 收進自己的緩衝區（`chunk_to_receive`），不管順序；湊滿 1 MiB 或 piece 完成時，由另一個執行緒算雜湊並一次寫入，不讀回來檢查（2026-12-31）。被別的 peer 接手的 piece 會換一個新的 `PieceWriter`，舊的不可以再寫。`.bitv` 故意不 `fsync`（資料沒有 `fsync`，只同步進度檔在斷電後會記錯）；同步上游時兩者都不要被蓋掉。
 - fork 的 peer 連線（2026-12-31）：socket 一律開 `TCP_NODELAY`，所以要送的訊息要先湊在一起再寫（`peer_connection.rs` 的 `MAX_WRITE`），不要一個訊息寫一次；加密的串流會留著還沒送出的資料，寫完一定要 `flush()`。同一個檔案同時只讓一個執行緒寫（`OpenedFile::one_writer()`），Linux 上搶寫的執行緒會空轉。
+- 閒置的 torrent 不可以有定時醒來的工作或預先配置的通道（2026-12-31，5000 個 torrent 時是主要的 CPU 與記憶體）。fork 裡會改變 `ManagedTorrent::activity()` 的地方都要標記（`torrent_marks.rs`：狀態走 `locked_mut()`、peer 走 `live_peers_changed()`、tracker 走 `TrackerStatuses`），否則介面最多晚 30 秒才更新；`e2e_changed_torrents` 是回歸測試。
+- App 後端改了 torrent 的資料要經過 `State::save_meta()`、設定要經過 `State::persist()`，下次輪詢才會重讀；詳細面板顯示中的 torrent 由 `watch()` 保持每秒重讀。只寫資料庫、不影響顯示的用 `State::write()`。
+- `vendor/iced_tiny_skia` 是改過的 iced CPU 繪圖（`[patch.crates-io]`），升級 iced 時要一起換成新版並重新套用修改（每個檔案開頭有說明）。Linux 預設用它；改介面或繪圖之後跑 `engine-bench --app`，它會檢查殘影。
+- 列表的列（`ui/torrent_table.rs` 的 `table_row`）只能用 `Shared`、`TorrentSnapshot`、`Look` 裡的資料：這些沒變時會沿用上次的結果。畫面上要逐秒更新的新東西要加進 `app/ticks.rs` 的 `needs_every_second()`。
 - 對手有上傳限速時，資料是一陣一陣來的（libtorrent 一秒兩次）。跟速度有關的規則（搶 piece 的 `is_worth_stealing`、`RequestWindow`）不能把短暫的停頓當成慢；改了要跑 engine-bench 的「下載-3限速」「下載-50」「硬碟-下載」。
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
 - tracker 清單一律用 fork 的 `TrackerList`（順序與層級，BEP 12），文字用 `backend/trackers.rs` 轉換（空行分隔層級）；不要改回 `HashSet<Url>`。誰該宣告由 `tracker_comms/src/tracker_tiers.rs` 的 `plan()` 決定，改規則先改它的測試表（2026-12-29）。

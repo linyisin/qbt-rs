@@ -914,6 +914,19 @@ pub trait TorrentBackend: Send + Sync {
 
     fn capabilities(&self) -> Capabilities;
 
+    /// 還在啟動，之前的 torrent 還沒載入。
+    fn is_starting(&self) -> bool {
+        false
+    }
+
+    /// 詳細面板正在看這個 torrent：下次 `poll` 要有它最新的資料，包括只隨時間改變的。
+    fn watch(&self, _id: &TorrentId) {}
+
+    /// 上次 `poll` 之後沒有動靜，也沒有正在傳輸的：現在再 `poll` 一次，看得到的東西都一樣。
+    fn is_quiet(&self) -> bool {
+        false
+    }
+
     /// 取得 `since` 之後有變動的資料。`since` 為 0 時回傳全部 torrent。
     fn poll(&self, since: Revision) -> Delta;
 

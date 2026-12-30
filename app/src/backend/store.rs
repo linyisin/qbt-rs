@@ -447,35 +447,37 @@ impl MetadataStore {
     /// 只更新累計時間與累計傳輸量（後端定期批次寫回用，不動其他欄位）。
     pub fn save_times(&mut self, times: &[TimesRow]) -> Result<()> {
         let tx = self.conn.transaction().map_err(db_error)?;
-        for row in times {
-            tx.execute(
+        let mut update = tx
+            .prepare(
                 "UPDATE torrents SET active_secs = ?2, seeding_secs = ?3, total_downloaded = ?4, total_uploaded = ?5,
                                     last_activity = ?6
                  WHERE info_hash = ?1",
-                params![
-                    row.hash,
-                    row.active_secs as i64,
-                    row.seeding_secs as i64,
-                    row.total_downloaded.min(i64::MAX as u64) as i64,
-                    row.total_uploaded.min(i64::MAX as u64) as i64,
-                    row.last_activity
-                ],
             )
             .map_err(db_error)?;
+        for row in times {
+            let row = params![
+                row.hash,
+                row.active_secs as i64,
+                row.seeding_secs as i64,
+                row.total_downloaded.min(i64::MAX as u64) as i64,
+                row.total_uploaded.min(i64::MAX as u64) as i64,
+                row.last_activity
+            ];
+            update.execute(row).map_err(db_error)?;
         }
+        drop(update);
         tx.commit().map_err(db_error)
     }
 
     /// 只更新佇列位置（重新編號時一次寫入）。
     pub fn save_queue_positions(&mut self, positions: &[(String, Option<u32>)]) -> Result<()> {
         let tx = self.conn.transaction().map_err(db_error)?;
+        let mut update =
+            tx.prepare("UPDATE torrents SET queue_position = ?2 WHERE info_hash = ?1").map_err(db_error)?;
         for (hash, position) in positions {
-            tx.execute(
-                "UPDATE torrents SET queue_position = ?2 WHERE info_hash = ?1",
-                params![hash, position.map(i64::from)],
-            )
-            .map_err(db_error)?;
+            update.execute(params![hash, position.map(i64::from)]).map_err(db_error)?;
         }
+        drop(update);
         tx.commit().map_err(db_error)
     }
 

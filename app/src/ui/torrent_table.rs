@@ -6,7 +6,7 @@
 //   `column(rows.iter()…)`，每一幀會為「所有」列建立元件，沒有只畫可見列的機制；
 //   on_scroll 也只回報水平位移。CLAUDE.md 要求大量 torrent 時只畫看得見的列，
 //   所以這裡自己組：表頭與內容各一個 scrollable，水平位移同步（做法參考 iced_table），
-//   內容只建立可見範圍內的列，上下用等高的空白撐出捲動範圍。
+//   內容只建立可見範圍內的列（torrent_rows.rs）。
 //
 // 欄位、對齊、預設顯示、排序規則都來自 `model::Column`（翻譯自 qBittorrent）。
 
@@ -22,11 +22,11 @@ use crate::model::{Align, Column, StatusGroup, TorrentSnapshot};
 use crate::theme::{self, size, IconTone, Surface};
 
 use super::icons::{icon, Icon};
+use super::torrent_rows::{Look, Shared, TorrentRows};
 use super::widgets::{ellipsize, hline, label, number, small, tip, vline};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let columns: Vec<ColumnState> = app.visible_columns().copied().collect();
-    let table_width: f32 = columns.iter().map(|c| c.width).sum();
 
     let header = header(app, &columns);
 
@@ -35,16 +35,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let range = app.visible_rows();
-    let top = range.start as f32 * size::ROW_HEIGHT;
-    let bottom = (app.order.len() - range.end) as f32 * size::ROW_HEIGHT;
-
-    let mut rows: Col<'_, Message> = column![space().width(Length::Fixed(table_width)).height(Length::Fixed(top))];
-    for id in &app.order[range] {
-        if let Some(torrent) = app.torrent(id) {
-            rows = rows.push(table_row(app, torrent, &columns, table_width));
-        }
-    }
-    rows = rows.push(space().width(Length::Fixed(table_width)).height(Length::Fixed(bottom)));
+    let look = |torrent: &TorrentSnapshot| Look {
+        selected: app.selection.contains(&torrent.id),
+        is_cursor: app.cursor.as_ref() == Some(&torrent.id) && app.focus == crate::app::FocusArea::Table,
+        alpha: app.fade(&torrent.id),
+    };
+    let rows = TorrentRows {
+        shared: Shared { columns, units: app.settings.units, dark: app.is_dark() },
+        total: app.order.len(),
+        first: range.start,
+        rows: app.order[range].iter().filter_map(|id| app.torrent(id)).map(|t| (t, look(t))).collect(),
+        build: table_row,
+    };
 
     let bar = || scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0);
     let body = scrollable(rows)
@@ -182,18 +184,12 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
 
 // ───────────────────────────── 內容 ─────────────────────────────
 
-fn table_row<'a>(
-    app: &'a App,
-    torrent: &'a TorrentSnapshot,
-    columns: &[ColumnState],
-    table_width: f32,
-) -> Element<'a, Message> {
-    let selected = app.selection.contains(&torrent.id);
-    let is_cursor = app.cursor.as_ref() == Some(&torrent.id) && app.focus == crate::app::FocusArea::Table;
-
-    let mut cells: Row<'a, Message> = row![].height(Length::Fill);
-    for state in columns {
-        cells = cells.push(cell(app, torrent, *state));
+/// 只能用參數裡的資料：參數沒變時會沿用上次的結果（見 torrent_rows.rs）。
+fn table_row(shared: &Shared, torrent: &TorrentSnapshot, look: Look) -> Element<'static, Message> {
+    let table_width: f32 = shared.columns.iter().map(|c| c.width).sum();
+    let mut cells: Row<'static, Message> = row![].height(Length::Fill);
+    for state in &shared.columns {
+        cells = cells.push(cell(shared, torrent, look.alpha, *state));
     }
 
     let id = torrent.id.clone();
@@ -202,7 +198,7 @@ fn table_row<'a>(
             .width(Length::Fixed(table_width))
             .height(Length::Fixed(size::ROW_HEIGHT))
             .padding(0)
-            .style(theme::table_row(selected, is_cursor))
+            .style(theme::table_row(look.selected, look.is_cursor))
             .on_press(Message::RowPressed(id.clone())),
     )
     .on_right_press(Message::RowRightPressed(id.clone()))
@@ -210,13 +206,13 @@ fn table_row<'a>(
     .into()
 }
 
-fn cell<'a>(app: &'a App, torrent: &'a TorrentSnapshot, state: ColumnState) -> Element<'a, Message> {
+fn cell(shared: &Shared, torrent: &TorrentSnapshot, alpha: f32, state: ColumnState) -> Element<'static, Message> {
     let column = state.column;
-    let tokens = app.tokens();
+    let tokens = theme::Tokens::for_dark(shared.dark);
     let group = StatusGroup::of(torrent.state);
     let inner = state.width - size::CELL_PADDING * 2.0;
 
-    let content: Element<'a, Message> = match column {
+    let content: Element<'static, Message> = match column {
         // 名稱：狀態圖示＋名稱，下方是 4px 的進度條。
         Column::Name => {
             let text_width = inner - size::ICON_SMALL - size::SPACE_1 - 2.0;
@@ -233,17 +229,16 @@ fn cell<'a>(app: &'a App, torrent: &'a TorrentSnapshot, state: ColumnState) -> E
                 .style(theme::progress(group));
             let stacked = column![name_line, bar].spacing(2.0);
             if cut {
-                tip(stacked, torrent.name.as_str(), tooltip::Position::FollowCursor)
+                tip(stacked, torrent.name.clone(), tooltip::Position::FollowCursor)
             } else {
                 stacked.into()
             }
         }
         // 狀態：圖示＋文字＋顏色，三者都有。
         Column::Status => {
-            let full = column.display(torrent, app.settings.units);
+            let full = column.display(torrent, shared.units);
             let text_width = inner - size::ICON_SMALL - size::SPACE_1 - 2.0;
             let (shown, cut) = ellipsize(&full, text_width, size::TEXT_TABLE, false);
-            let alpha = app.fade(&torrent.id);
             let status = tokens.status(group);
             let line = row![
                 iced::widget::Svg::new(Icon::from(group.icon()).handle())
@@ -261,7 +256,7 @@ fn cell<'a>(app: &'a App, torrent: &'a TorrentSnapshot, state: ColumnState) -> E
             }
         }
         _ => {
-            let full = column.display(torrent, app.settings.units);
+            let full = column.display(torrent, shared.units);
             let numeric = column.is_numeric();
             let (shown, cut) = ellipsize(&full, inner, size::TEXT_TABLE, numeric);
             let shown = shown.into_owned();

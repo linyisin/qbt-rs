@@ -29,12 +29,23 @@ pub struct DetailData {
     pub web_seeds: Vec<WebSeedEntry>,
 }
 
+/// `recount` 用到的資料都一樣。
+fn same_counts(old: &TorrentSnapshot, new: &TorrentSnapshot) -> bool {
+    StatusFilter::ALL.iter().all(|status| status.matches(old) == status.matches(new))
+        && old.category == new.category
+        && old.tags == new.tags
+        && old.trackers.iter().map(|t| &t.url).eq(new.trackers.iter().map(|t| &t.url))
+}
+
 impl App {
     /// 向後端取得變動並更新本地狀態（只處理有變動的 torrent）。
     pub(super) fn refresh(&mut self) {
-        let first = self.revision == 0;
+        // 啟動時載入的 torrent 直接顯示，不淡入。
+        let first = self.revision == 0 || self.starting;
         let delta = self.backend.poll(self.revision);
-        let changed = !delta.changed.is_empty() || !delta.removed.is_empty();
+        // 側欄的數量、列表的順序要不要重算：有好幾千個 torrent 時，每秒重算是不小的負擔。
+        let mut counts_changed = !delta.removed.is_empty();
+        let mut order_changed = false;
 
         let mut just_finished = false;
         for torrent in delta.changed {
@@ -48,6 +59,13 @@ impl App {
             if !first && previous != Some(group) && !self.settings.reduce_motion {
                 self.flash.insert(torrent.id.clone(), Instant::now());
                 self.now = Instant::now();
+            }
+            match self.torrents.get(&torrent.id) {
+                Some(old) => {
+                    counts_changed |= !same_counts(old, &torrent);
+                    order_changed |= !self.same_place(old, &torrent);
+                }
+                None => counts_changed = true,
             }
             self.torrents.insert(torrent.id.clone(), torrent);
         }
@@ -81,8 +99,11 @@ impl App {
             self.categories = self.backend.categories();
             self.tags = self.backend.tags();
         }
-        if first || changed || delta.labels_changed {
+        counts_changed |= first || delta.labels_changed;
+        if counts_changed {
             self.recount();
+        }
+        if counts_changed || order_changed {
             self.rebuild_order();
         }
         if let Some(index) = self.startup_select {
@@ -97,11 +118,18 @@ impl App {
         }
     }
 
-    pub(super) fn push_speed_sample(&mut self) {
+    pub(super) fn push_speed_sample(&mut self, rates: (u64, u64)) {
         if self.speed_history.len() >= size::SPEED_HISTORY_SECS {
             self.speed_history.pop_front();
         }
-        self.speed_history.push_back((self.session.download_rate, self.session.upload_rate));
+        self.speed_history.push_back(rates);
+    }
+
+    /// 這個 torrent 變成 `new` 之後，在列表上的位置不變（或一樣不在列表上）。
+    fn same_place(&self, old: &TorrentSnapshot, new: &TorrentSnapshot) -> bool {
+        self.sort.ordering(old, new).is_eq()
+            && self.filter.matches(old) == self.filter.matches(new)
+            && (self.search.is_empty() || old.name == new.name)
     }
 
     /// 重新計算側欄各項目的數量。
@@ -211,6 +239,7 @@ impl App {
         }
         let mut detail = DetailData { id: id.clone(), ..DetailData::default() };
         if let Some(id) = id.filter(|_| shown) {
+            self.backend.watch(&id);
             // 只取目前分頁需要的資料。
             match self.active_tab {
                 DetailTab::General => detail.details = self.backend.details(&id),
