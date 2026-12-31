@@ -1392,6 +1392,7 @@ impl App {
                     let duplicate = duplicate.clone();
                     self.dialog = None;
                     self.answer_merge_trackers(duplicate, merge);
+                    return self.next_queued_add();
                 }
             }
             Message::OpenClearLockPassword => {
@@ -1405,6 +1406,7 @@ impl App {
                     self.lock_password = None;
                     self.save_ui_state();
                     crate::log::log_msg("已清除介面鎖定密碼", crate::log::MsgType::Info);
+                    return self.next_queued_add();
                 }
             }
             Message::UnlockInput(text) => {

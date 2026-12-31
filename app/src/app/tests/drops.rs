@@ -79,6 +79,23 @@ fn torrents_dropped_on_another_dialog_wait_for_it() {
     assert_eq!(source_shown(&app), Some("magnet:?xt=urn:btih:1"));
 }
 
+/// 這些對話框有自己的關閉方式。
+#[test]
+fn dialogs_that_close_themselves_show_the_waiting_torrent_too() {
+    let mut app = app(3);
+    let _ = app.update(Message::Rss(RssMessage::OpenDownloader));
+    drop_on(&mut app, &["magnet:?xt=urn:btih:1"]);
+    assert!(matches!(app.dialog, Some(Dialog::RssDownloader(_))));
+    let _ = app.update(Message::RuleEditor(RuleMessage::Close));
+    assert_eq!(source_shown(&app), Some("magnet:?xt=urn:btih:1"));
+
+    app.lock_password = Some("x".into());
+    app.dialog = Some(Dialog::ClearLockPassword);
+    drop_on(&mut app, &["magnet:?xt=urn:btih:2"]);
+    let _ = app.update(Message::ClearLockPassword);
+    assert_eq!(source_shown(&app), Some("magnet:?xt=urn:btih:2"));
+}
+
 #[test]
 fn nothing_can_be_dropped_while_locked() {
     let mut app = app(3);
