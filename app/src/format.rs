@@ -110,6 +110,15 @@ pub fn format_eta(seconds: Option<u64>) -> String {
     }
 }
 
+/// 很短的時間（微秒）：1 毫秒以上用毫秒，1 秒以上用秒，到小數一位。
+pub fn format_micros(micros: u64) -> String {
+    match micros {
+        0..1_000 => format!("{micros} µs"),
+        1_000..999_950 => format!("{:.1} ms", micros as f64 / 1e3),
+        _ => format!("{:.1} s", micros as f64 / 1e6),
+    }
+}
+
 /// 一段時間長度：取最大的兩個單位，不做「無限」判斷（做種時間、已啟用時間用）。
 pub fn format_duration(seconds: u64) -> String {
     const MINUTE: u64 = 60;
@@ -186,6 +195,12 @@ mod tests {
     const MIB: u64 = 1024 * KIB;
     const GIB: u64 = 1024 * MIB;
     const TIB: u64 = 1024 * GIB;
+
+    #[test]
+    fn short_times() {
+        let shown: Vec<String> = [0, 999, 1_000, 12_400, 999_949, 999_950, 2_500_000].map(format_micros).into();
+        assert_eq!(shown, ["0 µs", "999 µs", "1.0 ms", "12.4 ms", "999.9 ms", "1.0 s", "2.5 s"]);
+    }
 
     #[test]
     fn size_binary() {

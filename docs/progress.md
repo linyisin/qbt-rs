@@ -139,7 +139,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - [x] **統計**（2026-11-27；對照 qBittorrent `StatsDialog`）：「檢視 → 統計…」（Ctrl+I，同 qBittorrent），每次輪詢更新。
   - **使用者統計**：歷來上傳量、歷來下載量（跨重新啟動累加，存在資料庫的設定，有變動時每 5 分鐘與結束程式前寫入，同 qBittorrent 的 AlltimeUL／AlltimeDL）、歷來分享率（兩者都有資料才算）、這次浪費的量、連線中的使用者。**Tracker 統計**：正在宣告的 tracker。
   - **浪費的量**：fork 新增 session 的 `wasted_bytes` 計數：取消後才收到的區塊、別的使用者已經完成的分塊的區塊，以及沒通過雜湊檢查的整個分塊（同 libtorrent 的 recv_redundant_bytes + recv_failed_bytes）。
-  - **和 qBittorrent 不同**：沒有「快取統計」與「效能統計」（來自 libtorrent 的磁碟快取，librqbit 沒有）；歷來的量只計算 torrent 的資料，不含通訊協定的額外流量；「正在宣告的 tracker」是正在更新中的 tracker 數，不是 libtorrent 的宣告佇列。
+  - **和 qBittorrent 不同**：沒有「讀取快取命中率」（qBittorrent 用 libtorrent 2 時也沒有；其他的見「效能統計」）；歷來的量只計算 torrent 的資料，不含通訊協定的額外流量；「正在宣告的 tracker」是正在更新中的 tracker 數，不是 libtorrent 的宣告佇列。
   - **測試**：fork 的 `tests/e2e_wasted.rs`（做種端的檔案在檢查後被改壞，下載端的分塊沒通過雜湊檢查，算進浪費的量）；引擎整合（歷來的量從資料庫讀回來）；App 的選單、Ctrl+I、Enter 關閉。截圖確認過深淺色主題。
 - [x] **Torrent 選項**（2026-11-27；對照 qBittorrent `TorrentOptionsDialog`）：torrent 列表右鍵選單的「Torrent 選項…」（在分類、標籤之後，同 qBittorrent），一次改一個或多個 torrent。
   - **欄位**：儲存到、「未完成的 torrent 放在另一個路徑」、分類、上傳／下載速率限制（KiB/s，0 不限制）、分享限制（同「分享限制…」對話框）、這個 torrent 停用 DHT／PeX／LSD、依順序下載、先下載第一和最後一塊。
@@ -350,6 +350,10 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **繪圖**：Linux 上預設用 CPU 畫，不載入顯示卡驅動程式（少 60 MiB 以上）。iced 原本的 CPU 繪圖捲動一次要 340 毫秒，`vendor/iced_tiny_skia` 改了矩形、文字、重疊的重畫範圍，並且只把有變的部分送給視窗系統。`ICED_BACKEND=wgpu` 可以改回顯示卡。Windows 與 macOS 維持原樣，因為沒有實測。
   - **順便修正**：啟動時還在確認進度的已完成 torrent 會被排進下載佇列再移出，每次啟動都把所有佇列位置寫進資料庫兩次；狀態淡入的動畫一秒畫好幾百次；好幾個 peer 同時要上傳名額時會拿到同一個（PR #12）。
   - **測試**：量測工具最後會檢查沒有殘影（操作之後的畫面和整張重畫的相同）。**沒有實測**：Wayland 上的畫面只確認能開啟；Windows 與 macOS 的啟動、記憶體與速度。
+- **效能統計（2026-12-31）**：「檢視 → 統計」多了磁碟有多忙的數字，同 qBittorrent 的 `StatsDialog`。
+  - **引擎**：磁碟的工作都經過 `BlockingSpawner`，在那裡計數（fork 的 `disk_stats.rs`、`Session::disk_stats()`）；等磁碟的 peer 與要求的延遲在讀寫的地方另外算。中途取消的工作離開時會自動扣掉。
+  - **定義**同 libtorrent：超載是等磁碟的 peer 占全部 peer 的比例；工作時間是執行時間，不含排隊；延遲是最近的占比較重的平均（每次 5%）。
+  - **和 qBittorrent 不同**：「等待寫入的資料」是真正的量（qBittorrent 5.3 的程式沒有填這個數字，一直是 0）；「每個工作的平均時間」在 qBittorrent 叫「平均佇列時間」，但算的一樣是執行時間；完整檢查一個 torrent 是一個很長的工作，不算進平均。緩衝區的兩個數字是整個程式的。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。

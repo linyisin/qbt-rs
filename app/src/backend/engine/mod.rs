@@ -52,9 +52,9 @@ use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
     valid_file_name, AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits,
-    ConnectionSettings, Delta, DoneFuture, DownloadSettings, EncryptionMode, IpFilterSettings, MergeTrackers,
-    PeerProtocol, PreviewFile, PreviewFuture, ProxyKind, ProxySettings, Revision, ScheduleDays, SpeedSchedule,
-    SpeedSettings, Statistics, TorrentBackend, TorrentFileDelete, TorrentPreview, UploadSlots,
+    ConnectionSettings, Delta, DiskStatistics, DoneFuture, DownloadSettings, EncryptionMode, IpFilterSettings,
+    MergeTrackers, PeerProtocol, PreviewFile, PreviewFuture, ProxyKind, ProxySettings, Revision, ScheduleDays,
+    SpeedSchedule, SpeedSettings, Statistics, TorrentBackend, TorrentFileDelete, TorrentPreview, UploadSlots,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode, ShareStatus};
@@ -701,7 +701,9 @@ impl TorrentBackend for LibrqbitBackend {
     }
 
     fn statistics(&self) -> Option<Statistics> {
-        let counters = self.shared.engine.get()?.session.stats_snapshot().counters;
+        let session = &self.shared.engine.get()?.session;
+        let (counters, disk) = (session.stats_snapshot().counters, session.disk_stats());
+        let micros = |duration: Duration| u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
         let state = self.shared.lock();
         let snapshots = || state.snapshots.values().map(|(t, _)| t);
         Some(Statistics {
@@ -710,6 +712,15 @@ impl TorrentBackend for LibrqbitBackend {
             session_waste: counters.wasted_bytes,
             connected_peers: snapshots().map(|t| t.seeds_connected + t.leechers_connected).sum(),
             queued_tracker_announces: snapshots().flat_map(|t| &t.trackers).filter(|e| e.updating).count() as u32,
+            disk: DiskStatistics {
+                buffered_bytes: disk.buffered_bytes,
+                queued_bytes: disk.queued_bytes,
+                peers_waiting_to_read: disk.peers_waiting_to_read,
+                peers_waiting_to_write: disk.peers_waiting_to_write,
+                queued_jobs: disk.queued_jobs,
+                average_job_micros: micros(disk.average_job_time),
+                request_latency_micros: micros(disk.request_latency),
+            },
         })
     }
 

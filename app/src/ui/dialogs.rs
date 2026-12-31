@@ -2424,6 +2424,9 @@ fn statistics(app: &App) -> Element<'_, Message> {
             format::NO_DATA.to_string()
         }
     };
+    let overload = |waiting: u32, s: &crate::backend::Statistics| {
+        format!("{:.1}%", crate::backend::DiskStatistics::overload(waiting, s.connected_peers))
+    };
     let content = column![
         column![
             section_title("使用者統計"),
@@ -2434,12 +2437,24 @@ fn statistics(app: &App) -> Element<'_, Message> {
             row_of("連線中的使用者", value(&|s| s.connected_peers.to_string())),
         ]
         .spacing(size::SPACE_2),
+        column![
+            section_title("效能統計"),
+            row_of("寫入超載", value(&|s| overload(s.disk.peers_waiting_to_write, s))),
+            row_of("讀取超載", value(&|s| overload(s.disk.peers_waiting_to_read, s))),
+            row_of("緩衝區大小", value(&|s| format::format_size(Some(s.disk.buffered_bytes), u))),
+            row_of("等待寫入的資料", value(&|s| format::format_size(Some(s.disk.queued_bytes), u))),
+            row_of("佇列中的磁碟工作", value(&|s| s.disk.queued_jobs.to_string())),
+            row_of("每個工作的平均時間", value(&|s| format::format_micros(s.disk.average_job_micros))),
+            row_of("要求的延遲", value(&|s| format::format_micros(s.disk.request_latency_micros))),
+            note("「超載」是連線中的使用者有幾成在等磁碟；經常不是 0%，表示磁碟跟不上。「要求的延遲」是把要上傳的資料讀出來花的時間。"),
+        ]
+        .spacing(size::SPACE_2),
         column![section_title("Tracker 統計"), row_of("正在宣告的 tracker", value(&|s| s.queued_tracker_announces.to_string()))]
             .spacing(size::SPACE_2),
-        note("「浪費的量」是重複收到的區塊與沒通過雜湊檢查的分塊。歷來的量跨重新啟動累加，只計算 torrent 的資料。引擎沒有磁碟快取，所以沒有快取與效能統計。"),
+        note("「浪費的量」是重複收到的區塊與沒通過雜湊檢查的分塊。歷來的量跨重新啟動累加，只計算 torrent 的資料。"),
     ]
     .spacing(size::SPACE_4);
-    frame("統計", content.into(), vec![primary_button("關閉", Some(Message::CloseDialog))])
+    frame("統計", tall_content(content.into()), vec![primary_button("關閉", Some(Message::CloseDialog))])
 }
 
 // ───────────────────────────── 關於 ─────────────────────────────

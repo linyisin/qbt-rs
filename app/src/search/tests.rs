@@ -56,6 +56,8 @@ async fn server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     "/huge" => "HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\n".into(),
                     _ => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".into(),
                 };
+                // 每個連線只回應一次：要先說會關閉，不然對方可能沿用正在關閉的連線。
+                let response = response.replacen("\r\n", "\r\nConnection: close\r\n", 1);
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }
