@@ -173,6 +173,9 @@ impl App {
                 std::process::exit(0);
             });
         }
+        // 一定要在事件迴圈結束之前：它用的是 winit 的連線。
+        #[cfg(target_os = "linux")]
+        crate::drop_wayland::stop();
         iced::exit()
     }
 
@@ -199,7 +202,14 @@ impl App {
         let (id, open) = window::open(self.window_settings());
         self.window = Some(id);
         self.refresh_details();
-        Task::batch([open.map(|_| Message::Noop), self.sync_tray()])
+        let opened = open.then(|id| {
+            window::run(id, |_window| {
+                #[cfg(target_os = "linux")]
+                crate::drop_wayland::start(_window);
+                Message::Noop
+            })
+        });
+        Task::batch([opened, self.sync_tray()])
     }
 
     /// 縮到通知區域。Wayland 不能隱藏視窗，所以直接關掉，要顯示時再開一個新的（App 的狀態都還在）。

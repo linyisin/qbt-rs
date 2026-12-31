@@ -7,6 +7,8 @@
 mod app;
 mod autorun;
 mod backend;
+#[cfg(target_os = "linux")]
+mod drop_wayland;
 mod file_logger;
 mod format;
 mod geoip;

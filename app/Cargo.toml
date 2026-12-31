@@ -52,6 +52,9 @@ gethostname = "1"
 ksni = "0.4"
 # 問系統有沒有檔案對話框（app/pickers.rs）。ksni 已經依賴同一版。
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+# 從其他程式把檔案拖進視窗（drop_wayland.rs；winit 0.30 在 Wayland 上沒有）。版本都已經是 winit 的依賴。
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 
 # 狀態列的「可用空間」：Unix 用 statvfs，Windows 用 GetDiskFreeSpaceExW。
 [target.'cfg(unix)'.dependencies]
@@ -108,3 +111,7 @@ winresource = "0.1"
 [dev-dependencies]
 # 整合測試裡的假 tracker（本機 TCP 伺服器）；測試計時器時不必真的等。
 tokio = { version = "1", features = ["net", "io-util", "test-util"] }
+
+# drop_wayland.rs 的測試：假的 Wayland 伺服器。
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "0.31"

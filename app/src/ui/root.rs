@@ -131,11 +131,25 @@ fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> El
         ));
     }
 
-    if layers.len() == 1 {
-        layers.pop().unwrap_or_else(|| space().into())
-    } else {
-        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
+    layers.extend(rss::drag_hint(app));
+    if let Some(hint) = app.drop_hint() {
+        layers.push(drop_zone(hint));
     }
+
+    // 只有一層也用 Stack：外層的元件種類變了，iced 會丟掉底下元件的狀態（捲動位置、按著的列）。
+    Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
+}
+
+/// 從其他程式拖東西到視窗上時的說明。
+fn drop_zone(hint: &str) -> Element<'_, Message> {
+    let card = row![icon(Icon::FilePlus, size::ICON, IconTone::Accent), super::widgets::heading(hint)]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center);
+    container(container(card).padding(size::SPACE_6).style(theme::dialog))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(theme::drop_zone)
+        .into()
 }
 
 /// 錯誤或提示訊息列：圖示＋文字（不只靠顏色），可以用按鈕或 Esc 關閉。

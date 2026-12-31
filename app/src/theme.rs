@@ -123,6 +123,8 @@ pub mod size {
     pub const SETTINGS_UNIT_WIDTH: f32 = 104.0;
     /// 鎖定畫面的卡片寬度。
     pub const LOCK_CARD_WIDTH: f32 = 360.0;
+    /// 拖曳時跟著滑鼠的說明最寬多少。
+    pub const DRAG_HINT_WIDTH: f32 = 260.0;
     /// 設定頁做種限制的核取方塊欄（最長的「不活動做種時間達到」放得下，三個數值欄對齊）。
     pub const SEEDING_LIMIT_LABEL_WIDTH: f32 = 200.0;
 
@@ -673,6 +675,26 @@ pub fn sidebar_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button
             button::Status::Hovered | button::Status::Pressed => flat_button(Some(t.bg_hover), t.text_primary, border),
             _ => flat_button(None, t.text_primary, border),
         }
+    }
+}
+
+/// 側欄項目；`drop_here`：正在拖曳，放開會搬到這裡（accent 框，不只靠底色）。
+pub fn drop_target(selected: bool, drop_here: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = Tokens::of(theme);
+        if drop_here {
+            return flat_button(Some(t.bg_selected), t.text_primary, control_border(t.accent, size::FOCUS_RING));
+        }
+        sidebar_item(selected)(theme, status)
+    }
+}
+
+/// 從其他程式拖東西進來時蓋在視窗上的遮罩：整個視窗的 accent 框。
+pub fn drop_zone(theme: &Theme) -> container::Style {
+    let t = Tokens::of(theme);
+    container::Style {
+        border: Border { color: t.accent, width: size::FOCUS_RING, radius: radius(0.0) },
+        ..scrim(theme)
     }
 }
 

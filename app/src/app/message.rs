@@ -245,6 +245,10 @@ pub enum Message {
     /// 選了選單裡的項目：先關閉選單再執行。
     MenuPick(Box<Message>),
     Rss(RssMessage),
+    /// 從其他程式拖東西進視窗。
+    Drop(DropEvent),
+    /// 收到第幾個檔案之後過了一小段時間。
+    DropCollected(usize),
     RuleEditor(RuleMessage),
     Search(SearchMessage),
     /// 「HTTP 來源」分頁的新增／編輯／移除。

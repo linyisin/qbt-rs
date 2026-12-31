@@ -25,6 +25,7 @@ pub mod creator;
 mod data;
 mod desktop;
 mod dialogs;
+mod drops;
 mod geoip;
 mod keys;
 mod log_page;
@@ -41,6 +42,9 @@ mod ticks;
 mod torrent_options;
 pub use creator::{CreatorForm, CreatorMessage, PieceChoice, PIECE_SIZES};
 use desktop::{save_png, DEFAULT_WINDOW_SIZE};
+#[cfg(target_os = "linux")]
+pub use drops::dropped_sources;
+pub use drops::DropEvent;
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
 pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
@@ -261,6 +265,10 @@ pub struct App {
 
     /// 主視窗；縮到通知區域時是 `None`。
     pub window: Option<window::Id>,
+    /// 正從其他程式拖東西到視窗上（見 drops.rs）。
+    drop_hovered: bool,
+    /// 剛放開的檔案，等全部都收到再處理。
+    dropped: Vec<String>,
     /// 要不要啟動通知區域圖示（`--no-tray`、截圖模式時關閉）。
     tray_enabled: bool,
     /// 通知區域圖示；還沒出現或無法使用時是 `None`。
@@ -413,6 +421,8 @@ impl App {
             screenshot: options.screenshot,
             startup_select: options.select,
             window: None,
+            drop_hovered: false,
+            dropped: Vec::new(),
             tray: None,
             tray_state: None,
             rss,
@@ -838,14 +848,25 @@ impl App {
         }));
         if self.dialog.is_some() && !self.locked {
             // 輸入框有焦點時會把 Esc 吃掉（只拿來取消焦點），`keyboard::listen` 收不到；
-            // 對話框開著的時候另外監聽「所有」Esc，按一次就能關閉對話框。
-            subscriptions.push(event::listen_with(|event, _status, _window| match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => {
+            // 對話框開著的時候另外監聽被吃掉的 Esc，按一次就能關閉對話框。沒被吃掉的由 `on_key` 處理：
+            // 兩邊都處理的話，會把接著出現的下一個對話框也關掉。
+            subscriptions.push(event::listen_with(|event, status, _window| match event {
+                Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. })
+                    if status == event::Status::Captured =>
+                {
                     Some(Message::CloseDialog)
                 }
                 _ => None,
             }));
         }
+        subscriptions.push(event::listen_with(|event, _status, _window| match event {
+            Event::Window(window::Event::FileHovered(_)) => Some(Message::Drop(DropEvent::Hovered)),
+            Event::Window(window::Event::FileDropped(path)) => Some(Message::Drop(DropEvent::DroppedFile(path))),
+            Event::Window(window::Event::FilesHoveredLeft) => Some(Message::Drop(DropEvent::Left)),
+            _ => None,
+        }));
+        #[cfg(target_os = "linux")]
+        subscriptions.push(crate::drop_wayland::subscription().map(Message::Drop));
         if self.resizing.is_some() {
             subscriptions.push(event::listen_with(|event, _status, _window| match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::PointerMoved(position)),
@@ -1319,10 +1340,8 @@ impl App {
             }
             Message::GeoIpUpdated(result, user) => self.geoip_updated(result, user),
             Message::DialogSubmit => {
-                let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
                 self.submit_dialog();
-                let next = if was_add && self.dialog.is_none() { self.next_queued_add() } else { Task::none() };
-                return Task::batch([self.after_submit(), next]);
+                return self.after_submit();
             }
 
             Message::SetTheme(pref) => self.settings.theme = pref,
@@ -1436,6 +1455,8 @@ impl App {
                 return self.update(*message);
             }
             Message::Rss(message) => return self.update_rss(message),
+            Message::Drop(event) => return self.on_drop(event),
+            Message::DropCollected(count) => return self.drop_collected(count),
             Message::RuleEditor(message) => return self.update_rule_editor(message),
             Message::Search(message) => return self.update_search(message),
             Message::WebSeed(message) => return self.update_web_seed(message),
@@ -1460,6 +1481,7 @@ impl App {
                 };
                 if available {
                     self.page = page;
+                    self.rss_page.drag = None;
                     self.refresh_details();
                     if page == Page::Search {
                         self.show_search_notice();
@@ -1482,6 +1504,7 @@ impl App {
             Message::WindowClosed(id) => {
                 if self.window == Some(id) {
                     self.window = None;
+                    self.drop_hovered = false;
                     // 沒有視窗就不會有檔案對話框的結果了。
                     self.picking = None;
                 }

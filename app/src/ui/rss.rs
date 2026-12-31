@@ -13,6 +13,7 @@
 // 鍵盤：F6 在 feed 列表與文章列表之間切換焦點，上下鍵、Home、End 在有焦點的列表裡移動；
 // Enter 下載選取文章的 torrent，F2 重新命名、Delete 刪除、F5 更新選取的 feed（F5 是本專案加的）。
 
+use iced::mouse::Interaction;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, text_input, tooltip, Column, Row};
 use iced::{Alignment, Element, Length};
 use iced_aw::ContextMenu;
@@ -24,6 +25,7 @@ use crate::rss::html;
 use crate::rss::session::{relative_name, Node};
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::drag_list::{drag_list, Rows};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
 use super::widgets::{
@@ -174,6 +176,9 @@ fn toolbar(app: &App) -> Element<'_, Message> {
 
 // ───────────────────────────── feed 列表 ─────────────────────────────
 
+/// 列與列之間的空隙。
+const ROW_SPACING: f32 = 1.0;
+
 /// feed 列表的一項。
 #[allow(clippy::too_many_arguments)]
 fn feed_entry<'a>(
@@ -185,8 +190,11 @@ fn feed_entry<'a>(
     count: usize,
     depth: usize,
     selected: bool,
+    // 拖曳時：放開會搬到這裡。
+    drop_here: bool,
     hint: Option<String>,
-    message: Message,
+    // 拖曳時不能按（放開才不會變成選取）。
+    message: Option<Message>,
 ) -> Element<'a, Message> {
     let indent = depth as f32 * size::SPACE_4;
     let available = size::RSS_FEED_LIST_WIDTH - size::SPACE_2 * 4.0 - size::ICON_SMALL - indent - 40.0;
@@ -213,10 +221,13 @@ fn feed_entry<'a>(
     .width(Length::Fill)
     .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
     .padding([0.0, size::SPACE_2])
-    .style(theme::sidebar_item(selected))
-    .on_press(message.clone());
+    .style(theme::drop_target(selected, drop_here))
+    .on_press_maybe(message.clone());
     // 右鍵先選取這一項，再由外層的 ContextMenu 開啟選單（同 qBittorrent 與傳輸分頁）。
-    let face = mouse_area(face).on_right_press(message);
+    let mut face = mouse_area(face);
+    if let Some(message) = message {
+        face = face.on_right_press(message);
+    }
     // 名稱被截斷或有狀態說明時，滑鼠停留顯示完整內容。
     match (cut, hint) {
         (_, Some(hint)) => tip(face, format!("{name}\n{hint}"), tooltip::Position::Right),
@@ -228,7 +239,13 @@ fn feed_entry<'a>(
 fn feed_list(app: &App) -> Element<'_, Message> {
     let session = &app.rss.session;
     let selection = &app.rss_page.selection;
-    let mut list: Column<'_, Message> = column![].spacing(1.0).padding([size::SPACE_1, size::SPACE_1]);
+    let dragging = app.rss_page.drag.is_some();
+    let drop_folder = app.rss_drop_folder();
+    let press = |item| (!dragging).then(|| rss(RssMessage::Select(item)));
+    let tree = session.tree_order();
+    let rows =
+        Rows { count: tree.len() + 2, top: size::SPACE_1, height: size::SIDEBAR_ITEM_HEIGHT, spacing: ROW_SPACING };
+    let mut list: Column<'_, Message> = column![].spacing(ROW_SPACING).padding([size::SPACE_1, size::SPACE_1]);
     list = list.push(feed_entry(
         Icon::List,
         IconTone::Secondary,
@@ -237,8 +254,9 @@ fn feed_list(app: &App) -> Element<'_, Message> {
         0,
         0,
         *selection == RssSelection::All,
+        drop_folder.as_deref() == Some(""),
         None,
-        rss(RssMessage::Select(RssSelection::All)),
+        press(RssSelection::All),
     ));
     list = list.push(feed_entry(
         Icon::Inbox,
@@ -248,15 +266,16 @@ fn feed_list(app: &App) -> Element<'_, Message> {
         session.unread_count(""),
         0,
         *selection == RssSelection::Unread,
+        false,
         None,
-        rss(RssMessage::Select(RssSelection::Unread)),
+        press(RssSelection::Unread),
     ));
 
     // 資料夾與 feed 的樹，依名稱排序（資料夾一律展開）。
-    for (path, depth) in session.tree_order() {
+    for (path, depth) in tree {
         let Some(node) = session.node(&path) else { continue };
         let selected = *selection == RssSelection::Item(path.clone());
-        let message = rss(RssMessage::Select(RssSelection::Item(path.clone())));
+        let message = press(RssSelection::Item(path.clone()));
         let count = session.unread_count(&path);
         match node {
             Node::Folder => {
@@ -268,6 +287,7 @@ fn feed_list(app: &App) -> Element<'_, Message> {
                     count,
                     depth,
                     selected,
+                    drop_folder.as_ref() == Some(&path),
                     None,
                     message,
                 ));
@@ -289,16 +309,46 @@ fn feed_list(app: &App) -> Element<'_, Message> {
                     count,
                     depth,
                     selected,
+                    false,
                     hint,
                     message,
                 ));
             }
         }
     }
+    let cursor =
+        dragging.then_some(if drop_folder.is_some() { Interaction::Grabbing } else { Interaction::NotAllowed });
+    let list = drag_list(list, rows, cursor, |event| rss(RssMessage::Drag(event)));
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_FEED_LIST_ID);
     ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssFeed))
         .style(theme::context_menu)
         .into()
+}
+
+/// 拖曳時跟著滑鼠的說明：搬什麼、放開會搬到哪裡。
+pub fn drag_hint(app: &App) -> Option<Element<'_, Message>> {
+    let drag = app.rss_page.drag.as_ref()?;
+    let (glyph, tone, text) = match app.rss_drop_folder().as_deref() {
+        Some("") => (Icon::Check, IconTone::Accent, "移到最上層".to_string()),
+        Some(folder) => (Icon::Check, IconTone::Accent, format!("移到「{}」", relative_name(folder))),
+        None => (Icon::Info, IconTone::Secondary, "拖到資料夾上放開；Esc 取消".to_string()),
+    };
+    let width = size::DRAG_HINT_WIDTH - size::SPACE_2 * 3.0 - size::ICON_SMALL;
+    let line = |s: &str| ellipsize(s, width, size::TEXT_SMALL, false).0.into_owned();
+    let hint = container(
+        column![
+            small(line(relative_name(&drag.path))).font(theme::FONT_UI_MEDIUM),
+            row![icon(glyph, size::ICON_SMALL, tone), small(line(&text))]
+                .spacing(size::SPACE_2)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(size::SPACE_1),
+    )
+    .padding(size::SPACE_2)
+    .style(theme::elevated);
+    let x = (drag.position.x + size::SPACE_3).min(app.window_size.width - size::DRAG_HINT_WIDTH).max(0.0);
+    let y = (drag.position.y + size::SPACE_4).min(app.window_size.height - size::ROW_HEIGHT * 2.0).max(0.0);
+    Some(iced::widget::pin(hint).x(x).y(y).into())
 }
 
 // ───────────────────────────── 文章列表 ─────────────────────────────

@@ -333,7 +333,6 @@ impl App {
                 }
             }
         }
-        let was_add = matches!(self.dialog, Some(Dialog::AddLink(_) | Dialog::AddFile(_)));
         // 取消「下載完成後」的動作：放回原本開著的對話框。
         if matches!(self.dialog, Some(Dialog::AutoActionConfirm { .. })) {
             crate::log::log_msg("已取消下載完成後的動作", crate::log::MsgType::Info);
@@ -341,16 +340,14 @@ impl App {
             return Task::none();
         }
         self.dialog = None;
-        if was_add {
-            return self.next_queued_add();
-        }
-        Task::none()
+        // 開著別的對話框時也可能有 torrent 送進來（拖放、從檔案管理員開啟）。
+        self.next_queued_add()
     }
 
     /// 送出對話框之後的事：設定頁可能要下載 GeoIP；設好鎖定密碼可能要接著鎖。
     pub(super) fn after_submit(&mut self) -> Task<Message> {
         let lock = if std::mem::take(&mut self.lock_after_submit) { self.lock() } else { Task::none() };
-        Task::batch([self.geoip_after_settings(), lock])
+        Task::batch([self.geoip_after_settings(), lock, self.next_queued_add()])
     }
 
     /// 「Torrent 已經存在」的回答：「是」就用 `MergeTrackers::Yes` 再加入一次（引擎在找 metadata 之前就

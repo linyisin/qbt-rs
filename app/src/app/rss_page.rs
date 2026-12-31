@@ -8,7 +8,7 @@
 // - 雙擊文章（或按 Enter）下載它的 torrent；這裡開啟「新增 torrent 連結」對話框，填好網址。
 // - F2 重新命名、Delete 刪除選取的 feed 或資料夾（刪除前確認）。
 
-use iced::Task;
+use iced::{Point, Task};
 
 use super::{App, Dialog, Message, PromptKind};
 use crate::backend::{AddRequest, AddSource, BackendError, Command};
@@ -16,6 +16,7 @@ use crate::rss::fetch::{self, FetchError};
 use crate::rss::session::{self, Article, Feed};
 use crate::rss::store::RssSettings;
 use crate::rss::AutoAdd;
+use crate::ui::drag_list::{DragEvent, Spot};
 
 /// 主視窗的分頁（qBittorrent 的「傳輸」與「RSS」）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,17 @@ pub struct RssPageState {
     pub article_viewport: Option<(iced::Rectangle, f32)>,
     /// 新增、改名、刪除對話框要處理的路徑。
     target: String,
+    /// 正在拖曳 feed 列表的項目。
+    pub drag: Option<FeedDrag>,
+}
+
+/// 拖曳資料夾或 feed，搬到別的資料夾（qBittorrent `FeedListWidget`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedDrag {
+    pub path: String,
+    pub over: Spot,
+    /// 滑鼠在視窗裡的位置。
+    pub position: Point,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +97,8 @@ pub enum RssMessage {
     OpenContextMenu,
     /// 查到列表的位置與捲動量（`None`：沒找到，選單放在預設位置）。
     ListLocated(bool, Option<(iced::Rectangle, f32)>),
+    /// 拖曳 feed 列表的項目。
+    Drag(DragEvent),
     /// 設定對話框裡的 RSS 欄位。
     Setting(RssSettingChange),
 }
@@ -209,6 +223,63 @@ impl App {
         match &self.rss_page.selection {
             RssSelection::Item(path) => path,
             _ => "",
+        }
+    }
+
+    /// feed 列表的第幾列是哪一項：「全部」、「未讀」，接著是整棵樹。
+    fn rss_row(&self, row: usize) -> Option<RssSelection> {
+        match row {
+            0 => Some(RssSelection::All),
+            1 => Some(RssSelection::Unread),
+            _ => self.rss.session.tree_order().into_iter().nth(row - 2).map(|(path, _)| RssSelection::Item(path)),
+        }
+    }
+
+    /// 現在放開的話會搬到哪個資料夾（空字串是最上層）；`None`：不能放在這裡，或本來就在那裡。
+    ///
+    /// 同 qBittorrent，不能放在 feed 上；放在列表的空白處是最上層。這裡「全部」也是最上層：
+    /// 列表很長時沒有空白處。
+    pub fn rss_drop_folder(&self) -> Option<String> {
+        let drag = self.rss_page.drag.as_ref()?;
+        let folder = match drag.over {
+            Spot::Blank => String::new(),
+            Spot::Outside => return None,
+            Spot::Row(row) => match self.rss_row(row)? {
+                RssSelection::All => String::new(),
+                RssSelection::Item(path) if self.rss.session.is_folder(&path) => path,
+                _ => return None,
+            },
+        };
+        let already_there = session::parent_path(&drag.path) == folder;
+        let inside_itself = !folder.is_empty() && session::is_within(&folder, &drag.path);
+        (!already_there && !inside_itself).then_some(folder)
+    }
+
+    fn on_feed_drag(&mut self, event: DragEvent) {
+        match event {
+            DragEvent::Started(row) => {
+                self.rss_page.drag = match self.rss_row(row) {
+                    Some(RssSelection::Item(path)) if self.dialog.is_none() => {
+                        Some(FeedDrag { path, over: Spot::Row(row), position: Point::ORIGIN })
+                    }
+                    _ => None,
+                };
+            }
+            DragEvent::Moved(over, position) => {
+                if let Some(drag) = &mut self.rss_page.drag {
+                    (drag.over, drag.position) = (over, position);
+                }
+            }
+            DragEvent::Cancelled => self.rss_page.drag = None,
+            DragEvent::Dropped => {
+                let folder = self.rss_drop_folder();
+                if let (Some(drag), Some(folder)) = (self.rss_page.drag.take(), folder) {
+                    match self.rss.move_to_folder(&drag.path, &folder) {
+                        Ok(dest) => self.rss_page.selection = RssSelection::Item(dest),
+                        Err(error) => self.report(&error),
+                    }
+                }
+            }
         }
     }
 
@@ -347,6 +418,7 @@ impl App {
                     return self.open_dialog(Dialog::Prompt { kind: PromptKind::RssMove, ids: Vec::new(), value });
                 }
             }
+            RssMessage::Drag(event) => self.on_feed_drag(event),
             RssMessage::Delete => {
                 if let RssSelection::Item(path) = &self.rss_page.selection {
                     self.rss_page.target = path.clone();

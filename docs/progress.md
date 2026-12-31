@@ -231,7 +231,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - [x] 2026-11-22 補上：
     - **Feed 選項**（feed 的右鍵選單，對照 qBittorrent 的 RSSFeedDialog）：網址與這個 feed 自己的更新間隔（秒，0＝用設定裡的預設），改間隔時下次更新時間跟著調整（同 `Session` 的 refreshIntervalChanged）。
     - **網站圖示**：同 qBittorrent `Feed::downloadIcon`，feed 第一次更新成功後下載 `網站/favicon.ico`，存成資料資料夾 `rss-icons/<uid>.ico`。iced 的點陣圖要另外開 image 功能，這裡自己解碼 ICO（PNG 或 1／4／8／24／32 位元 BMP）與 PNG，縮成 16×16 再轉成 SVG 顯示。
-    - **搬移 feed**：qBittorrent 用拖放；iced 沒有拖放，改成右鍵選單的「移到資料夾…」（鍵盤也能用）。
+    - **搬移 feed**：qBittorrent 用拖放；iced 沒有拖放，改成右鍵選單的「移到資料夾…」（鍵盤也能用）。2026-12-31 加上拖曳，見「拖放」；選單保留。
   - [x] 搜尋引擎（這是原本用 nova3 的作法，2026-12-29 已經換掉，見上面「搜尋改成 Rust」；`app/src/search/`、`app/search_page.rs`、`ui/search.rs`、`ui/search_plugins.rs`，對照 qBittorrent `src/base/search` 與 `src/gui/search`）：
     - **nova3**：qBittorrent 的 Python 腳本不翻譯，原封不動內嵌在執行檔（`app/assets/nova3`，BSD 授權），啟動時寫到資料資料夾的 `nova3/`，磁碟上的版本比較舊才覆蓋。需要 Python 3.13 以上（同 qBittorrent）；找不到或版本太舊時，搜尋分頁會說明原因。
     - **搜尋**：`python -I -Xutf8=1 nova2.py <外掛> <分類> <關鍵字…>`，逐行解析結果（`SearchHandler::parseSearchResult`），三分鐘逾時；停止或關閉分頁時結束 Python 程序。
@@ -354,9 +354,16 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **引擎**：磁碟的工作都經過 `BlockingSpawner`，在那裡計數（fork 的 `disk_stats.rs`、`Session::disk_stats()`）；等磁碟的 peer 與要求的延遲在讀寫的地方另外算。中途取消的工作離開時會自動扣掉。
   - **定義**同 libtorrent：超載是等磁碟的 peer 占全部 peer 的比例；工作時間是執行時間，不含排隊；延遲是最近的占比較重的平均（每次 5%）。
   - **和 qBittorrent 不同**：「等待寫入的資料」是真正的量（qBittorrent 5.3 的程式沒有填這個數字，一直是 0）；「每個工作的平均時間」在 qBittorrent 叫「平均佇列時間」，但算的一樣是執行時間；完整檢查一個 torrent 是一個很長的工作，不算進平均。緩衝區的兩個數字是整個程式的。
+- **拖放（2026-12-31）**：把 .torrent 檔、連結或要製作的檔案拖進視窗，以及在 RSS 列表裡拖曳搬移。用法見[使用說明](usage.md#拖放)。
+  - **規則**（`app/drops.rs`）同 qBittorrent 的 `TransferListWidget::dropEvent` 與 `TorrentCreatorDialog::dropEvent`。開著別的對話框時先排隊，關掉之後再顯示新增對話框。
+  - **Wayland**（`drop_wayland.rs`）：winit 0.30 沒有支援，所以在它的連線上另外開一個事件佇列與 `wl_data_device` 自己接收。對方的程式最多等 5 秒、最多收 1 MiB。其他平台用 winit 的事件。
+  - **RSS**（`ui/drag_list.rs`）：放開會搬過去的資料夾畫 accent 框，滑鼠旁邊寫出會搬到哪裡，不能放的地方游標會變。
+  - **和 qBittorrent 不同**：「全部」也可以放（最上層），因為列表很長時沒有空白處；一次只能拖一項，因為列表只能單選。
+  - **順便修正**：開啟選單或對話框時，捲動過的列表會跳回最上面；開著別的對話框時從檔案管理員開啟的 torrent，關掉對話框之後不會出現。
+  - **測試**：規則與不能放的地方；假的 Wayland 伺服器（分段送、不送、送不完、沒有同意動作）；在獨立執行的 COSMIC 合成器與 X11 上，用模擬的滑鼠實際拖放過。**沒有實測**：從真正的檔案管理員與瀏覽器拖、Windows 與 macOS。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
 - **不做 Web UI**（2026-12-27 決定）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
-- **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽所有 Esc，按一次就能關閉。
+- **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽被吃掉的 Esc，按一次就能關閉。沒被吃掉的由 `on_key` 處理；以前兩邊都處理，排隊等著新增的 torrent 會被卡住（2026-12-31 修正）。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。

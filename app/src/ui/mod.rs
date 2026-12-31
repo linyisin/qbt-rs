@@ -4,6 +4,7 @@
 pub mod creator;
 pub mod details;
 pub mod dialogs;
+pub mod drag_list;
 pub mod icons;
 pub mod log;
 pub mod menu_bar;
