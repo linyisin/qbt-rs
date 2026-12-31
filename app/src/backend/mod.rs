@@ -296,6 +296,35 @@ pub struct Statistics {
     pub connected_peers: u32,
     /// 正在宣告的 tracker 數（qBittorrent 的 queuedTrackerAnnounces）。
     pub queued_tracker_announces: u32,
+    pub disk: DiskStatistics,
+}
+
+/// 效能統計：磁碟有多忙（qBittorrent 的 `CacheStatus` 與 `diskReadQueue`／`diskWriteQueue`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskStatistics {
+    /// 收到、還在記憶體裡的資料，以及其中已經可以寫入的。
+    pub buffered_bytes: u64,
+    pub queued_bytes: u64,
+    /// 正在等磁碟的使用者：等讀出來才能上傳的、等寫進去才能繼續收的。
+    pub peers_waiting_to_read: u32,
+    pub peers_waiting_to_write: u32,
+    /// 還在排隊的讀寫工作。
+    pub queued_jobs: u32,
+    /// 一個工作平均花多久（微秒），不含排隊與完整檢查。
+    pub average_job_micros: u64,
+    /// 從要送出區塊到讀好花多久（微秒）。
+    pub request_latency_micros: u64,
+}
+
+impl DiskStatistics {
+    /// 「超載」：連線中的使用者有幾成在等磁碟（qBittorrent `StatsDialog::update`）。
+    pub fn overload(waiting: u32, connected: u32) -> f64 {
+        if connected == 0 {
+            0.0
+        } else {
+            (f64::from(waiting) * 100.0 / f64::from(connected)).min(100.0)
+        }
+    }
 }
 
 /// 檢查 tracker 網址：要是 http://、https:// 或 udp://（引擎支援的三種，同 libtorrent 一般用的），

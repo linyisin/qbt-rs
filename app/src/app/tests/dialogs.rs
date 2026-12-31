@@ -510,6 +510,10 @@ fn statistics_dialog() {
     assert!(matches!(app.dialog, Some(Dialog::Statistics)));
     let s = app.backend.statistics().unwrap();
     assert!(s.all_time_upload > 0 && s.connected_peers > 0, "mock 有示範值");
+    use crate::backend::DiskStatistics;
+    assert_eq!(DiskStatistics::overload(3, 12), 25.0);
+    assert_eq!(DiskStatistics::overload(3, 0), 0.0, "沒有使用者");
+    assert_eq!(DiskStatistics::overload(3, 2), 100.0, "兩個數字不是同時讀的");
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none(), "Enter 關閉");
 }

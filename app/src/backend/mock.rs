@@ -1362,6 +1362,15 @@ impl TorrentBackend for MockBackend {
             session_waste: 37 * MIB + 412 * KIB,
             connected_peers: snaps().map(|t| t.seeds_connected + t.leechers_connected).sum(),
             queued_tracker_announces: snaps().flat_map(|t| &t.trackers).filter(|e| e.updating).count() as u32,
+            disk: crate::backend::DiskStatistics {
+                buffered_bytes: 18 * MIB,
+                queued_bytes: MIB + 512 * KIB,
+                peers_waiting_to_read: 3,
+                peers_waiting_to_write: 1,
+                queued_jobs: 2,
+                average_job_micros: 842,
+                request_latency_micros: 12_400,
+            },
         })
     }
 
