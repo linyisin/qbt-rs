@@ -7,7 +7,13 @@ license = "GPL-3.0-or-later"
 description = "Rust + iced 的 qBittorrent 風格 BT 客戶端"
 publish = false
 
+[features]
+# 把網頁介面編進執行檔（發佈版用）。要先執行 `cargo run -p build-web` 產生 web/dist。
+web-page = []
+
 [dependencies]
+# 和網頁共用的資料模型、顯示格式與色彩。
+qbt-core = { path = "../core" }
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
 iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
 # process、io-util：執行外部程式並讀取它的輸出。

@@ -91,16 +91,20 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
       - name: 測試
         run: cargo test --locked
+      - name: 產生網頁
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo run --locked -p build-web
       - name: 建置
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             for target in x86_64-apple-darwin aarch64-apple-darwin; do
-              cargo build --locked --release -p qbt-rs --target "$target"
+              cargo build --locked --release -p qbt-rs --features web-page --target "$target"
             done
             mkdir -p target/release
             lipo -create -output target/release/qbt-rs target/{x86_64,aarch64}-apple-darwin/release/qbt-rs
           else
-            cargo build --locked --release -p qbt-rs
+            cargo build --locked --release -p qbt-rs --features web-page
           fi
       # 測的是要發佈的執行檔，不是除錯版。
       - name: 實際執行（Windows）

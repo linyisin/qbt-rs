@@ -12,7 +12,16 @@
 use std::cmp::Ordering;
 
 use super::{natural_cmp, FileEntry};
-use crate::backend::PreviewFile;
+
+/// 新增前預覽的一個檔案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewFile {
+    /// 檔案編號（新增時 `AddRequest::only_files` 用）。
+    pub index: usize,
+    /// torrent 內的相對路徑，以 `/` 分隔。
+    pub path: String,
+    pub size: u64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileColumn {

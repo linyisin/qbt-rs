@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const OUTPUT: &str = "THIRD_PARTY_LICENSES.md";
-const ROOT_PACKAGE: &str = "qbt-rs";
+/// 執行檔，以及編進執行檔裡的網頁（WebAssembly）。
+const ROOT_PACKAGES: [&str; 2] = ["qbt-rs", "qbt-web"];
 /// 內嵌在執行檔裡的非 Rust 資源：說明與授權檔（相對於專案根目錄）。
 const ASSETS: &[(&str, &str)] = &[
     ("Noto Sans TC（介面字型）", "app/assets/fonts/NotoSansTC-LICENSE.txt"),
@@ -115,14 +116,14 @@ fn packages(metadata: &Value) -> Result<Vec<Package>, String> {
         .iter()
         .filter_map(|n| Some((n["id"].as_str()?, n)))
         .collect();
-    let root = all
-        .iter()
-        .find(|p| p["name"] == ROOT_PACKAGE)
-        .and_then(|p| p["id"].as_str())
-        .ok_or("cargo metadata 裡沒有 qbt-rs")?;
+    let roots: Vec<&str> =
+        all.iter().filter(|p| ROOT_PACKAGES.iter().any(|r| p["name"] == *r)).filter_map(|p| p["id"].as_str()).collect();
+    if roots.len() != ROOT_PACKAGES.len() {
+        return Err("cargo metadata 裡沒有 qbt-rs 或 qbt-web".into());
+    }
 
     let mut seen = BTreeSet::new();
-    let mut stack = vec![root];
+    let mut stack = roots.clone();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
@@ -138,7 +139,8 @@ fn packages(metadata: &Value) -> Result<Vec<Package>, String> {
             }
         }
     }
-    seen.remove(root);
+    // 自己的套件不是第三方。
+    seen.retain(|id| !roots.contains(id) && by_id.get(id).is_none_or(|p| p["name"] != "qbt-core"));
 
     let mut list: Vec<Package> = seen
         .into_iter()

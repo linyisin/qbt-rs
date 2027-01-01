@@ -1,0 +1,13 @@
+[package]
+name = "qbt-core"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+description = "qbt-rs 桌面與網頁共用的資料模型、顯示格式與色彩"
+publish = false
+
+[dependencies]
+serde_json = "1"
+# 把 Unix 時間轉成本地時間顯示；在瀏覽器裡用 wasmbind 問瀏覽器的時區。
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }

@@ -61,7 +61,6 @@ pub enum TorrentState {
 
 impl TorrentState {
     /// 全部 19 種狀態，依原始碼順序。
-    #[cfg(test)]
     pub const ALL: [TorrentState; 19] = [
         TorrentState::Unknown,
         TorrentState::ForcedDownloading,
@@ -146,7 +145,6 @@ impl TorrentState {
     }
 
     /// 強制開始（狀態文字前面會加 `[F]`）。
-    #[cfg(test)]
     pub fn is_forced(self) -> bool {
         use TorrentState::*;
         matches!(self, ForcedDownloading | ForcedDownloadingMetadata | ForcedUploading)

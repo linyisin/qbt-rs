@@ -107,6 +107,7 @@ impl PeerProtocol {
     }
 }
 
+pub use crate::model::PreviewFile;
 use crate::model::{
     DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot, WebSeedEntry,
 };
@@ -627,16 +628,6 @@ impl std::fmt::Display for StopCondition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.label())
     }
-}
-
-/// 新增前預覽的一個檔案。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreviewFile {
-    /// 檔案編號（新增時 `AddRequest::only_files` 用）。
-    pub index: usize,
-    /// torrent 內的相對路徑，以 `/` 分隔。
-    pub path: String,
-    pub size: u64,
 }
 
 /// 新增前預覽的 torrent 內容（新增對話框的檔案清單，對應 qBittorrent 的「新增 torrent」對話框）。

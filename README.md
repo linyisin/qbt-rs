@@ -97,7 +97,7 @@ qbt-rs --help                        # 所有命令列選項
 
 ## 和 qBittorrent 的差異
 
-- **沒有 Web UI**：只做桌面程式，不提供遠端操作的網頁介面與 WebUI API。
+- **Web UI 還在開發**：已經有網頁與 WebUI API，但還沒有設定頁，目前只能用命令列在本機開啟（見[說明](docs/web-api.md)）。
 - **拖放文字只支援 Wayland**：檔案在每個平台都可以拖進視窗；直接拖磁力連結或網址，在 Windows、macOS、X11 上還不行。
 - **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。
 

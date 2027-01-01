@@ -134,7 +134,6 @@ impl Column {
     ];
 
     /// 在 `enum Column` 裡的索引。
-    #[cfg(test)]
     pub fn index(self) -> usize {
         self as usize
     }

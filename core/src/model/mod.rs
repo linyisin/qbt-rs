@@ -11,7 +11,7 @@ pub mod torrent;
 pub mod torrent_state;
 
 pub use column::{natural_cmp, Align, Column, SortSpec};
-pub use file_sort::{FileColumn, FileSort};
+pub use file_sort::{FileColumn, FileSort, PreviewFile};
 pub use filter::{tracker_host_of, StatusFilter, TorrentFilter};
 pub use status_group::{StatusGroup, StatusIcon};
 pub use torrent::{

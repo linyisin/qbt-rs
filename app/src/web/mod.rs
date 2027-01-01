@@ -12,6 +12,7 @@
 
 pub mod api;
 pub mod guard;
+mod pages;
 pub mod serialize;
 pub mod sync;
 pub mod view;
@@ -160,13 +161,47 @@ type Answer = Response<Full<Bytes>>;
 
 async fn respond(request: Request<Incoming>, peer: SocketAddr, context: Arc<Context>, guard: Arc<Guard>) -> Answer {
     let mut headers = common_headers();
+    let gzip = pages::accepts_gzip(request.headers());
     let result = handle(request, peer, context, guard, &mut headers).await;
     let mut response = match result {
         Ok(reply) => reply.into_response(),
         Err(error) => error.into_response(),
     };
+    if gzip {
+        response = compress(response).await;
+    }
     response.headers_mut().extend(headers);
     response
+}
+
+/// 壓縮大的文字：5000 個 torrent 時，一次同步可以到 1 MB。
+async fn compress(response: Answer) -> Answer {
+    use hyper::body::Body;
+    let worth = response.body().size_hint().exact().is_some_and(|size| size > 1400);
+    let text = response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| {
+        [&b"application/json"[..], b"text/plain"].iter().any(|known| kind.as_bytes().starts_with(known))
+    });
+    if !worth || !text {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(body) = body.collect().await;
+    let body = body.to_bytes();
+    let plain = body.clone();
+    let packed = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        out.write_all(&plain).and_then(|()| out.finish())
+    });
+    let body = match packed.await {
+        Ok(Ok(packed)) => {
+            parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            parts.headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+            packed.into()
+        }
+        _ => body,
+    };
+    Response::from_parts(parts, Full::new(body))
 }
 
 /// 每個回應都有的標頭（qBittorrent `WebApplication::configure`）。
@@ -221,9 +256,21 @@ async fn handle(
     };
 
     let Some(endpoint) = path.strip_prefix("/api/v2/") else {
-        return match (path.as_str(), caller) {
-            (_, Caller::Key) => Err(ApiError::not_found("")),
-            ("/" | "/index.html", _) => Ok(Reply::Text("qbt-rs：網頁還沒有做，API 在 /api/v2/".into())),
+        if matches!(caller, Caller::Key) {
+            return Err(ApiError::not_found(""));
+        }
+        if !matches!(parts.method, Method::GET | Method::HEAD) {
+            return Err(ApiError::method_not_allowed());
+        }
+        if let Some(page) = pages::find(&path, &parts.headers) {
+            // 可以留著，但每次都要問有沒有變：更新程式後不會用到舊的網頁。
+            out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            return Ok(Reply::Page(page));
+        }
+        return match path.as_str() {
+            "/" | "/index.html" if !pages::included() => {
+                Ok(Reply::Text("這個 qbt-rs 建置時沒有包含網頁，API 在 /api/v2/".into()))
+            }
             _ => Err(ApiError::not_found("")),
         };
     };

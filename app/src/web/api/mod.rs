@@ -88,6 +88,8 @@ pub enum Reply {
         kind: &'static str,
         data: Vec<u8>,
     },
+    /// 網頁的檔案。
+    Page(Response<Full<Bytes>>),
 }
 
 fn answer(status: StatusCode, kind: &'static str, body: Bytes) -> Response<Full<Bytes>> {
@@ -100,6 +102,7 @@ fn answer(status: StatusCode, kind: &'static str, body: Bytes) -> Response<Full<
 impl Reply {
     pub fn into_response(self) -> Response<Full<Bytes>> {
         match self {
+            Reply::Page(page) => page,
             Reply::Text(text) => answer(StatusCode::OK, "text/plain; charset=utf-8", text.into()),
             Reply::Json(value) => answer(StatusCode::OK, "application/json", value.to_string().into()),
             Reply::Accepted(value) => answer(StatusCode::ACCEPTED, "application/json", value.to_string().into()),

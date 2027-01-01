@@ -1,14 +1,23 @@
-# WebUI API
+# 網頁介面與 WebUI API
 
-和 [qBittorrent WebUI API v2](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)) 相容的 HTTP 介面，給 Sonarr、Radarr 之類的工具與網頁介面使用。格式照 2.17.0，`app/version` 回報對應的 qBittorrent 版本；qbt-rs 自己的版本在 `app/buildInfo` 的 `qbt_rs`。
+網頁介面，以及和 [qBittorrent WebUI API v2](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)) 相容的 HTTP 介面（給 Sonarr、Radarr 之類的工具使用）。格式照 2.17.0，`app/version` 回報對應的 qBittorrent 版本；qbt-rs 自己的版本在 `app/buildInfo` 的 `qbt_rs`。
 
-**還在開發**：網頁與設定頁還沒有做，目前只能用命令列開啟，而且只聽這台電腦：
+**還在開發**：設定頁還沒有做，目前只能用命令列開啟，而且只聽這台電腦：
 
 ```sh
 qbt-rs --webui 8080
 ```
 
-帳號是 `admin`，密碼每次執行都不同，會寫在終端機（stderr）。預設不開啟。
+用瀏覽器開啟 `http://127.0.0.1:8080/`。帳號是 `admin`，密碼每次執行都不同，會寫在終端機（stderr）。預設不開啟。
+
+## 網頁
+
+版面和桌面相同：側欄篩選、列表、詳細面板（一般、Tracker、使用者、HTTP 來源、內容、速度）、狀態列。窄的螢幕改成卡片，側欄收起來。欄位、寬度、排序、主題記在瀏覽器裡。
+
+- 可以新增（檔案、連結、把 .torrent 拖進來）、開始、停止、移除、重新命名、搬移、分類、標籤、限速、佇列、檢查、改檔案優先度、增減 tracker、使用者與 HTTP 來源、複製、匯出。
+- 鍵盤：方向鍵移動，Shift 選取範圍，Ctrl 移動或切換，Ctrl+A 全選，Delete 移除，F2 重新命名，選單鍵開啟操作選單，Ctrl+F 篩選名稱；在欄位標題上按 Shift＋左右鍵調整寬度。
+- 還沒有：設定頁、分享限制、torrent 選項、分塊圖、RSS、搜尋、製作 torrent、統計。窄的螢幕不能改排序。
+- 複製到剪貼簿只有在 https 或本機的網址能用（瀏覽器的規定），其他情況會顯示文字讓你自己複製。
 
 ## 安全
 
@@ -44,4 +53,4 @@ qbt-rs --webui 8080
 
 ## 程式
 
-`app/src/web/`：`mod.rs` 是連線與回應，`guard.rs` 決定誰可以進來，`view.rs` 是後端資料的唯讀副本，`sync.rs` 算差別，`api/` 是每個功能，`api/mod.rs` 的 `ACTIONS` 列出全部。測試（`web/tests.rs`）真的開連線，用假資料與真的引擎各走一遍；另外用 Python 的 [qbittorrent-api](https://pypi.org/project/qbittorrent-api/) 2026.12.1 實際操作過 36 個功能，全部正常（2027-01-01）。沒有用 Sonarr、Radarr 實測過。
+網頁在 `web/`（建置方式見[開發者說明](development.md#網頁介面)）。伺服器在 `app/src/web/`：`mod.rs` 是連線與回應，`guard.rs` 決定誰可以進來，`view.rs` 是後端資料的唯讀副本，`sync.rs` 算差別，`pages.rs` 是內嵌的網頁檔，`api/` 是每個功能，`api/mod.rs` 的 `ACTIONS` 列出全部。測試（`web/tests.rs`）真的開連線，用假資料與真的引擎各走一遍；另外用 Python 的 [qbittorrent-api](https://pypi.org/project/qbittorrent-api/) 2026.12.1 實際操作過 36 個功能，全部正常（2027-01-01）。沒有用 Sonarr、Radarr 實測過。

@@ -13,9 +13,9 @@ use serde_json::{json, Map, Value};
 use super::view::Item;
 use crate::backend::{category_paths::CategoryDownloadPath, category_paths::CategoryPaths, ShareLimits};
 use crate::model::share_limits::{Limit, ShareLimitAction, ShareLimitsMode};
-use crate::model::{DownloadPriority, TorrentSnapshot, TorrentState, TrackerEntry, TrackerState, MAX_RATIO};
+use crate::model::{TorrentSnapshot, TorrentState, TrackerEntry, TrackerState, MAX_RATIO};
 
-pub type Object = Map<String, Value>;
+pub use qbt_core::web_api::{priority_code as priority, state_name, Object};
 
 /// `json!({…})` 的內容。
 pub fn object(value: Value) -> Object {
@@ -27,31 +27,6 @@ pub fn object(value: Value) -> Object {
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
-pub fn state(state: TorrentState) -> &'static str {
-    use TorrentState::*;
-    match state {
-        Error => "error",
-        MissingFiles => "missingFiles",
-        Uploading => "uploading",
-        StoppedUploading => "stoppedUP",
-        QueuedUploading => "queuedUP",
-        StalledUploading => "stalledUP",
-        CheckingUploading => "checkingUP",
-        ForcedUploading => "forcedUP",
-        Downloading => "downloading",
-        DownloadingMetadata => "metaDL",
-        ForcedDownloadingMetadata => "forcedMetaDL",
-        StoppedDownloading => "stoppedDL",
-        QueuedDownloading => "queuedDL",
-        StalledDownloading => "stalledDL",
-        CheckingDownloading => "checkingDL",
-        ForcedDownloading => "forcedDL",
-        CheckingResumeData => "checkingResumeData",
-        Moving => "moving",
-        Unknown => "unknown",
-    }
 }
 
 fn ratio(value: f64) -> f64 {
@@ -154,7 +129,7 @@ pub fn torrent(item: &Item) -> Object {
         "num_complete": t.seeds_total.map_or(-1, i64::from),
         "num_leechs": t.leechers_connected,
         "num_incomplete": t.leechers_total.map_or(-1, i64::from),
-        "state": state(t.state),
+        "state": state_name(t.state),
         "error": t.error_message,
         "eta": t.eta_secs,
         "seq_dl": t.sequential,
@@ -312,16 +287,6 @@ pub fn tracker(entry: &TrackerEntry) -> Value {
             "bt_version": e.bt_version,
         })).collect::<Vec<_>>(),
     })
-}
-
-pub fn priority(priority: DownloadPriority) -> i8 {
-    match priority {
-        DownloadPriority::Ignored => 0,
-        DownloadPriority::Normal => 1,
-        DownloadPriority::High => 6,
-        DownloadPriority::Maximum => 7,
-        DownloadPriority::Mixed => -1,
-    }
 }
 
 /// `torrents/categories` 的一筆（qBittorrent `CategoryOptions::toJSON`）。

@@ -61,6 +61,13 @@ jobs:
       - name: 測試（改過的 iced 繪圖）
         if: runner.os == 'Linux'
         run: cargo test --locked -p iced_tiny_skia
+      - name: 網頁介面
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --locked -p qbt-web -p build-web --all-targets -- -D warnings
+          cargo run --locked -p build-web
+          cargo test --locked -p qbt-rs --features web-page web::
       - name: THIRD_PARTY_LICENSES.md 是最新的
         if: runner.os == 'Linux'
         run: cargo run --locked -p third-party-licenses -- --check

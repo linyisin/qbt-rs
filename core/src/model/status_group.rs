@@ -75,8 +75,12 @@ impl StatusGroup {
         }
     }
 
+    /// CSS 變數與樣式用的名稱。
+    pub fn name(self) -> &'static str {
+        self.token().trim_start_matches("status.")
+    }
+
     /// 語意色 token 名稱。
-    #[cfg(test)]
     pub fn token(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "status.downloading",
@@ -104,7 +108,6 @@ impl StatusGroup {
     }
 
     /// 群組名稱。
-    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "下載中",
