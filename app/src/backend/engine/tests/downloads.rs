@@ -783,9 +783,9 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
     };
     piece_order(&backend, "依順序下載設進引擎");
 
-    // 連線協定：預設只用 TCP；改成 TCP 和 μTP，下次啟動才生效（下面重新啟動時檢查）。
-    assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpOnly));
-    backend.execute(Command::SetPeerProtocol(PeerProtocol::TcpAndUtp)).unwrap();
+    // 連線協定：預設 TCP 和 μTP；改成只用 TCP，下次啟動才生效（下面重新啟動時檢查）。
+    assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp));
+    backend.execute(Command::SetPeerProtocol(PeerProtocol::TcpOnly)).unwrap();
     assert_eq!(backend.encryption(), Some(EncryptionMode::Allow), "預設同 qBittorrent：允許加密");
     backend.execute(Command::SetEncryption(EncryptionMode::Require)).unwrap();
 
@@ -863,7 +863,7 @@ fn file_priorities_reach_the_engine_and_survive_restart() {
     );
     wait_for("重新啟動後 tracker 清單是改過的", 20, || (engine_trackers(&backend) == edited).then_some(()));
     piece_order(&backend, "重新啟動後依順序下載還在");
-    assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "連線協定的設定也要保存");
+    assert_eq!(backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "連線協定的設定也要保存");
     assert_eq!(backend.encryption(), Some(EncryptionMode::Require), "加密模式的設定也要保存");
 
     drop(backend);

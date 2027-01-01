@@ -27,13 +27,13 @@ fn settings_dialog_submits_queue_settings() {
 #[test]
 fn settings_dialog_saves_peer_protocol() {
     let mut app = app(10);
-    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "預設只用 TCP");
+    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "預設同 qBittorrent");
     let _ = app.update(alt("o"));
-    let _ = app.update(Message::Settings(SettingsMessage::PeerProtocol(PeerProtocol::TcpAndUtp)));
-    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly), "按「完成」才送出");
+    let _ = app.update(Message::Settings(SettingsMessage::PeerProtocol(PeerProtocol::TcpOnly)));
+    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp), "按「完成」才送出");
     let _ = app.update(Message::DialogSubmit);
     assert!(app.dialog.is_none());
-    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpAndUtp));
+    assert_eq!(app.backend.peer_protocol(), Some(PeerProtocol::TcpOnly));
 
     let _ = app.update(alt("o"));
     let _ = app.update(Message::Settings(SettingsMessage::Encryption(EncryptionMode::Require)));

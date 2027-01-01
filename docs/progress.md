@@ -361,9 +361,21 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **和 qBittorrent 不同**：「全部」也可以放（最上層），因為列表很長時沒有空白處；一次只能拖一項，因為列表只能單選。
   - **順便修正**：開啟選單或對話框時，捲動過的列表會跳回最上面；開著別的對話框時從檔案管理員開啟的 torrent，關掉對話框之後不會出現。
   - **測試**：規則與不能放的地方；假的 Wayland 伺服器（分段送、不送、送不完、沒有同意動作）；在獨立執行的 COSMIC 合成器與 X11 上，用模擬的滑鼠實際拖放過。**沒有實測**：從真正的檔案管理員與瀏覽器拖、Windows 與 macOS。
+- **μTP 實測（2027-01-02）**：量過、修好之後，預設改成「TCP 和 μTP」，沒選過的人更新後就會用到；自己選過的不變。數字見 [engine-bench 的說明](../tools/engine-bench/README.md#μtp2027-01-01)。
+  - **修正的問題**（fork 的 `librqbit-utp`；前四項上游也有）
+    - **資料流錯亂**：試探比較大的封包失敗時，會用同樣的編號改送別的內容，位置也算錯。線路中間不到 1500 bytes（例如 PPPoE）時一定會遇到，對方收到亂碼就斷線。現在原樣重送，而且只有試探的封包禁止分片，同 libtorrent。
+    - 連線的第一個封包（SYN）只送一次，丟了就連不上；現在最多重送 2 次。
+    - 收到資料之後對方安靜 10 秒就斷線；現在只有送出的資料沒被確認時才算。
+    - 一個 socket 最多 128 條連線；改成 4096，由連線數的設定決定。
+    - `flush()` 等對方確認才返回，引擎每送一批就 flush，所以一個來回只能送一批（5b 的改動造成，預設只用 TCP 時不受影響）。
+    - 視窗比試探的封包小時永遠送不出去；100 毫秒內遺失好幾次時減半好幾次；補傳期間的成長被丟掉。
+    - UPnP 只轉發 TCP，別人不能用 μTP 連進來；現在開了 μTP 也轉發 UDP。
+  - **計畫的標準**：內容全部正確；rqbit 對 rqbit 沒有卡住；丟包 1% 時是 TCP 的兩倍（標準是七成）；會讓路給 TCP（上傳時剩 66%，libtorrent 65%）；記憶體沒有持續成長。
+  - **公開網路**：4 小時，只用 μTP，下載 Debian 13.8 的官方 ISO 12 次（9 GB），全部完成，最長停頓 16 秒；另外兩組各 30 分鐘（只用 μTP、兩種都用），記憶體停在 101 與 73 MiB。這是測試程式的數字，真正在用的不到 1 MiB，其餘是 glibc 留著沒還給系統的。
+  - **測試**：試探、分片、重送、閒置、視窗太小；假的路由器（UPnP）；線路中間比較窄的隔離網路（手動）。**沒有實測**：公開網路上的上傳（測試時沒有人要資料）、真的 PPPoE 線路、IPv6、真的路由器上的 UDP 轉發、Windows 與 macOS。
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
-- **連線協定預設只用 TCP**：和 qBittorrent 的預設（TCP 和 μTP）不同。librqbit 的 uTP 還是實驗性的，上游 rqbit 的預設也只開 TCP，fork 已經把 `librqbit-utp` 改成 LEDBAT（見上面），但還沒有在公開網路上長時間實測。設定頁可以改成「TCP 和 μTP」，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
+- **連線協定**：預設是「TCP 和 μTP」，同 qBittorrent（2027-01-02 起，見「μTP 實測」；以前只用 TCP）。同一個 peer 先試 TCP，1 秒內沒連上才也試 μTP。設定頁可以改成只用 TCP，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
 - **不做 Web UI**（2026-12-27 決定）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽被吃掉的 Esc，按一次就能關閉。沒被吃掉的由 `on_key` 處理；以前兩邊都處理，排隊等著新增的 torrent 會被卡住（2026-12-31 修正）。
 - **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。
