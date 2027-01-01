@@ -197,16 +197,8 @@ impl ShareLimits {
             ratio: self.ratio.or(parent.ratio),
             seeding_minutes: self.seeding_minutes.or(parent.seeding_minutes),
             inactive_minutes: self.inactive_minutes.or(parent.inactive_minutes),
-            mode: if self.mode == ShareLimitsMode::Default {
-                parent.mode
-            } else {
-                self.mode
-            },
-            action: if self.action == ShareLimitAction::Default {
-                parent.action
-            } else {
-                self.action
-            },
+            mode: if self.mode == ShareLimitsMode::Default { parent.mode } else { self.mode },
+            action: if self.action == ShareLimitAction::Default { parent.action } else { self.action },
         }
     }
 
@@ -306,11 +298,7 @@ pub fn check(limits: &ShareLimits, status: &ShareStatus) -> Option<Reached> {
         Some(Reached::Ratio)
     } else if limits.seeding_minutes.value().is_some_and(seeding_reached) {
         Some(Reached::SeedingTime)
-    } else if limits
-        .inactive_minutes
-        .value()
-        .is_some_and(inactive_reached)
-    {
+    } else if limits.inactive_minutes.value().is_some_and(inactive_reached) {
         Some(Reached::InactiveTime)
     } else {
         None
@@ -322,21 +310,10 @@ mod tests {
     use super::*;
 
     fn done(ratio: f64, seeding_secs: u64, inactive_secs: Option<u64>) -> ShareStatus {
-        ShareStatus {
-            finished: true,
-            forced: false,
-            ratio,
-            seeding_secs,
-            inactive_secs,
-        }
+        ShareStatus { finished: true, forced: false, ratio, seeding_secs, inactive_secs }
     }
 
-    fn limits(
-        ratio: Limit<f64>,
-        seeding: Limit<u32>,
-        inactive: Limit<u32>,
-        mode: ShareLimitsMode,
-    ) -> ShareLimits {
+    fn limits(ratio: Limit<f64>, seeding: Limit<u32>, inactive: Limit<u32>, mode: ShareLimitsMode) -> ShareLimits {
         ShareLimits {
             ratio,
             seeding_minutes: seeding,
@@ -350,10 +327,7 @@ mod tests {
     fn defaults_match_qbittorrent() {
         let g = ShareLimits::GLOBAL_DEFAULT;
         assert!(!g.any());
-        assert_eq!(
-            (g.mode, g.action),
-            (ShareLimitsMode::MatchAny, ShareLimitAction::Stop)
-        );
+        assert_eq!((g.mode, g.action), (ShareLimitsMode::MatchAny, ShareLimitAction::Stop));
         // 新的 torrent 每一項都是「預設」。
         assert_eq!(ShareLimits::default().resolve(&g), g);
         assert_eq!(check(&g, &done(100.0, 1 << 30, Some(1 << 30))), None);
@@ -361,90 +335,35 @@ mod tests {
 
     #[test]
     fn match_any_checks_in_qbittorrent_order() {
-        let l = limits(
-            Limit::Set(2.0),
-            Limit::Set(60),
-            Limit::Set(30),
-            ShareLimitsMode::MatchAny,
-        );
+        let l = limits(Limit::Set(2.0), Limit::Set(60), Limit::Set(30), ShareLimitsMode::MatchAny);
         assert_eq!(check(&l, &done(1.9, 59 * 60, Some(29 * 60))), None);
         assert_eq!(check(&l, &done(2.0, 0, None)), Some(Reached::Ratio));
-        assert_eq!(
-            check(&l, &done(0.5, 60 * 60, None)),
-            Some(Reached::SeedingTime)
-        );
-        assert_eq!(
-            check(&l, &done(0.5, 0, Some(30 * 60))),
-            Some(Reached::InactiveTime)
-        );
+        assert_eq!(check(&l, &done(0.5, 60 * 60, None)), Some(Reached::SeedingTime));
+        assert_eq!(check(&l, &done(0.5, 0, Some(30 * 60))), Some(Reached::InactiveTime));
         // 兩項都達到時，回報順序在前的那一項。
         assert_eq!(check(&l, &done(3.0, 90 * 60, None)), Some(Reached::Ratio));
     }
 
     #[test]
     fn match_all_needs_every_set_limit() {
-        let l = limits(
-            Limit::Set(1.0),
-            Limit::Set(10),
-            Limit::Unlimited,
-            ShareLimitsMode::MatchAll,
-        );
+        let l = limits(Limit::Set(1.0), Limit::Set(10), Limit::Unlimited, ShareLimitsMode::MatchAll);
         assert_eq!(check(&l, &done(1.5, 9 * 60, None)), None);
         assert_eq!(check(&l, &done(0.9, 10 * 60, None)), None);
         assert_eq!(check(&l, &done(1.0, 10 * 60, None)), Some(Reached::All));
         // 從來沒有傳輸過算 0 分鐘（同 qBittorrent）：只有 0 分鐘的限制會達到。
-        let inactive = limits(
-            Limit::Unlimited,
-            Limit::Unlimited,
-            Limit::Set(1),
-            ShareLimitsMode::MatchAll,
-        );
+        let inactive = limits(Limit::Unlimited, Limit::Unlimited, Limit::Set(1), ShareLimitsMode::MatchAll);
         assert_eq!(check(&inactive, &done(0.0, 0, None)), None);
-        assert_eq!(
-            check(&inactive, &done(0.0, 0, Some(60))),
-            Some(Reached::All)
-        );
-        let zero = limits(
-            Limit::Unlimited,
-            Limit::Unlimited,
-            Limit::Set(0),
-            ShareLimitsMode::MatchAny,
-        );
-        assert_eq!(
-            check(&zero, &done(0.0, 0, None)),
-            Some(Reached::InactiveTime)
-        );
+        assert_eq!(check(&inactive, &done(0.0, 0, Some(60))), Some(Reached::All));
+        let zero = limits(Limit::Unlimited, Limit::Unlimited, Limit::Set(0), ShareLimitsMode::MatchAny);
+        assert_eq!(check(&zero, &done(0.0, 0, None)), Some(Reached::InactiveTime));
     }
 
     #[test]
     fn unfinished_and_forced_are_skipped() {
-        let l = limits(
-            Limit::Set(0.0),
-            Limit::Unlimited,
-            Limit::Unlimited,
-            ShareLimitsMode::MatchAny,
-        );
+        let l = limits(Limit::Set(0.0), Limit::Unlimited, Limit::Unlimited, ShareLimitsMode::MatchAny);
         assert_eq!(check(&l, &done(0.0, 0, None)), Some(Reached::Ratio));
-        assert_eq!(
-            check(
-                &l,
-                &ShareStatus {
-                    finished: false,
-                    ..done(5.0, 0, None)
-                }
-            ),
-            None
-        );
-        assert_eq!(
-            check(
-                &l,
-                &ShareStatus {
-                    forced: true,
-                    ..done(5.0, 0, None)
-                }
-            ),
-            None
-        );
+        assert_eq!(check(&l, &ShareStatus { finished: false, ..done(5.0, 0, None) }), None);
+        assert_eq!(check(&l, &ShareStatus { forced: true, ..done(5.0, 0, None) }), None);
     }
 
     #[test]
@@ -455,11 +374,8 @@ mod tests {
             action: ShareLimitAction::Remove,
             ..ShareLimits::GLOBAL_DEFAULT
         };
-        let own = ShareLimits {
-            ratio: Limit::Unlimited,
-            action: ShareLimitAction::EnableSuperSeeding,
-            ..Default::default()
-        };
+        let own =
+            ShareLimits { ratio: Limit::Unlimited, action: ShareLimitAction::EnableSuperSeeding, ..Default::default() };
         let eff = own.resolve(&global);
         assert_eq!(eff.ratio, Limit::Unlimited);
         assert_eq!(eff.seeding_minutes, Limit::Set(60));
@@ -470,26 +386,13 @@ mod tests {
 
     #[test]
     fn category_limits_follow_parent_then_global() {
-        let global = ShareLimits {
-            ratio: Limit::Set(2.0),
-            ..ShareLimits::GLOBAL_DEFAULT
-        };
+        let global = ShareLimits { ratio: Limit::Set(2.0), ..ShareLimits::GLOBAL_DEFAULT };
         let mut own = std::collections::HashMap::new();
         own.insert(
             "影片".to_string(),
-            ShareLimits {
-                seeding_minutes: Limit::Set(60),
-                action: ShareLimitAction::Remove,
-                ..Default::default()
-            },
+            ShareLimits { seeding_minutes: Limit::Set(60), action: ShareLimitAction::Remove, ..Default::default() },
         );
-        own.insert(
-            "影片/電影".to_string(),
-            ShareLimits {
-                ratio: Limit::Unlimited,
-                ..Default::default()
-            },
-        );
+        own.insert("影片/電影".to_string(), ShareLimits { ratio: Limit::Unlimited, ..Default::default() });
         assert_eq!(parent_category("影片/電影/老片"), "影片/電影");
         assert_eq!(parent_category("影片"), "");
 
@@ -500,15 +403,9 @@ mod tests {
         assert_eq!(movies.action, ShareLimitAction::Remove);
         assert_eq!(movies.mode, ShareLimitsMode::MatchAny, "最後是全域");
         // 沒有設定的子分類整組沿用父分類。
-        assert_eq!(
-            category_limits("影片/動畫", &own, &global),
-            category_limits("影片", &own, &global)
-        );
+        assert_eq!(category_limits("影片/動畫", &own, &global), category_limits("影片", &own, &global));
         // torrent 自己的「預設」用分類的。
-        let torrent = ShareLimits {
-            action: ShareLimitAction::Stop,
-            ..Default::default()
-        };
+        let torrent = ShareLimits { action: ShareLimitAction::Stop, ..Default::default() };
         let eff = torrent.resolve(&movies);
         assert_eq!(
             (eff.ratio, eff.seeding_minutes, eff.action),
@@ -518,17 +415,10 @@ mod tests {
 
     #[test]
     fn codes_roundtrip() {
-        for a in ShareLimitAction::CHOICES
-            .into_iter()
-            .chain([ShareLimitAction::Default])
-        {
+        for a in ShareLimitAction::CHOICES.into_iter().chain([ShareLimitAction::Default]) {
             assert_eq!(ShareLimitAction::from_code(a.to_code()), a);
         }
-        for m in [
-            ShareLimitsMode::Default,
-            ShareLimitsMode::MatchAny,
-            ShareLimitsMode::MatchAll,
-        ] {
+        for m in [ShareLimitsMode::Default, ShareLimitsMode::MatchAny, ShareLimitsMode::MatchAll] {
             assert_eq!(ShareLimitsMode::from_code(m.to_code()), m);
         }
     }

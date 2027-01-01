@@ -196,9 +196,7 @@ impl TorrentFilter {
                         test.is_empty()
                     }
                 }
-                TrackerState::NotWorking | TrackerState::Unreachable => {
-                    test.contains(AnnounceStatus::HAS_OTHER_ERROR)
-                }
+                TrackerState::NotWorking | TrackerState::Unreachable => test.contains(AnnounceStatus::HAS_OTHER_ERROR),
                 TrackerState::TrackerError => test.contains(AnnounceStatus::HAS_TRACKER_ERROR),
                 TrackerState::NotContacted => false,
             }
@@ -286,46 +284,21 @@ mod tests {
         );
         assert_eq!(
             matching(StatusFilter::Seeding, false, (0, 0)),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading]
         );
         assert_eq!(
             matching(StatusFilter::Completed, false, (0, 0)),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading,
-                StoppedUploading,
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading, StoppedUploading,]
         );
-        assert_eq!(
-            matching(StatusFilter::Stalled, false, (0, 0)),
-            vec![StalledDownloading, StalledUploading]
-        );
-        assert_eq!(
-            matching(StatusFilter::StalledUploading, false, (0, 0)),
-            vec![StalledUploading]
-        );
-        assert_eq!(
-            matching(StatusFilter::StalledDownloading, false, (0, 0)),
-            vec![StalledDownloading]
-        );
+        assert_eq!(matching(StatusFilter::Stalled, false, (0, 0)), vec![StalledDownloading, StalledUploading]);
+        assert_eq!(matching(StatusFilter::StalledUploading, false, (0, 0)), vec![StalledUploading]);
+        assert_eq!(matching(StatusFilter::StalledDownloading, false, (0, 0)), vec![StalledDownloading]);
         assert_eq!(
             matching(StatusFilter::Checking, false, (0, 0)),
             vec![CheckingResumeData, CheckingUploading, CheckingDownloading]
         );
         assert_eq!(matching(StatusFilter::Moving, false, (0, 0)), vec![Moving]);
-        assert_eq!(
-            matching(StatusFilter::Errored, false, (0, 0)),
-            vec![MissingFiles, Error]
-        );
+        assert_eq!(matching(StatusFilter::Errored, false, (0, 0)), vec![MissingFiles, Error]);
     }
 
     #[test]
@@ -351,10 +324,7 @@ mod tests {
         let mut t = snapshot("a", Downloading);
         t.category = "影片/電影".into();
 
-        let f = |c: &str| TorrentFilter {
-            category: Some(c.into()),
-            ..Default::default()
-        };
+        let f = |c: &str| TorrentFilter { category: Some(c.into()), ..Default::default() };
         assert!(f("影片/電影").matches(&t));
         assert!(f("影片").matches(&t));
         assert!(!f("影").matches(&t), "只是字首相同不算子分類");
@@ -370,10 +340,7 @@ mod tests {
     #[test]
     fn tag_filter() {
         let mut t = snapshot("a", Downloading);
-        let f = |tag: &str| TorrentFilter {
-            tag: Some(tag.into()),
-            ..Default::default()
-        };
+        let f = |tag: &str| TorrentFilter { tag: Some(tag.into()), ..Default::default() };
 
         assert!(f("").matches(&t), "空字串符合無標籤");
         assert!(!f("linux").matches(&t));
@@ -390,54 +357,28 @@ mod tests {
         let mut t = snapshot("abc", Downloading);
         let mut ids = HashSet::new();
         ids.insert(TorrentId::from("abc"));
-        assert!(TorrentFilter {
-            id_set: Some(ids.clone()),
-            ..Default::default()
-        }
-        .matches(&t));
+        assert!(TorrentFilter { id_set: Some(ids.clone()), ..Default::default() }.matches(&t));
         t.id = TorrentId::from("zzz");
-        assert!(!TorrentFilter {
-            id_set: Some(ids),
-            ..Default::default()
-        }
-        .matches(&t));
+        assert!(!TorrentFilter { id_set: Some(ids), ..Default::default() }.matches(&t));
 
         t.is_private = true;
-        assert!(TorrentFilter {
-            private: Some(true),
-            ..Default::default()
-        }
-        .matches(&t));
-        assert!(!TorrentFilter {
-            private: Some(false),
-            ..Default::default()
-        }
-        .matches(&t));
+        assert!(TorrentFilter { private: Some(true), ..Default::default() }.matches(&t));
+        assert!(!TorrentFilter { private: Some(false), ..Default::default() }.matches(&t));
     }
 
     fn tracker(url: &str, state: TrackerState) -> TrackerEntry {
-        TrackerEntry {
-            url: url.into(),
-            state,
-            ..Default::default()
-        }
+        TrackerEntry { url: url.into(), state, ..Default::default() }
     }
 
     #[test]
     fn tracker_host_filter() {
         let mut t = snapshot("a", Downloading);
-        let host = |h: &str| TorrentFilter {
-            tracker_host: Some(h.into()),
-            ..Default::default()
-        };
+        let host = |h: &str| TorrentFilter { tracker_host: Some(h.into()), ..Default::default() };
 
         assert!(host("").matches(&t), "空字串符合沒有 tracker 的 torrent");
         assert!(!host("tracker.example.org").matches(&t));
 
-        t.trackers.push(tracker(
-            "udp://tracker.example.org:6969/announce",
-            TrackerState::Working,
-        ));
+        t.trackers.push(tracker("udp://tracker.example.org:6969/announce", TrackerState::Working));
         assert!(host("tracker.example.org").matches(&t));
         assert!(!host("other.example.org").matches(&t));
         assert!(!host("").matches(&t));
@@ -446,18 +387,12 @@ mod tests {
     #[test]
     fn announce_status_filter_without_host() {
         let mut t = snapshot("a", Downloading);
-        let st = |s| TorrentFilter {
-            announce_status: Some(s),
-            ..Default::default()
-        };
+        let st = |s| TorrentFilter { announce_status: Some(s), ..Default::default() };
 
         assert!(st(AnnounceStatus::NO_PROBLEM).matches(&t));
         assert!(!st(AnnounceStatus::HAS_TRACKER_ERROR).matches(&t));
 
-        t.trackers.push(tracker(
-            "http://a.example/announce",
-            TrackerState::TrackerError,
-        ));
+        t.trackers.push(tracker("http://a.example/announce", TrackerState::TrackerError));
         assert!(!st(AnnounceStatus::NO_PROBLEM).matches(&t));
         assert!(st(AnnounceStatus::HAS_TRACKER_ERROR).matches(&t));
         assert!(st(AnnounceStatus::HAS_TRACKER_ERROR | AnnounceStatus::HAS_WARNING).matches(&t));
@@ -467,18 +402,9 @@ mod tests {
     #[test]
     fn announce_status_filter_with_host() {
         let mut t = snapshot("a", Downloading);
-        t.trackers.push(tracker(
-            "http://good.example/announce",
-            TrackerState::Working,
-        ));
-        t.trackers.push(tracker(
-            "http://bad.example/announce",
-            TrackerState::Unreachable,
-        ));
-        t.trackers.push(tracker(
-            "http://new.example/announce",
-            TrackerState::NotContacted,
-        ));
+        t.trackers.push(tracker("http://good.example/announce", TrackerState::Working));
+        t.trackers.push(tracker("http://bad.example/announce", TrackerState::Unreachable));
+        t.trackers.push(tracker("http://new.example/announce", TrackerState::NotContacted));
         let mut warn = tracker("http://warn.example/announce", TrackerState::Working);
         warn.endpoints.push(TrackerEndpoint {
             name: "ep".into(),
@@ -488,21 +414,15 @@ mod tests {
         });
         t.trackers.push(warn);
 
-        let f = |h: &str, s| TorrentFilter {
-            tracker_host: Some(h.into()),
-            announce_status: Some(s),
-            ..Default::default()
-        };
+        let f =
+            |h: &str, s| TorrentFilter { tracker_host: Some(h.into()), announce_status: Some(s), ..Default::default() };
         assert!(f("good.example", AnnounceStatus::NO_PROBLEM).matches(&t));
         assert!(!f("good.example", AnnounceStatus::HAS_WARNING).matches(&t));
         assert!(f("warn.example", AnnounceStatus::HAS_WARNING).matches(&t));
         assert!(!f("warn.example", AnnounceStatus::NO_PROBLEM).matches(&t));
         assert!(f("bad.example", AnnounceStatus::HAS_OTHER_ERROR).matches(&t));
         assert!(!f("bad.example", AnnounceStatus::HAS_TRACKER_ERROR).matches(&t));
-        assert!(
-            !f("new.example", AnnounceStatus::NO_PROBLEM).matches(&t),
-            "尚未聯絡的不符合任何宣告狀態"
-        );
+        assert!(!f("new.example", AnnounceStatus::NO_PROBLEM).matches(&t), "尚未聯絡的不符合任何宣告狀態");
         // 「沒有 tracker」加上宣告狀態條件時一律不符合。
         let mut empty = snapshot("b", Downloading);
         empty.trackers.clear();
@@ -521,36 +441,16 @@ mod tests {
             ..Default::default()
         };
         assert!(f.matches(&t));
-        assert!(!TorrentFilter {
-            status: StatusFilter::Downloading,
-            ..f.clone()
-        }
-        .matches(&t));
-        assert!(!TorrentFilter {
-            tag: Some("other".into()),
-            ..f
-        }
-        .matches(&t));
+        assert!(!TorrentFilter { status: StatusFilter::Downloading, ..f.clone() }.matches(&t));
+        assert!(!TorrentFilter { tag: Some("other".into()), ..f }.matches(&t));
     }
 
     #[test]
     fn tracker_host_parsing() {
-        assert_eq!(
-            tracker_host_of("udp://tracker.example.org:6969/announce"),
-            "tracker.example.org"
-        );
-        assert_eq!(
-            tracker_host_of("https://Tracker.Example.org/announce?x=1"),
-            "tracker.example.org"
-        );
-        assert_eq!(
-            tracker_host_of("http://user:pw@host.example:80/a"),
-            "host.example"
-        );
-        assert_eq!(
-            tracker_host_of("udp://[2001:db8::1]:6969/announce"),
-            "2001:db8::1"
-        );
+        assert_eq!(tracker_host_of("udp://tracker.example.org:6969/announce"), "tracker.example.org");
+        assert_eq!(tracker_host_of("https://Tracker.Example.org/announce?x=1"), "tracker.example.org");
+        assert_eq!(tracker_host_of("http://user:pw@host.example:80/a"), "host.example");
+        assert_eq!(tracker_host_of("udp://[2001:db8::1]:6969/announce"), "2001:db8::1");
         assert_eq!(tracker_host_of("http://127.0.0.1/announce"), "127.0.0.1");
         // 解析不出主機時原樣回傳。
         assert_eq!(tracker_host_of("not a url"), "not a url");

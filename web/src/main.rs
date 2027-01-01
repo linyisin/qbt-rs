@@ -76,10 +76,7 @@ fn App() -> impl IntoView {
 fn Main() -> impl IntoView {
     let store = expect_context::<Store>();
     let dropping = RwSignal::new(false);
-    let has_files = |e: &web_sys::DragEvent| {
-        e.data_transfer()
-            .is_some_and(|d| d.types().includes(&"Files".into(), 0))
-    };
+    let has_files = |e: &web_sys::DragEvent| e.data_transfer().is_some_and(|d| d.types().includes(&"Files".into(), 0));
     let on_drop = move |e: web_sys::DragEvent| {
         if !has_files(&e) {
             return;
@@ -91,6 +88,7 @@ fn Main() -> impl IntoView {
         }
     };
     view! {
+        <h1 class="hidden">"qbt-rs"</h1>
         <a class="skip" href="#torrents">"跳到 torrent 列表"</a>
         <div
             class="app"
@@ -130,8 +128,6 @@ fn Main() -> impl IntoView {
 
 /// 事件的目標是輸入框之類的：快捷鍵不處理。
 pub fn is_typing(event: &web_sys::KeyboardEvent) -> bool {
-    let target = event
-        .target()
-        .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    let target = event.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
     target.is_some_and(|t| matches!(t.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"))
 }

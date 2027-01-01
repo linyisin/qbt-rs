@@ -1,0 +1,5 @@
+# qbt-rs: line width and compact style matching how the app was written before rustfmt was used
+# (keeps short struct literals, closures and if/else on one line). The rqbit submodule keeps
+# rustfmt's defaults, like upstream.
+max_width = 120
+use_small_heuristics = "Max"

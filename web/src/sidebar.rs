@@ -48,9 +48,7 @@ fn item<V: IntoView + 'static>(
 }
 
 fn matching(store: Store, filter: TorrentFilter) -> usize {
-    store
-        .torrents
-        .with(|t| t.values().filter(|t| filter.matches(t)).count())
+    store.torrents.with(|t| t.values().filter(|t| filter.matches(t)).count())
 }
 
 #[component]
@@ -58,60 +56,22 @@ pub fn Sidebar() -> impl IntoView {
     let store = expect_context::<Store>();
     let categories = Memo::new(move |_| store.labels.with(|l| l.categories.clone()));
     let tags = Memo::new(move |_| store.labels.with(|l| l.tags.clone()));
-    let hosts = Memo::new(move |_| {
-        store
-            .labels
-            .with(|l| l.trackers.keys().cloned().collect::<Vec<_>>())
-    });
+    let hosts = Memo::new(move |_| store.labels.with(|l| l.trackers.keys().cloned().collect::<Vec<_>>()));
 
     let by_category = move |label: String, category: Option<String>| {
         let (a, b, c) = (category.clone(), category.clone(), category);
-        let count = move || {
-            matching(
-                store,
-                TorrentFilter {
-                    category: b.clone(),
-                    ..Default::default()
-                },
-            )
-        };
-        item(
-            store,
-            icon(icons::FOLDER),
-            label,
-            move |f| f.category == a,
-            count,
-            move |f| f.category = c.clone(),
-        )
+        let count = move || matching(store, TorrentFilter { category: b.clone(), ..Default::default() });
+        item(store, icon(icons::FOLDER), label, move |f| f.category == a, count, move |f| f.category = c.clone())
     };
     let by_tag = move |label: String, tag: Option<String>| {
         let (a, b, c) = (tag.clone(), tag.clone(), tag);
-        let count = move || {
-            matching(
-                store,
-                TorrentFilter {
-                    tag: b.clone(),
-                    ..Default::default()
-                },
-            )
-        };
-        item(
-            store,
-            icon(icons::TAG),
-            label,
-            move |f| f.tag == a,
-            count,
-            move |f| f.tag = c.clone(),
-        )
+        let count = move || matching(store, TorrentFilter { tag: b.clone(), ..Default::default() });
+        item(store, icon(icons::TAG), label, move |f| f.tag == a, count, move |f| f.tag = c.clone())
     };
     // tracker 清單在另外的資料裡，用「編號在不在這個 tracker 的清單裡」篩選。
     let by_tracker = move |host: String| {
         let name = host.clone();
-        let ids = move || {
-            store
-                .labels
-                .with(|l| l.trackers.get(&name).cloned().unwrap_or_default())
-        };
+        let ids = move || store.labels.with(|l| l.trackers.get(&name).cloned().unwrap_or_default());
         let (a, b, c) = (ids.clone(), ids.clone(), ids);
         let chosen = move |f: &TorrentFilter| f.id_set.is_some() && f.id_set == Some(a());
         item(

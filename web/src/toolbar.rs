@@ -25,8 +25,7 @@ pub fn Toolbar() -> impl IntoView {
         }
     };
     let keys = window_event_listener(ev::keydown, move |e| {
-        let busy = store.dialog.with_untracked(Option::is_some)
-            || store.menu.with_untracked(Option::is_some);
+        let busy = store.dialog.with_untracked(Option::is_some) || store.menu.with_untracked(Option::is_some);
         if e.key() == "f" && (e.ctrl_key() || e.meta_key()) && !busy && !is_typing(&e) {
             if let Some(input) = search.get_untracked() {
                 e.prevent_default();
@@ -37,12 +36,7 @@ pub fn Toolbar() -> impl IntoView {
     on_cleanup(move || keys.remove());
     let more = move |e: web_sys::MouseEvent| {
         let at = event_target::<web_sys::Element>(&e);
-        let button = at
-            .closest("button")
-            .ok()
-            .flatten()
-            .unwrap_or(at)
-            .get_bounding_client_rect();
+        let button = at.closest("button").ok().flatten().unwrap_or(at).get_bounding_client_rect();
         store.menu.set(Some((button.left(), button.bottom() + 4.0)));
     };
     let logout = move |_| {

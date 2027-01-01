@@ -49,12 +49,7 @@ fn scale(bytes: u64, system: UnitSystem) -> (f64, usize) {
 }
 
 /// 依小數位數四捨五入後若進位到下一個單位（例如 1023.96 KiB → 1024.0 KiB），就升一級。
-fn normalize(
-    mut value: f64,
-    mut unit: usize,
-    precision: usize,
-    system: UnitSystem,
-) -> (f64, usize) {
+fn normalize(mut value: f64, mut unit: usize, precision: usize, system: UnitSystem) -> (f64, usize) {
     let factor = 10f64.powi(precision as i32);
     if (value * factor).round() / factor >= system.base() && unit < 6 {
         value /= system.base();
@@ -147,11 +142,7 @@ pub fn format_duration(seconds: u64) -> String {
 /// 進度（0.0–1.0）轉成百分比，小數一位、無條件捨去：
 /// 只有真的完成才會顯示 `100.0%`（99.99% 顯示 `99.9%`）。
 pub fn format_progress(progress: f64) -> String {
-    let p = if progress.is_finite() {
-        progress.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let p = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
     if p >= 1.0 {
         return "100.0%".to_string();
     }
@@ -207,13 +198,8 @@ mod tests {
 
     #[test]
     fn short_times() {
-        let shown: Vec<String> = [0, 999, 1_000, 12_400, 999_949, 999_950, 2_500_000]
-            .map(format_micros)
-            .into();
-        assert_eq!(
-            shown,
-            ["0 µs", "999 µs", "1.0 ms", "12.4 ms", "999.9 ms", "1.0 s", "2.5 s"]
-        );
+        let shown: Vec<String> = [0, 999, 1_000, 12_400, 999_949, 999_950, 2_500_000].map(format_micros).into();
+        assert_eq!(shown, ["0 µs", "999 µs", "1.0 ms", "12.4 ms", "999.9 ms", "1.0 s", "2.5 s"]);
     }
 
     #[test]

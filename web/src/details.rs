@@ -7,12 +7,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
-use qbt_core::format::{
-    format_count, format_duration, format_progress, format_size, format_speed, NO_DATA,
-};
-use qbt_core::model::{
-    Column, DownloadPriority, FileColumn, FileEntry, FileSort, PeerInfo, StatusGroup, TrackerState,
-};
+use qbt_core::format::{format_count, format_duration, format_progress, format_size, format_speed, NO_DATA};
+use qbt_core::model::{Column, DownloadPriority, FileColumn, FileEntry, FileSort, PeerInfo, StatusGroup, TrackerState};
 use qbt_core::web_api::{self, TrackerRow};
 
 use crate::api::{self, Failure};
@@ -92,18 +88,11 @@ pub fn Details() -> impl IntoView {
     let data = move |wanted: Tab| {
         Memo::new(move |_| {
             let hash = store.cursor.get()?;
-            answer.with(|a| {
-                a.as_ref()
-                    .filter(|(h, t, _)| *h == hash && *t == wanted)
-                    .map(|(_, _, v)| v.clone())
-            })
+            answer.with(|a| a.as_ref().filter(|(h, t, _)| *h == hash && *t == wanted).map(|(_, _, v)| v.clone()))
         })
     };
     let on_key = move |e: web_sys::KeyboardEvent| {
-        let at = TABS
-            .iter()
-            .position(|(t, ..)| *t == tab.get_untracked())
-            .unwrap_or(0);
+        let at = TABS.iter().position(|(t, ..)| *t == tab.get_untracked()).unwrap_or(0);
         let next = match e.key().as_str() {
             "ArrowRight" => (at + 1) % TABS.len(),
             "ArrowLeft" => (at + TABS.len() - 1) % TABS.len(),
@@ -170,40 +159,24 @@ fn General(data: Data) -> impl IntoView {
     let row = Memo::new(move |_| store.current());
     let number = move |name: &'static str| data.with(|d| d.as_ref().and_then(|d| d[name].as_f64()));
     let text = move |name: &'static str| {
-        let text = data.with(|d| {
-            d.as_ref()
-                .and_then(|d| d[name].as_str().map(str::to_string))
-        });
-        text.filter(|t| !t.is_empty())
-            .unwrap_or_else(|| NO_DATA.into())
+        let text = data.with(|d| d.as_ref().and_then(|d| d[name].as_str().map(str::to_string)));
+        text.filter(|t| !t.is_empty()).unwrap_or_else(|| NO_DATA.into())
     };
     let positive = move |name| number(name).filter(|n| *n >= 0.0).map(|n| n as u64);
     // 和列表一樣的內容就用列表的欄位。
     let column = move |c: Column| {
-        pair(c.title(), move || {
-            row.with(|t| t.as_ref().map(|t| c.display(t, UNITS)))
-                .unwrap_or_default()
-        })
+        pair(c.title(), move || row.with(|t| t.as_ref().map(|t| c.display(t, UNITS))).unwrap_or_default())
     };
     let session = move |all: fn(&Row) -> u64, now: fn(&Row) -> u64| {
         row.with(|t| {
-            t.as_ref().map(|t| {
-                format!(
-                    "{}（本次 {}）",
-                    format_size(Some(all(t)), UNITS),
-                    format_size(Some(now(t)), UNITS)
-                )
-            })
+            t.as_ref()
+                .map(|t| format!("{}（本次 {}）", format_size(Some(all(t)), UNITS), format_size(Some(now(t)), UNITS)))
         })
         .unwrap_or_default()
     };
     let rate = move |now: fn(&Row) -> u64, average: &'static str| {
         let now = row.with(|t| t.as_ref().map(now));
-        format!(
-            "{}（平均 {}）",
-            format_speed(now, UNITS),
-            format_speed(positive(average), UNITS)
-        )
+        format!("{}（平均 {}）", format_speed(now, UNITS), format_speed(positive(average), UNITS))
     };
     let tone = move || row.with(|t| t.as_ref().map_or("", |t| StatusGroup::of(t.state).name()));
     let progress = move || row.with(|t| t.as_ref().map_or(0.0, |t| t.progress));
@@ -269,17 +242,8 @@ fn list<T: Clone + PartialEq + Send + Sync + 'static, V: IntoView + 'static>(
     empty: &'static str,
     cells: impl Fn(String, Memo<Option<T>>) -> V + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let map = Memo::new(move |_| {
-        rows.with(|r| r.iter().flatten().cloned().collect::<HashMap<String, T>>())
-    });
-    let keys = Memo::new(move |_| {
-        rows.with(|r| {
-            r.iter()
-                .flatten()
-                .map(|(k, _)| k.clone())
-                .collect::<Vec<_>>()
-        })
-    });
+    let map = Memo::new(move |_| rows.with(|r| r.iter().flatten().cloned().collect::<HashMap<String, T>>()));
+    let keys = Memo::new(move |_| rows.with(|r| r.iter().flatten().map(|(k, _)| k.clone()).collect::<Vec<_>>()));
     view! {
         <table>
             <caption class="hidden">{label}</caption>
@@ -392,9 +356,8 @@ fn Peers(data: Data) -> impl IntoView {
         data.with(|d| {
             let d = d.as_ref()?;
             let peers = d["peers"].as_object().into_iter().flatten();
-            let peers = peers.filter_map(|(address, fields)| {
-                Some((address.clone(), web_api::peer(fields.as_object()?)))
-            });
+            let peers =
+                peers.filter_map(|(address, fields)| Some((address.clone(), web_api::peer(fields.as_object()?))));
             Some(peers.collect::<Vec<_>>())
         })
     });
@@ -446,11 +409,7 @@ fn Http(data: Data) -> impl IntoView {
     let store = expect_context::<Store>();
     let rows = Memo::new(move |_| {
         data.with(|d| {
-            let urls = d
-                .as_ref()?
-                .as_array()?
-                .iter()
-                .filter_map(|s| s["url"].as_str().map(str::to_string));
+            let urls = d.as_ref()?.as_array()?.iter().filter_map(|s| s["url"].as_str().map(str::to_string));
             Some(urls.map(|u| (u.clone(), u)).collect::<Vec<_>>())
         })
     });
@@ -480,24 +439,14 @@ fn Content(data: Data) -> impl IntoView {
     let rows = Memo::new(move |_| {
         let mut files = data.with(|d| d.as_ref().map(web_api::files))?;
         sort.get().sort(&mut files);
-        Some(
-            files
-                .into_iter()
-                .map(|f| (f.index.to_string(), f))
-                .collect::<Vec<_>>(),
-        )
+        Some(files.into_iter().map(|f| (f.index.to_string(), f)).collect::<Vec<_>>())
     });
     let cells = move |index: String, row: Memo<Option<FileEntry>>| {
-        let priority = Memo::new(move |_| {
-            row.with(|f| f.as_ref().map(|f| web_api::priority_code(f.priority)))
-        });
+        let priority = Memo::new(move |_| row.with(|f| f.as_ref().map(|f| web_api::priority_code(f.priority))));
         let name = row.with_untracked(|f| f.as_ref().map(|f| f.path.clone()).unwrap_or_default());
         let change = move |e| {
-            let params = vec![
-                ("hash", current_hash(store)),
-                ("id", index.clone()),
-                ("priority", dialogs::selected_value(&e)),
-            ];
+            let params =
+                vec![("hash", current_hash(store)), ("id", index.clone()), ("priority", dialogs::selected_value(&e))];
             store.run("torrents/filePrio", params);
         };
         view! {
@@ -546,12 +495,7 @@ fn Content(data: Data) -> impl IntoView {
 #[component]
 fn Speed() -> impl IntoView {
     let store = expect_context::<Store>();
-    let most = move || {
-        store
-            .history
-            .with(|h| h.iter().map(|(d, u)| *d.max(u)).max().unwrap_or(0))
-            .max(1024)
-    };
+    let most = move || store.history.with(|h| h.iter().map(|(d, u)| *d.max(u)).max().unwrap_or(0)).max(1024);
     let line = move |of: fn(&(u64, u64)) -> u64| {
         let top = most() as f64 * 1.1;
         store.history.with(|h| {
@@ -563,11 +507,7 @@ fn Speed() -> impl IntoView {
                 .join(" ")
         })
     };
-    let now = move |of: fn(&(u64, u64)) -> u64| {
-        store
-            .history
-            .with(|h| format_speed(h.back().map(of), UNITS))
-    };
+    let now = move |of: fn(&(u64, u64)) -> u64| store.history.with(|h| format_speed(h.back().map(of), UNITS));
     let summary = move || format!("速度圖：現在下載 {}，上傳 {}", now(|p| p.0), now(|p| p.1));
     view! {
         <p class="legend">

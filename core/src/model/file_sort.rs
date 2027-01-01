@@ -95,10 +95,9 @@ impl FileRow for FileEntry {
             FileColumn::Priority => (self.priority as i32).cmp(&(other.priority as i32)),
             FileColumn::Remaining => self.remaining.cmp(&other.remaining),
             // 沒有資料的當成最小。
-            FileColumn::Availability => self
-                .availability
-                .unwrap_or(-1.0)
-                .total_cmp(&other.availability.unwrap_or(-1.0)),
+            FileColumn::Availability => {
+                self.availability.unwrap_or(-1.0).total_cmp(&other.availability.unwrap_or(-1.0))
+            }
         }
     }
 }
@@ -113,20 +112,14 @@ pub struct FileSort {
 impl Default for FileSort {
     /// 同 qBittorrent：依名稱遞增。
     fn default() -> Self {
-        FileSort {
-            column: FileColumn::Name,
-            descending: false,
-        }
+        FileSort { column: FileColumn::Name, descending: false }
     }
 }
 
 impl FileSort {
     /// 點擊表頭：同一欄就反轉方向，換欄從遞增開始。
     pub fn toggled(self, column: FileColumn) -> FileSort {
-        FileSort {
-            column,
-            descending: column == self.column && !self.descending,
-        }
+        FileSort { column, descending: column == self.column && !self.descending }
     }
 
     /// 排序；相同的再依名稱、最後依檔案編號，所以每次更新的順序都固定。
@@ -137,14 +130,8 @@ impl FileSort {
                 FileColumn::Size => a.size().cmp(&b.size()),
                 other => a.compare_other(b, other),
             };
-            let by_column = if self.descending {
-                by_column.reverse()
-            } else {
-                by_column
-            };
-            by_column
-                .then_with(|| compare_paths(a.path(), b.path()))
-                .then_with(|| a.index().cmp(&b.index()))
+            let by_column = if self.descending { by_column.reverse() } else { by_column };
+            by_column.then_with(|| compare_paths(a.path(), b.path())).then_with(|| a.index().cmp(&b.index()))
         });
     }
 }
@@ -178,11 +165,7 @@ mod tests {
         files
             .iter()
             .enumerate()
-            .map(|(index, (path, size))| PreviewFile {
-                index,
-                path: path.to_string(),
-                size: *size,
-            })
+            .map(|(index, (path, size))| PreviewFile { index, path: path.to_string(), size: *size })
             .collect()
     }
 
@@ -216,9 +199,7 @@ mod tests {
         ];
         FileSort::default().sort(&mut files);
         assert_eq!(paths(&files), ascending);
-        FileSort::default()
-            .toggled(FileColumn::Name)
-            .sort(&mut files);
+        FileSort::default().toggled(FileColumn::Name).sort(&mut files);
         assert!(paths(&files).into_iter().rev().eq(ascending));
     }
 
@@ -229,28 +210,15 @@ mod tests {
         by_size.sort(&mut files);
         assert_eq!(paths(&files), ["d", "a", "c", "b"]);
         by_size.toggled(FileColumn::Size).sort(&mut files);
-        assert_eq!(
-            paths(&files),
-            ["b", "a", "c", "d"],
-            "由大到小時，一樣大的還是依名稱"
-        );
+        assert_eq!(paths(&files), ["b", "a", "c", "d"], "由大到小時，一樣大的還是依名稱");
     }
 
     #[test]
     fn clicking_headers() {
         let sort = FileSort::default().toggled(FileColumn::Size);
-        assert_eq!(
-            sort,
-            FileSort {
-                column: FileColumn::Size,
-                descending: false
-            }
-        );
+        assert_eq!(sort, FileSort { column: FileColumn::Size, descending: false });
         assert!(sort.toggled(FileColumn::Size).descending);
-        assert_eq!(
-            sort.toggled(FileColumn::Size).toggled(FileColumn::Name),
-            FileSort::default()
-        );
+        assert_eq!(sort.toggled(FileColumn::Size).toggled(FileColumn::Name), FileSort::default());
     }
 
     #[test]
@@ -275,11 +243,7 @@ mod tests {
             (FileColumn::Remaining, ["c", "a", "b"]),
             (FileColumn::Availability, ["b", "a", "c"]),
         ] {
-            FileSort {
-                column,
-                descending: false,
-            }
-            .sort(&mut files);
+            FileSort { column, descending: false }.sort(&mut files);
             assert_eq!(paths(&files), expected, "{column:?}");
         }
     }

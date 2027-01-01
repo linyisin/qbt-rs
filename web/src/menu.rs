@@ -29,15 +29,9 @@ fn flag(name: &'static str, on: bool) -> Vec<(&'static str, String)> {
 }
 
 const ENTRIES: &[Entry] = &[
-    Item("開始", icons::PLAY, |s| {
-        s.run_selected("torrents/start", vec![])
-    }),
-    Item("強制開始", icons::ZAP, |s| {
-        s.run_selected("torrents/setForceStart", flag("value", true))
-    }),
-    Item("停止", icons::PAUSE, |s| {
-        s.run_selected("torrents/stop", vec![])
-    }),
+    Item("開始", icons::PLAY, |s| s.run_selected("torrents/start", vec![])),
+    Item("強制開始", icons::ZAP, |s| s.run_selected("torrents/setForceStart", flag("value", true))),
+    Item("停止", icons::PAUSE, |s| s.run_selected("torrents/stop", vec![])),
     Item("移除…", icons::TRASH, dialogs::remove),
     Line,
     One("重新命名…", rename),
@@ -50,59 +44,27 @@ const ENTRIES: &[Entry] = &[
         |s, on| s.run_selected("torrents/setAutoManagement", flag("enable", on)),
     ),
     Line,
-    Item("限制下載速率…", icons::ARROW_DOWN, |s| {
-        dialogs::torrent_limit(s, false)
-    }),
-    Item("限制上傳速率…", icons::ARROW_UP, |s| {
-        dialogs::torrent_limit(s, true)
-    }),
-    Check(
-        "依順序下載",
-        |t| t.sequential,
-        |s, _| s.run_selected("torrents/toggleSequentialDownload", vec![]),
-    ),
+    Item("限制下載速率…", icons::ARROW_DOWN, |s| dialogs::torrent_limit(s, false)),
+    Item("限制上傳速率…", icons::ARROW_UP, |s| dialogs::torrent_limit(s, true)),
+    Check("依順序下載", |t| t.sequential, |s, _| s.run_selected("torrents/toggleSequentialDownload", vec![])),
     Check(
         "先下載第一和最後一塊",
         |t| t.first_last_piece,
         |s, _| s.run_selected("torrents/toggleFirstLastPiecePrio", vec![]),
     ),
-    Check(
-        "超級做種模式",
-        |t| t.super_seeding,
-        |s, on| s.run_selected("torrents/setSuperSeeding", flag("value", on)),
-    ),
+    Check("超級做種模式", |t| t.super_seeding, |s, on| s.run_selected("torrents/setSuperSeeding", flag("value", on))),
     Line,
-    Item("強制重新檢查", icons::REFRESH, |s| {
-        s.run_selected("torrents/recheck", vec![])
-    }),
-    Item("強制重新宣告", icons::TRACKER, |s| {
-        s.run_selected("torrents/reannounce", vec![])
-    }),
+    Item("強制重新檢查", icons::REFRESH, |s| s.run_selected("torrents/recheck", vec![])),
+    Item("強制重新宣告", icons::TRACKER, |s| s.run_selected("torrents/reannounce", vec![])),
     Line,
-    Item("移到佇列頂端", "", |s| {
-        s.run_selected("torrents/topPrio", vec![])
-    }),
-    Item("佇列上移", "", |s| {
-        s.run_selected("torrents/increasePrio", vec![])
-    }),
-    Item("佇列下移", "", |s| {
-        s.run_selected("torrents/decreasePrio", vec![])
-    }),
-    Item("移到佇列底端", "", |s| {
-        s.run_selected("torrents/bottomPrio", vec![])
-    }),
+    Item("移到佇列頂端", "", |s| s.run_selected("torrents/topPrio", vec![])),
+    Item("佇列上移", "", |s| s.run_selected("torrents/increasePrio", vec![])),
+    Item("佇列下移", "", |s| s.run_selected("torrents/decreasePrio", vec![])),
+    Item("移到佇列底端", "", |s| s.run_selected("torrents/bottomPrio", vec![])),
     Line,
-    Item("複製名稱", "", |s| {
-        copy(s, "名稱", |_, t| t.name.clone())
-    }),
-    Item("複製磁力連結", "", |s| {
-        copy(s, "磁力連結", |s, t| {
-            s.field(t.id.as_str(), "magnet_uri")
-        })
-    }),
-    Item("複製資訊雜湊值", "", |s| {
-        copy(s, "資訊雜湊值", |_, t| t.id.0.clone())
-    }),
+    Item("複製名稱", "", |s| copy(s, "名稱", |_, t| t.name.clone())),
+    Item("複製磁力連結", "", |s| copy(s, "磁力連結", |s, t| s.field(t.id.as_str(), "magnet_uri"))),
+    Item("複製資訊雜湊值", "", |s| copy(s, "資訊雜湊值", |_, t| t.id.0.clone())),
     Item("匯出 .torrent", "", export),
 ];
 
@@ -113,11 +75,7 @@ pub fn rename(store: Store) {
 }
 
 fn copy(store: Store, what: &'static str, text: fn(Store, &Row) -> String) {
-    let text: Vec<String> = store
-        .selected_rows()
-        .iter()
-        .map(|t| text(store, t))
-        .collect();
+    let text: Vec<String> = store.selected_rows().iter().map(|t| text(store, t)).collect();
     let text = text.join("\n");
     // 剪貼簿只有 https 或本機的網頁能用；其他的顯示出來讓使用者自己複製。
     if !window().is_secure_context() {
@@ -137,10 +95,7 @@ fn export(store: Store) {
         let Ok(link) = document().create_element("a") else {
             return;
         };
-        let _ = link.set_attribute(
-            "href",
-            &format!("api/v2/torrents/export?hash={}", t.id.as_str()),
-        );
+        let _ = link.set_attribute("href", &format!("api/v2/torrents/export?hash={}", t.id.as_str()));
         let _ = link.set_attribute("download", "");
         link.unchecked_into::<web_sys::HtmlElement>().click();
     }
@@ -158,33 +113,17 @@ fn Open(x: f64, y: f64) -> impl IntoView {
     let list = NodeRef::<html::Div>::new();
     let place = RwSignal::new((x, y));
     let items = move || {
-        let found = list
-            .get_untracked()?
-            .query_selector_all("button:enabled")
-            .ok()?;
-        let items = (0..found.length())
-            .filter_map(|i| found.get(i)?.dyn_into::<web_sys::HtmlElement>().ok());
+        let found = list.get_untracked()?.query_selector_all("button:enabled").ok()?;
+        let items = (0..found.length()).filter_map(|i| found.get(i)?.dyn_into::<web_sys::HtmlElement>().ok());
         Some(items.collect::<Vec<_>>())
     };
     // 放得下的位置，焦點移到第一項。
     Effect::new(move |_| {
         let Some(menu) = list.get() else { return };
         let size = menu.get_bounding_client_rect();
-        let limit = |value: Result<JsValue, _>| {
-            value
-                .ok()
-                .and_then(|v: JsValue| v.as_f64())
-                .unwrap_or(600.0)
-                - 8.0
-        };
-        let (right, bottom) = (
-            limit(window().inner_width()),
-            limit(window().inner_height()),
-        );
-        place.set((
-            x.min(right - size.width()).max(8.0),
-            y.min(bottom - size.height()).max(8.0),
-        ));
+        let limit = |value: Result<JsValue, _>| value.ok().and_then(|v: JsValue| v.as_f64()).unwrap_or(600.0) - 8.0;
+        let (right, bottom) = (limit(window().inner_width()), limit(window().inner_height()));
+        place.set((x.min(right - size.width()).max(8.0), y.min(bottom - size.height()).max(8.0)));
         if let Some(first) = items().and_then(|i| i.into_iter().next()) {
             let _ = first.focus();
         }
@@ -198,10 +137,7 @@ fn Open(x: f64, y: f64) -> impl IntoView {
             return;
         };
         let focused = document().active_element();
-        let now = items
-            .iter()
-            .position(|i| focused.as_ref() == Some(i.as_ref()))
-            .unwrap_or(0);
+        let now = items.iter().position(|i| focused.as_ref() == Some(i.as_ref())).unwrap_or(0);
         let next = match e.key().as_str() {
             "ArrowDown" => (now + 1) % items.len(),
             "ArrowUp" => (now + items.len() - 1) % items.len(),
@@ -231,7 +167,8 @@ fn Open(x: f64, y: f64) -> impl IntoView {
                 <button role="menuitem" tabindex="-1" disabled=off on:click=move |_| { close(); run(store) }>
                     {icon("")}{*label}
                 </button>
-            }.into_any()
+            }
+            .into_any()
         }
         Check(label, is_on, toggle) => {
             let (on, toggle) = (!rows.is_empty() && rows.iter().all(is_on), *toggle);

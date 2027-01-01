@@ -83,17 +83,11 @@ impl ScheduleDays {
     }
 
     pub fn to_code(self) -> u8 {
-        ScheduleDays::ALL
-            .iter()
-            .position(|d| *d == self)
-            .unwrap_or(0) as u8
+        ScheduleDays::ALL.iter().position(|d| *d == self).unwrap_or(0) as u8
     }
 
     pub fn from_code(code: u8) -> Self {
-        ScheduleDays::ALL
-            .get(code as usize)
-            .copied()
-            .unwrap_or_default()
+        ScheduleDays::ALL.get(code as usize).copied().unwrap_or_default()
     }
 
     /// `weekday`：1 是星期一……7 是星期日（同 Qt 的 dayOfWeek）。
@@ -153,12 +147,7 @@ impl SpeedSchedule {
     /// 排程開著時每次檢查：進出時段才回傳要切換成的狀態（`last` 是上次看到的；`None` 表示剛開啟
     /// 排程，同 qBittorrent `BandwidthScheduler::start` 馬上依目前的時段設定一次）。中間手動切換的
     /// 替代速率會保留到下一次進出時段。
-    pub fn transition(
-        &self,
-        last: &mut Option<bool>,
-        today: NaiveDate,
-        now: NaiveTime,
-    ) -> Option<bool> {
+    pub fn transition(&self, last: &mut Option<bool>, today: NaiveDate, now: NaiveTime) -> Option<bool> {
         let active = self.is_active(today, now);
         if *last == Some(active) {
             return None;
@@ -202,38 +191,22 @@ mod tests {
 
     #[test]
     fn days() {
-        let weekend = SpeedSchedule {
-            days: ScheduleDays::Weekend,
-            ..Default::default()
-        };
+        let weekend = SpeedSchedule { days: ScheduleDays::Weekend, ..Default::default() };
         let saturday = monday() + Duration::days(5);
         assert!(!weekend.is_active(monday(), t(12, 0)));
         assert!(weekend.is_active(saturday, t(12, 0)));
-        let tuesday = SpeedSchedule {
-            days: ScheduleDays::Tuesday,
-            ..Default::default()
-        };
+        let tuesday = SpeedSchedule { days: ScheduleDays::Tuesday, ..Default::default() };
         assert!(tuesday.is_active(monday() + Duration::days(1), t(12, 0)));
         assert!(!tuesday.is_active(monday(), t(12, 0)));
-        let weekday = SpeedSchedule {
-            days: ScheduleDays::Weekday,
-            ..Default::default()
-        };
-        assert!(
-            weekday.is_active(monday() + Duration::days(4), t(12, 0)),
-            "星期五"
-        );
+        let weekday = SpeedSchedule { days: ScheduleDays::Weekday, ..Default::default() };
+        assert!(weekday.is_active(monday() + Duration::days(4), t(12, 0)), "星期五");
         assert!(!weekday.is_active(saturday, t(12, 0)));
     }
 
     #[test]
     fn overnight_belongs_to_the_starting_day() {
         // 星期五 22:00～隔天 06:00。
-        let s = SpeedSchedule {
-            start: t(22, 0),
-            end: t(6, 0),
-            days: ScheduleDays::Friday,
-        };
+        let s = SpeedSchedule { start: t(22, 0), end: t(6, 0), days: ScheduleDays::Friday };
         let friday = monday() + Duration::days(4);
         let saturday = friday + Duration::days(1);
         assert!(s.is_active(friday, t(23, 0)));
@@ -246,27 +219,11 @@ mod tests {
     fn switches_only_on_entering_or_leaving() {
         let s = SpeedSchedule::default();
         let mut last = None;
-        assert_eq!(
-            s.transition(&mut last, monday(), t(7, 0)),
-            Some(false),
-            "剛開啟：照目前的時段"
-        );
+        assert_eq!(s.transition(&mut last, monday(), t(7, 0)), Some(false), "剛開啟：照目前的時段");
         assert_eq!(s.transition(&mut last, monday(), t(7, 30)), None);
-        assert_eq!(
-            s.transition(&mut last, monday(), t(8, 0)),
-            Some(true),
-            "進入時段"
-        );
-        assert_eq!(
-            s.transition(&mut last, monday(), t(12, 0)),
-            None,
-            "中間不動（手動切換的保留）"
-        );
-        assert_eq!(
-            s.transition(&mut last, monday(), t(20, 1)),
-            Some(false),
-            "離開時段"
-        );
+        assert_eq!(s.transition(&mut last, monday(), t(8, 0)), Some(true), "進入時段");
+        assert_eq!(s.transition(&mut last, monday(), t(12, 0)), None, "中間不動（手動切換的保留）");
+        assert_eq!(s.transition(&mut last, monday(), t(20, 1)), Some(false), "離開時段");
     }
 
     #[test]

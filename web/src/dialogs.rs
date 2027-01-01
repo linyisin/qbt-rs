@@ -55,21 +55,8 @@ enum Kind {
     Number,
 }
 
-fn ask(
-    title: &'static str,
-    label: &'static str,
-    value: String,
-    run: impl Fn(String) + Send + Sync + 'static,
-) -> Input {
-    Input {
-        title,
-        label,
-        value,
-        hint: "",
-        kind: Kind::Line,
-        choices: Vec::new(),
-        run: Callback::new(run),
-    }
+fn ask(title: &'static str, label: &'static str, value: String, run: impl Fn(String) + Send + Sync + 'static) -> Input {
+    Input { title, label, value, hint: "", kind: Kind::Line, choices: Vec::new(), run: Callback::new(run) }
 }
 
 fn open(store: Store, input: Input) {
@@ -109,22 +96,10 @@ pub fn remove(store: Store) {
     };
     let hashes = store.hashes();
     let run = Callback::new(move |files: bool| {
-        store.run(
-            "torrents/delete",
-            vec![
-                ("hashes", hashes.clone()),
-                ("deleteFiles", files.to_string()),
-            ],
-        );
+        store.run("torrents/delete", vec![("hashes", hashes.clone()), ("deleteFiles", files.to_string())]);
     });
     let check = Some("同時刪除已下載的檔案（無法復原）");
-    store.dialog.set(Some(Dialog::Confirm {
-        title: "移除 torrent",
-        text,
-        button: "移除",
-        check,
-        run,
-    }));
+    store.dialog.set(Some(Dialog::Confirm { title: "移除 torrent", text, button: "移除", check, run }));
 }
 
 pub fn rename(store: Store, row: &Row) {
@@ -132,10 +107,7 @@ pub fn rename(store: Store, row: &Row) {
     open(
         store,
         ask("重新命名", "名稱", row.name.clone(), move |name| {
-            store.run(
-                "torrents/rename",
-                vec![("hash", hash.clone()), ("name", name)],
-            );
+            store.run("torrents/rename", vec![("hash", hash.clone()), ("name", name)]);
         }),
     );
 }
@@ -154,46 +126,26 @@ pub fn category(store: Store) {
     let choices = store.labels.with_untracked(|l| l.categories.clone());
     let input = ask("分類", "分類名稱", value, move |name| {
         let name = name.trim().to_string();
-        let known = name.is_empty()
-            || store
-                .labels
-                .with_untracked(|l| l.categories.contains(&name));
+        let known = name.is_empty() || store.labels.with_untracked(|l| l.categories.contains(&name));
         spawn_local(async move {
             // 新的要先建立。
             if !known {
-                if let Err(failure) =
-                    api::post("torrents/createCategory", &[("category", &name)]).await
-                {
+                if let Err(failure) = api::post("torrents/createCategory", &[("category", &name)]).await {
                     return store.fail(failure);
                 }
             }
             store.run_selected("torrents/setCategory", vec![("category", name)]);
         });
     });
-    open(
-        store,
-        Input {
-            hint: "留空是不分類；沒有的名稱會自動建立",
-            choices,
-            ..input
-        },
-    );
+    open(store, Input { hint: "留空是不分類；沒有的名稱會自動建立", choices, ..input });
 }
 
 pub fn tags(store: Store) {
-    let value = common(&store.selected_rows(), |t| {
-        t.tags.iter().cloned().collect::<Vec<_>>().join(", ")
-    });
+    let value = common(&store.selected_rows(), |t| t.tags.iter().cloned().collect::<Vec<_>>().join(", "));
     let input = ask("標籤", "標籤", value, move |tags| {
         store.run_selected("torrents/setTags", vec![("tags", tags)]);
     });
-    open(
-        store,
-        Input {
-            hint: "用逗號分開；會取代選取的 torrent 原本的標籤",
-            ..input
-        },
-    );
+    open(store, Input { hint: "用逗號分開；會取代選取的 torrent 原本的標籤", ..input });
 }
 
 pub fn new_category(store: Store) {
@@ -218,18 +170,9 @@ pub fn remove_category(store: Store, name: String) {
     let text = format!("要移除分類「{name}」嗎？子分類會一起移除，torrent 不會被移除");
     let run = Callback::new(move |_| {
         store.filter.update(|f| f.category = None);
-        store.run(
-            "torrents/removeCategories",
-            vec![("categories", name.clone())],
-        );
+        store.run("torrents/removeCategories", vec![("categories", name.clone())]);
     });
-    store.dialog.set(Some(Dialog::Confirm {
-        title: "移除分類",
-        text,
-        button: "移除",
-        check: None,
-        run,
-    }));
+    store.dialog.set(Some(Dialog::Confirm { title: "移除分類", text, button: "移除", check: None, run }));
 }
 
 pub fn remove_tag(store: Store, name: String) {
@@ -238,34 +181,16 @@ pub fn remove_tag(store: Store, name: String) {
         store.filter.update(|f| f.tag = None);
         store.run("torrents/deleteTags", vec![("tags", name.clone())]);
     });
-    store.dialog.set(Some(Dialog::Confirm {
-        title: "移除標籤",
-        text,
-        button: "移除",
-        check: None,
-        run,
-    }));
+    store.dialog.set(Some(Dialog::Confirm { title: "移除標籤", text, button: "移除", check: None, run }));
 }
 
-fn limit(
-    store: Store,
-    title: &'static str,
-    value: u64,
-    run: impl Fn(String) + Send + Sync + 'static,
-) {
+fn limit(store: Store, title: &'static str, value: u64, run: impl Fn(String) + Send + Sync + 'static) {
     let kib = if value > 0 { value.div_ceil(1024) } else { 0 };
     let input = ask(title, "KiB/s", kib.to_string(), move |text| {
         let kib: u64 = text.trim().parse().unwrap_or(0);
         run(kib.saturating_mul(1024).to_string());
     });
-    open(
-        store,
-        Input {
-            hint: "0 是不限制",
-            kind: Kind::Number,
-            ..input
-        },
-    );
+    open(store, Input { hint: "0 是不限制", kind: Kind::Number, ..input });
 }
 
 pub fn torrent_limit(store: Store, upload: bool) {
@@ -273,17 +198,8 @@ pub fn torrent_limit(store: Store, upload: bool) {
         true => ("限制上傳速率", "torrents/setUploadLimit"),
         false => ("限制下載速率", "torrents/setDownloadLimit"),
     };
-    let value = common(&store.selected_rows(), |t| {
-        if upload {
-            t.upload_limit
-        } else {
-            t.download_limit
-        }
-        .to_string()
-    });
-    limit(store, title, value.parse().unwrap_or(0), move |bytes| {
-        store.run_selected(path, vec![("limit", bytes)])
-    });
+    let value = common(&store.selected_rows(), |t| if upload { t.upload_limit } else { t.download_limit }.to_string());
+    limit(store, title, value.parse().unwrap_or(0), move |bytes| store.run_selected(path, vec![("limit", bytes)]));
 }
 
 pub fn global_limit(store: Store, upload: bool) {
@@ -291,16 +207,8 @@ pub fn global_limit(store: Store, upload: bool) {
         true => ("全域上傳速率限制", "transfer/setUploadLimit"),
         false => ("全域下載速率限制", "transfer/setDownloadLimit"),
     };
-    let value = store.server.with_untracked(|s| {
-        if upload {
-            s.upload_limit
-        } else {
-            s.download_limit
-        }
-    });
-    limit(store, title, value, move |bytes| {
-        store.run(path, vec![("limit", bytes)])
-    });
+    let value = store.server.with_untracked(|s| if upload { s.upload_limit } else { s.download_limit });
+    limit(store, title, value, move |bytes| store.run(path, vec![("limit", bytes)]));
 }
 
 /// 詳細面板的「新增…」：一行一個。`separator` 是 API 用的分隔。
@@ -320,14 +228,7 @@ pub fn add_lines(
         };
         store.run(path, vec![(hash_name, hash.clone()), (name, text)]);
     });
-    open(
-        store,
-        Input {
-            hint,
-            kind: Kind::Lines,
-            ..input
-        },
-    );
+    open(store, Input { hint, kind: Kind::Lines, ..input });
 }
 
 #[component]
@@ -343,7 +244,8 @@ pub fn Dialogs() -> impl IntoView {
                     <p class="hint">"瀏覽器不讓這個網頁使用剪貼簿，請自己選取後複製"</p>
                     <footer><button type="submit">"關閉"</button></footer>
                 </Modal>
-            }.into_any(),
+            }
+            .into_any(),
             Dialog::Input(input) => view! { <Ask input/> }.into_any(),
             Dialog::Confirm { title, text, button, check, run } => {
                 let checked = NodeRef::<html::Input>::new();
@@ -359,7 +261,8 @@ pub fn Dialogs() -> impl IntoView {
                             <button class="danger" type="submit">{button}</button>
                         </footer>
                     </Modal>
-                }.into_any()
+                }
+                .into_any()
             }
         })
     }
@@ -367,11 +270,7 @@ pub fn Dialogs() -> impl IntoView {
 
 /// 對話框的外框。送出表單時先關閉再執行 `on_submit`。
 #[component]
-fn Modal(
-    title: &'static str,
-    #[prop(optional)] on_submit: Option<Callback<()>>,
-    children: Children,
-) -> impl IntoView {
+fn Modal(title: &'static str, #[prop(optional)] on_submit: Option<Callback<()>>, children: Children) -> impl IntoView {
     let store = expect_context::<Store>();
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move |_| {
@@ -399,15 +298,7 @@ fn Modal(
 #[component]
 fn Ask(input: Input) -> impl IntoView {
     let store = expect_context::<Store>();
-    let Input {
-        title,
-        label,
-        value,
-        hint,
-        kind,
-        choices,
-        run,
-    } = input;
+    let Input { title, label, value, hint, kind, choices, run } = input;
     let text = RwSignal::new(value);
     let changed = move |e| text.set(event_target_value(&e));
     let field = match kind {
@@ -440,11 +331,7 @@ fn Ask(input: Input) -> impl IntoView {
 fn ColumnList() -> impl IntoView {
     let store = expect_context::<Store>();
     let item = move |column: Column| {
-        let shown = move || {
-            store
-                .columns
-                .with(|c| c.0.iter().any(|(c, _)| *c == column))
-        };
+        let shown = move || store.columns.with(|c| c.0.iter().any(|(c, _)| *c == column));
         view! {
             <label class="check">
                 <input
@@ -483,21 +370,13 @@ fn Add() -> impl IntoView {
     };
     let submit = move |e: web_sys::SubmitEvent| {
         e.prevent_default();
-        let Some(data) = form
-            .get_untracked()
-            .and_then(|f| web_sys::FormData::new_with_form(&f).ok())
-        else {
+        let Some(data) = form.get_untracked().and_then(|f| web_sys::FormData::new_with_form(&f).ok()) else {
             return;
         };
         if busy.get_untracked() {
             return;
         }
-        let no_links = data
-            .get("urls")
-            .as_string()
-            .unwrap_or_default()
-            .trim()
-            .is_empty();
+        let no_links = data.get("urls").as_string().unwrap_or_default().trim().is_empty();
         if no_links && files.with_value(Vec::is_empty) {
             return error.set("請選擇 .torrent 檔，或貼上連結".into());
         }
@@ -570,18 +449,10 @@ fn Add() -> impl IntoView {
 }
 
 fn names(files: &[web_sys::File]) -> String {
-    files
-        .iter()
-        .map(web_sys::File::name)
-        .collect::<Vec<_>>()
-        .join("、")
+    files.iter().map(web_sys::File::name).collect::<Vec<_>>().join("、")
 }
 
 /// 詳細面板裡選擇框的值。
 pub fn selected_value(event: &web_sys::Event) -> String {
-    event
-        .target()
-        .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
-        .map(|s| s.value())
-        .unwrap_or_default()
+    event.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()).map(|s| s.value()).unwrap_or_default()
 }

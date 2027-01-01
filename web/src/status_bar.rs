@@ -11,16 +11,8 @@ use crate::store::{Store, UNITS};
 
 /// `12.4 MiB/s [上限] (這次執行的總量)`，同桌面。
 fn speed(rate: u64, limit: u64, total: u64) -> String {
-    let limit = if limit > 0 {
-        format!(" [{}]", format_speed(Some(limit), UNITS))
-    } else {
-        String::new()
-    };
-    format!(
-        "{}{limit} ({})",
-        format_speed(Some(rate), UNITS),
-        format_size(Some(total), UNITS)
-    )
+    let limit = if limit > 0 { format!(" [{}]", format_speed(Some(limit), UNITS)) } else { String::new() };
+    format!("{}{limit} ({})", format_speed(Some(rate), UNITS), format_size(Some(total), UNITS))
 }
 
 #[component]

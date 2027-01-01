@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, TorrentId, TorrentSnapshot,
-    TorrentState, TrackerEntry, TrackerState, MAX_RATIO,
+    ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, TorrentId, TorrentSnapshot, TorrentState, TrackerEntry,
+    TrackerState, MAX_RATIO,
 };
 
 pub type Object = Map<String, Value>;
@@ -42,10 +42,7 @@ pub fn state_name(state: TorrentState) -> &'static str {
 }
 
 pub fn parse_state(name: &str) -> TorrentState {
-    TorrentState::ALL
-        .into_iter()
-        .find(|s| state_name(*s) == name)
-        .unwrap_or(TorrentState::Unknown)
+    TorrentState::ALL.into_iter().find(|s| state_name(*s) == name).unwrap_or(TorrentState::Unknown)
 }
 
 /// 讀一個物件的欄位；沒有或型別不對的是空的、0。
@@ -53,11 +50,7 @@ struct Fields<'a>(&'a Object);
 
 impl Fields<'_> {
     fn text(&self, name: &str) -> String {
-        self.0
-            .get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
+        self.0.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
     }
     fn bool(&self, name: &str) -> bool {
         self.0.get(name).and_then(Value::as_bool).unwrap_or(false)
@@ -66,10 +59,7 @@ impl Fields<'_> {
         self.0.get(name).and_then(Value::as_f64).unwrap_or(0.0)
     }
     fn int(&self, name: &str) -> i64 {
-        self.0
-            .get(name)
-            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-            .unwrap_or(0)
+        self.0.get(name).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).unwrap_or(0)
     }
     /// 負數是 0。
     fn size(&self, name: &str) -> u64 {
@@ -93,10 +83,7 @@ pub fn torrent(hash: &str, fields: &Object, now: i64) -> TorrentSnapshot {
     let state = parse_state(f.0.get("state").and_then(Value::as_str).unwrap_or_default());
     let text = |name| Some(f.text(name)).filter(|t| !t.is_empty());
     TorrentSnapshot {
-        stopped: matches!(
-            state,
-            TorrentState::StoppedDownloading | TorrentState::StoppedUploading
-        ),
+        stopped: matches!(state, TorrentState::StoppedDownloading | TorrentState::StoppedUploading),
         error_message: f.text("error"),
         has_metadata: f.bool("has_metadata"),
         is_private: f.bool("private"),
@@ -113,22 +100,12 @@ pub fn torrent(hash: &str, fields: &Object, now: i64) -> TorrentSnapshot {
         download_rate: f.size("dlspeed"),
         upload_rate: f.size("upspeed"),
         eta_secs: f.size("eta"),
-        ratio: if f.float("ratio") < 0.0 {
-            MAX_RATIO
-        } else {
-            f.float("ratio")
-        },
+        ratio: if f.float("ratio") < 0.0 { MAX_RATIO } else { f.float("ratio") },
         ratio_limit: Some(f.float("max_ratio")).filter(|r| *r >= 0.0),
         popularity: f.float("popularity"),
         availability: Some(f.float("availability")).filter(|a| *a >= 0.0),
         category: f.text("category"),
-        tags: f
-            .text("tags")
-            .split(',')
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .collect(),
+        tags: f.text("tags").split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
         added_on: f.time("added_on"),
         completed_on: f.time("completion_on"),
         created_on: f.time("creation_date"),
@@ -173,11 +150,7 @@ pub fn trackers(list: &Value, now: i64) -> Vec<TrackerRow> {
         let f = Fields(fields);
         if f.int("tier") < 0 {
             let name = f.text("url").trim_matches(['*', ' ', '[', ']']).to_string();
-            return TrackerRow::Source {
-                name,
-                enabled: f.int("status") != 0,
-                message: f.text("msg"),
-            };
+            return TrackerRow::Source { name, enabled: f.int("status") != 0, message: f.text("msg") };
         }
         let left = |name| f.time(name).map(|t| (t - now).max(0) as u64);
         TrackerRow::Tracker(TrackerEntry {
@@ -205,10 +178,7 @@ pub fn trackers(list: &Value, now: i64) -> Vec<TrackerRow> {
 }
 
 fn objects(list: &Value) -> impl Iterator<Item = &Object> {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
+    list.as_array().into_iter().flatten().filter_map(Value::as_object)
 }
 
 /// 檔案優先度在 API 裡的數值。
@@ -228,9 +198,7 @@ pub fn files(list: &Value) -> Vec<FileEntry> {
         let f = Fields(fields);
         let (size, progress) = (f.size("size"), f.float("progress"));
         let code = f.int("priority");
-        let known = DownloadPriority::SELECTABLE
-            .into_iter()
-            .find(|p| i64::from(priority_code(*p)) == code);
+        let known = DownloadPriority::SELECTABLE.into_iter().find(|p| i64::from(priority_code(*p)) == code);
         let priority = known.unwrap_or(DownloadPriority::Normal);
         let left = size - ((size as f64 * progress) as u64).min(size);
         FileEntry {
@@ -239,11 +207,7 @@ pub fn files(list: &Value) -> Vec<FileEntry> {
             size,
             progress,
             priority,
-            remaining: if priority == DownloadPriority::Ignored {
-                0
-            } else {
-                left
-            },
+            remaining: if priority == DownloadPriority::Ignored { 0 } else { left },
             availability: Some(f.float("availability")),
         }
     };
@@ -321,13 +285,8 @@ pub fn merge(into: &mut Object, changes: &Object) {
 }
 
 fn names(answer: &Object, name: &str) -> impl Iterator<Item = String> {
-    let list = answer
-        .get(name)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    list.into_iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
+    let list = answer.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
+    list.into_iter().filter_map(|v| v.as_str().map(str::to_string))
 }
 
 /// 網頁手上的全部資料，用 `sync/maindata` 的差異更新。
@@ -354,24 +313,13 @@ pub struct Update {
 
 impl Mirror {
     pub fn apply(&mut self, answer: &Object, now: i64) -> Update {
-        let full = answer
-            .get("full_update")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let full = answer.get("full_update").and_then(Value::as_bool).unwrap_or(false);
         if full {
             *self = Mirror::default();
         }
         self.rid = Fields(answer).small("rid");
-        let mut update = Update {
-            full,
-            ..Update::default()
-        };
-        for (hash, fields) in answer
-            .get("torrents")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
+        let mut update = Update { full, ..Update::default() };
+        for (hash, fields) in answer.get("torrents").and_then(Value::as_object).into_iter().flatten() {
             let Some(fields) = fields.as_object() else {
                 continue;
             };
@@ -393,16 +341,9 @@ impl Mirror {
         for name in names(answer, "tags_removed") {
             self.tags.remove(&name);
         }
-        for (url, hashes) in answer
-            .get("trackers")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
+        for (url, hashes) in answer.get("trackers").and_then(Value::as_object).into_iter().flatten() {
             let hashes = hashes.as_array().into_iter().flatten();
-            let hashes = hashes
-                .filter_map(|h| h.as_str().map(str::to_string))
-                .collect();
+            let hashes = hashes.filter_map(|h| h.as_str().map(str::to_string)).collect();
             self.trackers.insert(url.clone(), hashes);
         }
         for url in names(answer, "trackers_removed") {
@@ -416,18 +357,12 @@ impl Mirror {
 
     /// 全部重新讀一次：和現在時間有關的欄位會跟著變。
     pub fn all(&self, now: i64) -> Vec<TorrentSnapshot> {
-        self.torrents
-            .iter()
-            .map(|(hash, fields)| torrent(hash, fields, now))
-            .collect()
+        self.torrents.iter().map(|(hash, fields)| torrent(hash, fields, now)).collect()
     }
 
     /// 共用的資料模型裡沒有的文字欄位（例如 `magnet_uri`）。
     pub fn field(&self, hash: &str, name: &str) -> String {
-        self.torrents
-            .get(hash)
-            .map(|fields| Fields(fields).text(name))
-            .unwrap_or_default()
+        self.torrents.get(hash).map(|fields| Fields(fields).text(name)).unwrap_or_default()
     }
 
     pub fn categories(&self) -> Vec<String> {
@@ -478,14 +413,8 @@ mod tests {
         }));
         let update = m.apply(&next, 100);
         let aa = &update.changed[0];
-        assert_eq!(
-            (aa.name.as_str(), aa.download_rate, aa.state),
-            ("甲", 9, TorrentState::Downloading)
-        );
-        assert_eq!(
-            (update.removed, update.full, m.rid),
-            (vec!["bb".to_string()], false, 2)
-        );
+        assert_eq!((aa.name.as_str(), aa.download_rate, aa.state), ("甲", 9, TorrentState::Downloading));
+        assert_eq!((update.removed, update.full, m.rid), (vec!["bb".to_string()], false, 2));
         assert!(m.categories().is_empty() && m.tags.len() == 1 && m.trackers.is_empty());
         assert_eq!((m.server().download_rate, m.server().queueing), (9, true));
 
@@ -496,20 +425,8 @@ mod tests {
 
     #[test]
     fn strange_values_are_harmless() {
-        let t = torrent(
-            "aa",
-            &object(json!({ "name": 5, "size": -1, "ratio": "x", "priority": 0, "tags": ", ," })),
-            0,
-        );
-        assert_eq!(
-            (
-                t.name.as_str(),
-                t.wanted_size,
-                t.queue_position,
-                t.tags.len()
-            ),
-            ("", 0, None, 0)
-        );
+        let t = torrent("aa", &object(json!({ "name": 5, "size": -1, "ratio": "x", "priority": 0, "tags": ", ," })), 0);
+        assert_eq!((t.name.as_str(), t.wanted_size, t.queue_position, t.tags.len()), ("", 0, None, 0));
         assert!(files(&json!({ "a": 1 })).is_empty() && trackers(&json!([1, "a"]), 0).is_empty());
     }
 }

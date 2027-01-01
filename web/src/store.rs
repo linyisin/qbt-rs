@@ -13,9 +13,7 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 
 use qbt_core::format::UnitSystem;
-use qbt_core::model::{
-    tracker_host_of, Column, SortSpec, StatusFilter, TorrentFilter, TorrentId, TorrentSnapshot,
-};
+use qbt_core::model::{tracker_host_of, Column, SortSpec, StatusFilter, TorrentFilter, TorrentId, TorrentSnapshot};
 use qbt_core::size;
 use qbt_core::web_api::{Mirror, Server};
 
@@ -52,16 +50,11 @@ pub struct Columns(pub Vec<(Column, f32)>);
 
 impl Columns {
     fn load() -> Self {
-        let saved = storage()
-            .and_then(|s| s.get_item("columns").ok().flatten())
-            .unwrap_or_default();
+        let saved = storage().and_then(|s| s.get_item("columns").ok().flatten()).unwrap_or_default();
         let one = |part: &str| {
             let (index, width) = part.split_once(':')?;
             let width: f32 = width.parse().ok()?;
-            Some((
-                *Column::ALL.get(index.parse::<usize>().ok()?)?,
-                width.clamp(size::COLUMN_MIN_WIDTH, 2000.0),
-            ))
+            Some((*Column::ALL.get(index.parse::<usize>().ok()?)?, width.clamp(size::COLUMN_MIN_WIDTH, 2000.0)))
         };
         let list: Vec<_> = saved.split(',').filter_map(one).collect();
         if list.iter().any(|(c, _)| *c == Column::Name) {
@@ -72,11 +65,7 @@ impl Columns {
     }
 
     fn save(&self) {
-        let text: Vec<_> = self
-            .0
-            .iter()
-            .map(|(c, width)| format!("{}:{width}", c.index()))
-            .collect();
+        let text: Vec<_> = self.0.iter().map(|(c, width)| format!("{}:{width}", c.index())).collect();
         save("columns", &text.join(","));
     }
 
@@ -86,11 +75,7 @@ impl Columns {
             Some(i) if column.can_hide() => drop(self.0.remove(i)),
             Some(_) => {}
             None => {
-                let at = self
-                    .0
-                    .iter()
-                    .position(|(c, _)| *c > column)
-                    .unwrap_or(self.0.len());
+                let at = self.0.iter().position(|(c, _)| *c > column).unwrap_or(self.0.len());
                 self.0.insert(at, (column, size::column_width(column)));
             }
         }
@@ -102,9 +87,7 @@ fn storage() -> Option<web_sys::Storage> {
 }
 
 pub fn load(name: &str) -> String {
-    storage()
-        .and_then(|s| s.get_item(name).ok().flatten())
-        .unwrap_or_default()
+    storage().and_then(|s| s.get_item(name).ok().flatten()).unwrap_or_default()
 }
 
 /// 只是這個瀏覽器的顯示偏好；存不了（例如無痕模式）就算了。
@@ -157,19 +140,10 @@ pub struct Store {
     wake: StoredValue<Option<UnboundedSender<()>>>,
 }
 
-fn visible(
-    torrents: &HashMap<String, Row>,
-    filter: &TorrentFilter,
-    search: &str,
-    sort: SortSpec,
-) -> Vec<Row> {
+fn visible(torrents: &HashMap<String, Row>, filter: &TorrentFilter, search: &str, sort: SortSpec) -> Vec<Row> {
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
     let matches = |t: &TorrentSnapshot| {
-        let name = if words.is_empty() {
-            String::new()
-        } else {
-            t.name.to_lowercase()
-        };
+        let name = if words.is_empty() { String::new() } else { t.name.to_lowercase() };
         filter.matches(t) && words.iter().all(|w| name.contains(w))
     };
     let mut rows: Vec<Row> = torrents.values().filter(|t| matches(t)).cloned().collect();
@@ -200,8 +174,7 @@ impl Store {
             sort,
             columns,
             rows: Memo::new(move |_| {
-                torrents
-                    .with(|t| filter.with(|f| search.with(|text| visible(t, f, text, sort.get()))))
+                torrents.with(|t| filter.with(|f| search.with(|text| visible(t, f, text, sort.get()))))
             }),
             selected: RwSignal::default(),
             cursor: RwSignal::new(None),
@@ -273,12 +246,9 @@ impl Store {
 
     fn apply(self, answer: &qbt_core::web_api::Object) {
         let mut update = Default::default();
-        self.mirror
-            .update_value(|m| update = m.apply(answer, now()));
+        self.mirror.update_value(|m| update = m.apply(answer, now()));
         let refresh = self.tick.get_untracked().is_multiple_of(REFRESH_EVERY)
-            && self
-                .columns
-                .with_untracked(|c| c.0.iter().any(|(c, _)| *c == Column::LastActivity));
+            && self.columns.with_untracked(|c| c.0.iter().any(|(c, _)| *c == Column::LastActivity));
         if refresh {
             self.mirror.with_value(|m| update.changed = m.all(now()));
         }
@@ -290,18 +260,14 @@ impl Store {
                 for gone in &update.removed {
                     torrents.remove(gone);
                 }
-                torrents.extend(
-                    update
-                        .changed
-                        .into_iter()
-                        .map(|t| (t.id.0.clone(), Arc::new(t))),
-                );
+                torrents.extend(update.changed.into_iter().map(|t| (t.id.0.clone(), Arc::new(t))));
             });
             self.forget_removed();
         }
-        if ["categories", "tags", "trackers"].iter().any(|n| {
-            update.full || answer.contains_key(*n) || answer.contains_key(&format!("{n}_removed"))
-        }) {
+        if ["categories", "tags", "trackers"]
+            .iter()
+            .any(|n| update.full || answer.contains_key(*n) || answer.contains_key(&format!("{n}_removed")))
+        {
             self.labels.set(self.mirror.with_value(labels));
         }
         let server = self.mirror.with_value(Mirror::server);
@@ -339,14 +305,12 @@ impl Store {
 
     /// 選取的 torrent，用 `|` 分開。
     pub fn hashes(self) -> String {
-        self.selected
-            .with_untracked(|s| s.iter().cloned().collect::<Vec<_>>().join("|"))
+        self.selected.with_untracked(|s| s.iter().cloned().collect::<Vec<_>>().join("|"))
     }
 
     pub fn selected_rows(self) -> Vec<Row> {
         self.torrents.with_untracked(|t| {
-            self.selected
-                .with_untracked(|s| s.iter().filter_map(|id| t.get(id).cloned()).collect())
+            self.selected.with_untracked(|s| s.iter().filter_map(|id| t.get(id).cloned()).collect())
         })
     }
 
@@ -372,10 +336,7 @@ impl Store {
     /// 執行一個操作，做完馬上同步；失敗就顯示原因。
     pub fn run(self, path: &'static str, params: Vec<(&'static str, String)>) {
         spawn_local(async move {
-            let params: Vec<(&str, &str)> = params
-                .iter()
-                .map(|(name, value)| (*name, value.as_str()))
-                .collect();
+            let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
             match api::post(path, &params).await {
                 Ok(_) => self.error.set(None),
                 Err(failure) => self.fail(failure),
@@ -402,32 +363,20 @@ impl Store {
     }
 
     pub fn count(self, filter: StatusFilter) -> usize {
-        self.torrents
-            .with(|t| t.values().filter(|t| filter.matches(t)).count())
+        self.torrents.with(|t| t.values().filter(|t| filter.matches(t)).count())
     }
 }
 
 fn labels(mirror: &Mirror) -> Labels {
     let mut trackers: BTreeMap<String, HashSet<TorrentId>> = BTreeMap::new();
     for (url, hashes) in &mirror.trackers {
-        trackers
-            .entry(tracker_host_of(url))
-            .or_default()
-            .extend(hashes.iter().map(|h| TorrentId::from(h.as_str())));
+        trackers.entry(tracker_host_of(url)).or_default().extend(hashes.iter().map(|h| TorrentId::from(h.as_str())));
     }
-    Labels {
-        categories: mirror.categories(),
-        tags: mirror.tags.iter().cloned().collect(),
-        trackers,
-    }
+    Labels { categories: mirror.categories(), tags: mirror.tags.iter().cloned().collect(), trackers }
 }
 
 pub fn is_narrow() -> bool {
-    window()
-        .match_media("(max-width: 767px)")
-        .ok()
-        .flatten()
-        .is_some_and(|m| m.matches())
+    window().match_media("(max-width: 767px)").ok().flatten().is_some_and(|m| m.matches())
 }
 
 fn load_sort() -> SortSpec {
@@ -447,12 +396,7 @@ fn load_sort() -> SortSpec {
 
 fn save_sort(s: SortSpec) {
     let flag = u8::from;
-    let text = format!(
-        "{},{},{},{}",
-        s.column.index(),
-        flag(s.descending),
-        s.sub_column.index(),
-        flag(s.sub_descending)
-    );
+    let text =
+        format!("{},{},{},{}", s.column.index(), flag(s.descending), s.sub_column.index(), flag(s.sub_descending));
     save("sort", &text);
 }

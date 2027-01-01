@@ -30,8 +30,8 @@
 use std::cmp::Ordering;
 
 use crate::format::{
-    format_connected_total, format_duration, format_eta, format_progress, format_ratio,
-    format_size, format_speed, format_speed_limit, format_timestamp, UnitSystem, INFINITE, NO_DATA,
+    format_connected_total, format_duration, format_eta, format_progress, format_ratio, format_size, format_speed,
+    format_speed_limit, format_timestamp, UnitSystem, INFINITE, NO_DATA,
 };
 
 use super::status_group::status_text;
@@ -185,9 +185,7 @@ impl Column {
     /// 表頭的補充說明（tooltip）。
     pub fn header_tooltip(self) -> Option<&'static str> {
         match self {
-            Column::Popularity => {
-                Some("分享率 ÷ 活躍時間（以月為單位），表示這個 torrent 受歡迎的程度")
-            }
+            Column::Popularity => Some("分享率 ÷ 活躍時間（以月為單位），表示這個 torrent 受歡迎的程度"),
             Column::QueuePosition => Some("佇列位置"),
             _ => None,
         }
@@ -300,13 +298,8 @@ impl Column {
                     status_text(t.state).to_string()
                 }
             }
-            Column::Seeds => {
-                format_connected_total(u64::from(t.seeds_connected), t.seeds_total.map(u64::from))
-            }
-            Column::Peers => format_connected_total(
-                u64::from(t.leechers_connected),
-                t.leechers_total.map(u64::from),
-            ),
+            Column::Seeds => format_connected_total(u64::from(t.seeds_connected), t.seeds_total.map(u64::from)),
+            Column::Peers => format_connected_total(u64::from(t.leechers_connected), t.leechers_total.map(u64::from)),
             Column::DlSpeed => format_speed(Some(t.download_rate), units),
             Column::UpSpeed => format_speed(Some(t.upload_rate), units),
             Column::Eta => format_eta(Some(t.eta_secs)),
@@ -317,12 +310,7 @@ impl Column {
             },
             Column::Popularity => format_ratio(Some(t.popularity)),
             Column::Category => t.category.clone(),
-            Column::Tags => t
-                .tags
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
+            Column::Tags => t.tags.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
             Column::CreateDate => format_timestamp(t.created_on),
             Column::AddDate => format_timestamp(t.added_on),
             Column::SeedDate => format_timestamp(t.completed_on),
@@ -358,14 +346,8 @@ impl Column {
                 Some(v) if v >= 0.0 => format!("{v:.3}"),
                 _ => NO_DATA.to_string(),
             },
-            Column::InfoHashV1 => t
-                .info_hash_v1
-                .clone()
-                .unwrap_or_else(|| NO_DATA.to_string()),
-            Column::InfoHashV2 => t
-                .info_hash_v2
-                .clone()
-                .unwrap_or_else(|| NO_DATA.to_string()),
+            Column::InfoHashV1 => t.info_hash_v1.clone().unwrap_or_else(|| NO_DATA.to_string()),
+            Column::InfoHashV2 => t.info_hash_v2.clone().unwrap_or_else(|| NO_DATA.to_string()),
             Column::Reannounce => format_duration(t.next_announce_secs),
             Column::Private => {
                 if !t.has_metadata {
@@ -408,11 +390,7 @@ impl Column {
             Column::AmountUploadedSession => a.session_uploaded.cmp(&b.session_uploaded),
             Column::Completed => a.completed_size.cmp(&b.completed_size),
             Column::Eta => a.eta_secs.cmp(&b.eta_secs),
-            Column::LastActivity => valid_first(
-                a.time_since_activity_secs,
-                b.time_since_activity_secs,
-                Ord::cmp,
-            ),
+            Column::LastActivity => valid_first(a.time_since_activity_secs, b.time_since_activity_secs, Ord::cmp),
             Column::Reannounce => a.next_announce_secs.cmp(&b.next_announce_secs),
             Column::Size => a.wanted_size.cmp(&b.wanted_size),
             Column::TimeElapsed => a.active_time_secs.cmp(&b.active_time_secs),
@@ -429,9 +407,7 @@ impl Column {
             Column::CreateDate => valid_first(a.created_on, b.created_on, Ord::cmp),
             Column::AddDate => valid_first(a.added_on, b.added_on, Ord::cmp),
             Column::SeedDate => valid_first(a.completed_on, b.completed_on, Ord::cmp),
-            Column::SeenCompleteDate => {
-                valid_first(a.last_seen_complete, b.last_seen_complete, Ord::cmp)
-            }
+            Column::SeenCompleteDate => valid_first(a.last_seen_complete, b.last_seen_complete, Ord::cmp),
 
             Column::DlLimit => a.download_limit.cmp(&b.download_limit),
             Column::DlSpeed => a.download_rate.cmp(&b.download_rate),
@@ -449,11 +425,7 @@ impl Column {
             Column::Peers => a
                 .leechers_connected
                 .cmp(&b.leechers_connected)
-                .then_with(|| {
-                    a.leechers_total
-                        .unwrap_or(0)
-                        .cmp(&b.leechers_total.unwrap_or(0))
-                }),
+                .then_with(|| a.leechers_total.unwrap_or(0).cmp(&b.leechers_total.unwrap_or(0))),
             Column::Seeds => a
                 .seeds_connected
                 .cmp(&b.seeds_connected)
@@ -477,10 +449,7 @@ fn valid_first<T: Copy>(a: Option<T>, b: Option<T>, cmp: impl Fn(&T, &T) -> Orde
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     /// 開頭連續的數字（去掉前面的 0）與剩下的文字。
     fn number(text: &str) -> (&str, &str) {
-        let end = text
-            .bytes()
-            .position(|c| !c.is_ascii_digit())
-            .unwrap_or(text.len());
+        let end = text.bytes().position(|c| !c.is_ascii_digit()).unwrap_or(text.len());
         (text[..end].trim_start_matches('0'), &text[end..])
     }
     // 每秒會比較幾萬次，所以不配置記憶體，ASCII 字元直接比。
@@ -522,12 +491,7 @@ pub struct SortSpec {
 impl Default for SortSpec {
     /// qBittorrent 的預設次排序欄是名稱、遞增。
     fn default() -> Self {
-        SortSpec {
-            column: Column::Name,
-            descending: false,
-            sub_column: Column::Name,
-            sub_descending: false,
-        }
+        SortSpec { column: Column::Name, descending: false, sub_column: Column::Name, sub_descending: false }
     }
 }
 
@@ -536,17 +500,9 @@ impl SortSpec {
     /// （對應 `TransferListSortModel::sort()`）。
     pub fn toggled(self, column: Column) -> SortSpec {
         if column == self.column {
-            SortSpec {
-                descending: !self.descending,
-                ..self
-            }
+            SortSpec { descending: !self.descending, ..self }
         } else {
-            SortSpec {
-                column,
-                descending: false,
-                sub_column: self.column,
-                sub_descending: self.descending,
-            }
+            SortSpec { column, descending: false, sub_column: self.column, sub_descending: self.descending }
         }
     }
 
@@ -554,11 +510,7 @@ impl SortSpec {
     pub fn ordering(&self, a: &TorrentSnapshot, b: &TorrentSnapshot) -> Ordering {
         let primary = self.column.compare(a, b);
         if primary != Ordering::Equal {
-            return if self.descending {
-                primary.reverse()
-            } else {
-                primary
-            };
+            return if self.descending { primary.reverse() } else { primary };
         }
         let sub = self.sub_column.compare(a, b);
         if self.sub_descending {
@@ -605,11 +557,7 @@ mod tests {
 
     #[test]
     fn default_visibility_matches_source() {
-        let visible: Vec<_> = Column::ALL
-            .iter()
-            .copied()
-            .filter(|c| c.default_visible())
-            .collect();
+        let visible: Vec<_> = Column::ALL.iter().copied().filter(|c| c.default_visible()).collect();
         assert_eq!(
             visible,
             vec![
@@ -635,10 +583,7 @@ mod tests {
 
     #[test]
     fn numeric_columns_are_right_aligned() {
-        let right = Column::ALL
-            .iter()
-            .filter(|c| c.align() == Align::Right)
-            .count();
+        let right = Column::ALL.iter().filter(|c| c.align() == Align::Right).count();
         // 原始碼 22 欄，加上本專案的進度欄。
         assert_eq!(right, 23);
         assert_eq!(Column::Name.align(), Align::Left);
@@ -663,10 +608,7 @@ mod tests {
         t.tags.insert("iso".into());
 
         let u = UnitSystem::Binary;
-        assert_eq!(
-            Column::Name.display(&t, u),
-            "ubuntu-26.10-desktop-amd64.iso"
-        );
+        assert_eq!(Column::Name.display(&t, u), "ubuntu-26.10-desktop-amd64.iso");
         assert_eq!(Column::QueuePosition.display(&t, u), "1");
         assert_eq!(Column::Size.display(&t, u), "3.00 GiB");
         assert_eq!(Column::Progress.display(&t, u), "45.3%");
@@ -678,10 +620,7 @@ mod tests {
         assert_eq!(Column::Eta.display(&t, u), "3m 12s");
         assert_eq!(Column::Ratio.display(&t, u), "0.50");
         assert_eq!(Column::Tags.display(&t, u), "iso, linux");
-        assert_eq!(
-            Column::DlSpeed.display(&t, UnitSystem::Decimal),
-            "13.0 MB/s"
-        );
+        assert_eq!(Column::DlSpeed.display(&t, UnitSystem::Decimal), "13.0 MB/s");
     }
 
     #[test]
@@ -721,10 +660,7 @@ mod tests {
         t.active_time_secs = 279;
         assert_eq!(Column::TimeElapsed.display(&t, u), "4m 39s");
         t.seeding_time_secs = 190;
-        assert_eq!(
-            Column::TimeElapsed.display(&t, u),
-            "4m 39s（已做種 3m 10s）"
-        );
+        assert_eq!(Column::TimeElapsed.display(&t, u), "4m 39s（已做種 3m 10s）");
     }
 
     #[test]
@@ -733,16 +669,8 @@ mod tests {
         let b = snapshot("b", Uploading);
         for c in Column::ALL {
             let _ = c.display(&a, UnitSystem::Binary);
-            assert_eq!(
-                c.compare(&a, &a),
-                Ordering::Equal,
-                "{c:?} 自己跟自己比要相等"
-            );
-            assert_eq!(
-                c.compare(&a, &b),
-                c.compare(&b, &a).reverse(),
-                "{c:?} 要反對稱"
-            );
+            assert_eq!(c.compare(&a, &a), Ordering::Equal, "{c:?} 自己跟自己比要相等");
+            assert_eq!(c.compare(&a, &b), c.compare(&b, &a).reverse(), "{c:?} 要反對稱");
         }
     }
 
@@ -805,22 +733,15 @@ mod tests {
         c.name = "丙".into();
 
         // 主排序：狀態遞增；次排序：名稱遞減。
-        let spec = SortSpec {
-            column: Column::Status,
-            descending: false,
-            sub_column: Column::Name,
-            sub_descending: true,
-        };
+        let spec =
+            SortSpec { column: Column::Status, descending: false, sub_column: Column::Name, sub_descending: true };
         let mut rows = vec![&a, &b, &c];
         spec.sort(&mut rows);
         let names: Vec<_> = rows.iter().map(|t| t.name.as_str()).collect();
         // Downloading(1) 在 Uploading(6) 前面；同狀態內名稱遞減（甲 U+7532 > 乙 U+4E59）。
         assert_eq!(names, vec!["甲", "乙", "丙"]);
 
-        let desc = SortSpec {
-            descending: true,
-            ..spec
-        };
+        let desc = SortSpec { descending: true, ..spec };
         let mut rows = vec![&a, &b, &c];
         desc.sort(&mut rows);
         assert_eq!(rows[0].name, "丙");
@@ -831,11 +752,7 @@ mod tests {
         let a = snapshot("a", Downloading);
         let b = snapshot("b", Downloading);
         let c = snapshot("c", Downloading);
-        let spec = SortSpec {
-            column: Column::Status,
-            descending: true,
-            ..SortSpec::default()
-        };
+        let spec = SortSpec { column: Column::Status, descending: true, ..SortSpec::default() };
         for mut rows in [vec![&c, &a, &b], vec![&b, &c, &a], vec![&a, &b, &c]] {
             spec.sort(&mut rows);
             let ids: Vec<_> = rows.iter().map(|t| t.id.as_str()).collect();

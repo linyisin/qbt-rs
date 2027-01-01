@@ -107,10 +107,7 @@ impl TorrentState {
     /// 對應 `TorrentImpl::isUploading()`：做種中（不含已暫停的已完成 torrent）。
     pub fn is_uploading(self) -> bool {
         use TorrentState::*;
-        matches!(
-            self,
-            Uploading | StalledUploading | CheckingUploading | QueuedUploading | ForcedUploading
-        )
+        matches!(self, Uploading | StalledUploading | CheckingUploading | QueuedUploading | ForcedUploading)
     }
 
     /// 對應 `TorrentImpl::isCompleted()`：已下載完成（含暫停）。
@@ -118,12 +115,7 @@ impl TorrentState {
         use TorrentState::*;
         matches!(
             self,
-            Uploading
-                | StalledUploading
-                | CheckingUploading
-                | StoppedUploading
-                | QueuedUploading
-                | ForcedUploading
+            Uploading | StalledUploading | CheckingUploading | StoppedUploading | QueuedUploading | ForcedUploading
         )
     }
 
@@ -140,34 +132,22 @@ impl TorrentState {
     /// 對應 `TorrentFilter::Checking` 的判斷（三種檢查狀態）。
     pub fn is_checking(self) -> bool {
         use TorrentState::*;
-        matches!(
-            self,
-            CheckingUploading | CheckingDownloading | CheckingResumeData
-        )
+        matches!(self, CheckingUploading | CheckingDownloading | CheckingResumeData)
     }
 
     /// 對應 `TorrentFilter::Stalled` 的判斷。
     pub fn is_stalled(self) -> bool {
-        matches!(
-            self,
-            TorrentState::StalledUploading | TorrentState::StalledDownloading
-        )
+        matches!(self, TorrentState::StalledUploading | TorrentState::StalledDownloading)
     }
 
     pub fn is_queued(self) -> bool {
-        matches!(
-            self,
-            TorrentState::QueuedDownloading | TorrentState::QueuedUploading
-        )
+        matches!(self, TorrentState::QueuedDownloading | TorrentState::QueuedUploading)
     }
 
     /// 強制開始（狀態文字前面會加 `[F]`）。
     pub fn is_forced(self) -> bool {
         use TorrentState::*;
-        matches!(
-            self,
-            ForcedDownloading | ForcedDownloadingMetadata | ForcedUploading
-        )
+        matches!(self, ForcedDownloading | ForcedDownloadingMetadata | ForcedUploading)
     }
 }
 
@@ -274,11 +254,7 @@ mod tests {
     }
 
     fn states_where(pred: fn(TorrentState) -> bool) -> Vec<TorrentState> {
-        TorrentState::ALL
-            .iter()
-            .copied()
-            .filter(|s| pred(*s))
-            .collect()
+        TorrentState::ALL.iter().copied().filter(|s| pred(*s)).collect()
     }
 
     #[test]
@@ -302,13 +278,7 @@ mod tests {
     fn is_uploading_matches_source() {
         assert_eq!(
             states_where(TorrentState::is_uploading),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading]
         );
     }
 
@@ -316,39 +286,22 @@ mod tests {
     fn is_completed_matches_source() {
         assert_eq!(
             states_where(TorrentState::is_completed),
-            vec![
-                ForcedUploading,
-                Uploading,
-                StalledUploading,
-                QueuedUploading,
-                CheckingUploading,
-                StoppedUploading,
-            ]
+            vec![ForcedUploading, Uploading, StalledUploading, QueuedUploading, CheckingUploading, StoppedUploading,]
         );
     }
 
     #[test]
     fn other_predicates() {
-        assert_eq!(
-            states_where(TorrentState::is_errored),
-            vec![MissingFiles, Error]
-        );
+        assert_eq!(states_where(TorrentState::is_errored), vec![MissingFiles, Error]);
         assert_eq!(states_where(TorrentState::is_moving), vec![Moving]);
         assert_eq!(
             states_where(TorrentState::is_checking),
             vec![CheckingResumeData, CheckingUploading, CheckingDownloading]
         );
-        assert_eq!(
-            states_where(TorrentState::is_stalled),
-            vec![StalledDownloading, StalledUploading]
-        );
+        assert_eq!(states_where(TorrentState::is_stalled), vec![StalledDownloading, StalledUploading]);
         assert_eq!(
             states_where(TorrentState::is_forced),
-            vec![
-                ForcedDownloading,
-                ForcedDownloadingMetadata,
-                ForcedUploading
-            ]
+            vec![ForcedDownloading, ForcedDownloadingMetadata, ForcedUploading]
         );
     }
 
@@ -360,153 +313,58 @@ mod tests {
     }
 
     fn base() -> StateInputs {
-        StateInputs {
-            has_metadata: true,
-            ..Default::default()
-        }
+        StateInputs { has_metadata: true, ..Default::default() }
     }
 
     #[test]
     fn derive_priority_order() {
         // 檢查續傳資料優先於一切。
-        let all = StateInputs {
-            checking_resume_data: true,
-            moving: true,
-            missing_files: true,
-            has_error: true,
-            ..base()
-        };
+        let all =
+            StateInputs { checking_resume_data: true, moving: true, missing_files: true, has_error: true, ..base() };
         assert_eq!(derive_state(&all), CheckingResumeData);
+        assert_eq!(derive_state(&StateInputs { checking_resume_data: false, ..all }), Moving);
+        assert_eq!(derive_state(&StateInputs { checking_resume_data: false, moving: false, ..all }), MissingFiles);
         assert_eq!(
-            derive_state(&StateInputs {
-                checking_resume_data: false,
-                ..all
-            }),
-            Moving
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                checking_resume_data: false,
-                moving: false,
-                ..all
-            }),
-            MissingFiles
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                checking_resume_data: false,
-                moving: false,
-                missing_files: false,
-                ..all
-            }),
+            derive_state(&StateInputs { checking_resume_data: false, moving: false, missing_files: false, ..all }),
             Error
         );
     }
 
     #[test]
     fn derive_without_metadata() {
-        let m = StateInputs {
-            has_metadata: false,
-            ..Default::default()
-        };
+        let m = StateInputs { has_metadata: false, ..Default::default() };
         assert_eq!(derive_state(&m), DownloadingMetadata);
-        assert_eq!(
-            derive_state(&StateInputs { forced: true, ..m }),
-            ForcedDownloadingMetadata
-        );
-        assert_eq!(
-            derive_state(&StateInputs { queued: true, ..m }),
-            QueuedDownloading
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                stopped: true,
-                queued: true,
-                ..m
-            }),
-            StoppedDownloading
-        );
+        assert_eq!(derive_state(&StateInputs { forced: true, ..m }), ForcedDownloadingMetadata);
+        assert_eq!(derive_state(&StateInputs { queued: true, ..m }), QueuedDownloading);
+        assert_eq!(derive_state(&StateInputs { stopped: true, queued: true, ..m }), StoppedDownloading);
     }
 
     #[test]
     fn derive_checking() {
-        let c = StateInputs {
-            checking_files: true,
-            ..base()
-        };
+        let c = StateInputs { checking_files: true, ..base() };
         assert_eq!(derive_state(&c), CheckingDownloading);
-        assert_eq!(
-            derive_state(&StateInputs {
-                was_finished: true,
-                ..c
-            }),
-            CheckingUploading
-        );
+        assert_eq!(derive_state(&StateInputs { was_finished: true, ..c }), CheckingUploading);
         // 已停止時不算「正在檢查」。
-        assert_eq!(
-            derive_state(&StateInputs { stopped: true, ..c }),
-            StoppedDownloading
-        );
+        assert_eq!(derive_state(&StateInputs { stopped: true, ..c }), StoppedDownloading);
     }
 
     #[test]
     fn derive_finished() {
-        let f = StateInputs {
-            finished: true,
-            ..base()
-        };
+        let f = StateInputs { finished: true, ..base() };
         assert_eq!(derive_state(&f), StalledUploading);
-        assert_eq!(
-            derive_state(&StateInputs {
-                upload_rate: 1,
-                ..f
-            }),
-            Uploading
-        );
-        assert_eq!(
-            derive_state(&StateInputs { forced: true, ..f }),
-            ForcedUploading
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                queued: true,
-                forced: true,
-                ..f
-            }),
-            QueuedUploading
-        );
-        assert_eq!(
-            derive_state(&StateInputs {
-                stopped: true,
-                upload_rate: 9,
-                ..f
-            }),
-            StoppedUploading
-        );
+        assert_eq!(derive_state(&StateInputs { upload_rate: 1, ..f }), Uploading);
+        assert_eq!(derive_state(&StateInputs { forced: true, ..f }), ForcedUploading);
+        assert_eq!(derive_state(&StateInputs { queued: true, forced: true, ..f }), QueuedUploading);
+        assert_eq!(derive_state(&StateInputs { stopped: true, upload_rate: 9, ..f }), StoppedUploading);
     }
 
     #[test]
     fn derive_downloading() {
         let d = base();
         assert_eq!(derive_state(&d), StalledDownloading);
-        assert_eq!(
-            derive_state(&StateInputs {
-                download_rate: 1,
-                ..d
-            }),
-            Downloading
-        );
-        assert_eq!(
-            derive_state(&StateInputs { forced: true, ..d }),
-            ForcedDownloading
-        );
-        assert_eq!(
-            derive_state(&StateInputs { queued: true, ..d }),
-            QueuedDownloading
-        );
-        assert_eq!(
-            derive_state(&StateInputs { stopped: true, ..d }),
-            StoppedDownloading
-        );
+        assert_eq!(derive_state(&StateInputs { download_rate: 1, ..d }), Downloading);
+        assert_eq!(derive_state(&StateInputs { forced: true, ..d }), ForcedDownloading);
+        assert_eq!(derive_state(&StateInputs { queued: true, ..d }), QueuedDownloading);
+        assert_eq!(derive_state(&StateInputs { stopped: true, ..d }), StoppedDownloading);
     }
 }

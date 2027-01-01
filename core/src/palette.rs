@@ -163,30 +163,15 @@ impl Palette {
             ("border-subtle", self.border_subtle),
             ("border-strong", self.border_strong),
         ];
-        let mut css: String = solid
-            .iter()
-            .map(|(name, color)| format!("--{name}:#{color:06x};"))
-            .collect();
+        let mut css: String = solid.iter().map(|(name, color)| format!("--{name}:#{color:06x};")).collect();
         for (group, color) in StatusGroup::ALL.iter().zip(self.status) {
             let name = group.name();
-            css += &format!(
-                "--{name}-text:#{:06x};--{name}-icon:#{:06x};",
-                color.text, color.icon
-            );
+            css += &format!("--{name}-text:#{:06x};--{name}-icon:#{:06x};", color.text, color.icon);
         }
         for (name, (rgb, alpha)) in [("shadow", self.shadow), ("scrim", self.scrim)] {
-            css += &format!(
-                "--{name}:rgba({},{},{},{alpha});",
-                rgb >> 16,
-                rgb >> 8 & 0xff,
-                rgb & 0xff
-            );
+            css += &format!("--{name}:rgba({},{},{},{alpha});", rgb >> 16, rgb >> 8 & 0xff, rgb & 0xff);
         }
-        css + if self.is_dark {
-            "color-scheme:dark;"
-        } else {
-            "color-scheme:light;"
-        }
+        css + if self.is_dark { "color-scheme:dark;" } else { "color-scheme:light;" }
     }
 }
 
@@ -197,12 +182,8 @@ mod tests {
     #[test]
     fn css_has_every_color() {
         let css = LIGHT.css();
-        for part in [
-            "--bg-list:#ffffff;",
-            "--accent:#1d4ed8;",
-            "--error-icon:#dc2626;",
-            "--scrim:rgba(15,23,42,0.4);",
-        ] {
+        for part in ["--bg-list:#ffffff;", "--accent:#1d4ed8;", "--error-icon:#dc2626;", "--scrim:rgba(15,23,42,0.4);"]
+        {
             assert!(css.contains(part), "{part} 不在 {css}");
         }
         assert_eq!(css.matches("--").count(), DARK.css().matches("--").count());

@@ -35,12 +35,7 @@ fn pick(store: Store, id: &str, how: Pick) {
         store.rows.with_untracked(|rows| {
             let at = |id: &str| rows.iter().position(|r| r.id.as_str() == id);
             let (a, b) = (at(anchor)?, at(id)?);
-            Some(
-                rows[a.min(b)..=a.max(b)]
-                    .iter()
-                    .map(|r| r.id.0.clone())
-                    .collect(),
-            )
+            Some(rows[a.min(b)..=a.max(b)].iter().map(|r| r.id.0.clone()).collect())
         })
     };
     let anchor = store.anchor.get_untracked();
@@ -78,8 +73,7 @@ pub fn Table() -> impl IntoView {
             return;
         };
         let target = element.clone();
-        let changed =
-            Closure::<dyn Fn()>::new(move || height.set(f64::from(target.client_height())));
+        let changed = Closure::<dyn Fn()>::new(move || height.set(f64::from(target.client_height())));
         if let Ok(observer) = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()) {
             observer.observe(&element);
             let keep = StoredValue::new_local((observer, changed));
@@ -98,11 +92,7 @@ pub fn Table() -> impl IntoView {
     });
     let total = Memo::new(move |_| store.rows.with(Vec::len));
     let columns = move || {
-        let widths = store.columns.with(|c| {
-            c.0.iter()
-                .map(|(_, w)| format!("{w}px"))
-                .collect::<Vec<_>>()
-        });
+        let widths = store.columns.with(|c| c.0.iter().map(|(_, w)| format!("{w}px")).collect::<Vec<_>>());
         format!("--columns:{}", widths.join(" "))
     };
 
@@ -110,16 +100,8 @@ pub fn Table() -> impl IntoView {
         let Some(element) = scroller.get_untracked() else {
             return;
         };
-        let (row, header) = untrack(|| {
-            (
-                row_height(),
-                if store.narrow.get() {
-                    0.0
-                } else {
-                    size::HEADER_HEIGHT.into()
-                },
-            )
-        });
+        let (row, header) =
+            untrack(|| (row_height(), if store.narrow.get() { 0.0 } else { size::HEADER_HEIGHT.into() }));
         let (from, view) = (index as f64 * row, height.get_untracked() - header);
         let now = f64::from(element.scroll_top());
         if from < now {
@@ -129,6 +111,10 @@ pub fn Table() -> impl IntoView {
         }
     };
     let on_key = move |e: web_sys::KeyboardEvent| {
+        // 焦點在欄位標題的按鈕上：那是按鈕的按鍵。
+        if e.target() != e.current_target() {
+            return;
+        }
         let rows = store.rows.get_untracked();
         let command = e.ctrl_key() || e.meta_key();
         let now = store.cursor.with_untracked(|c| {
@@ -146,19 +132,16 @@ pub fn Table() -> impl IntoView {
             "End" => last,
             "a" if command => {
                 e.prevent_default();
-                store
-                    .selected
-                    .set(rows.iter().map(|r| r.id.0.clone()).collect());
+                store.selected.set(rows.iter().map(|r| r.id.0.clone()).collect());
+                if now.is_none() {
+                    store.cursor.set(rows.first().map(|r| r.id.0.clone()));
+                }
                 return;
             }
             " " => {
                 e.prevent_default();
                 if let Some(row) = now.and_then(|i| rows.get(i)) {
-                    pick(
-                        store,
-                        row.id.as_str(),
-                        if command { Pick::Toggle } else { Pick::Only },
-                    );
+                    pick(store, row.id.as_str(), if command { Pick::Toggle } else { Pick::Only });
                 }
                 return;
             }
@@ -177,15 +160,7 @@ pub fn Table() -> impl IntoView {
             if command {
                 store.cursor.set(Some(id.to_string()));
             } else {
-                pick(
-                    store,
-                    id,
-                    if e.shift_key() {
-                        Pick::Range
-                    } else {
-                        Pick::Only
-                    },
-                );
+                pick(store, id, if e.shift_key() { Pick::Range } else { Pick::Only });
             }
             show(next);
         }
@@ -204,9 +179,7 @@ pub fn Table() -> impl IntoView {
         let at = match row {
             Some(_) => (f64::from(e.client_x()), f64::from(e.client_y())),
             None => {
-                let row = document()
-                    .get_element_by_id(&format!("row-{id}"))
-                    .unwrap_or(target);
+                let row = document().get_element_by_id(&format!("row-{id}")).unwrap_or(target);
                 let place = row.get_bounding_client_rect();
                 (place.left() + 24.0, place.bottom())
             }
@@ -251,11 +224,7 @@ pub fn Table() -> impl IntoView {
 #[component]
 fn Header() -> impl IntoView {
     let store = expect_context::<Store>();
-    let shown = Memo::new(move |_| {
-        store
-            .columns
-            .with(|c| c.0.iter().map(|(c, _)| *c).collect::<Vec<_>>())
-    });
+    let shown = Memo::new(move |_| store.columns.with(|c| c.0.iter().map(|(c, _)| *c).collect::<Vec<_>>()));
     view! {
         <div class="header row" role="row" aria-rowindex="1">
             <For each=move || shown.get() key=|c| *c let:column>
@@ -268,35 +237,38 @@ fn Header() -> impl IntoView {
 #[component]
 fn HeaderCell(column: Column) -> impl IntoView {
     let store = expect_context::<Store>();
-    let sorted = Memo::new(move |_| {
-        store
-            .sort
-            .with(|s| (s.column == column).then_some(s.descending))
-    });
+    let sorted = Memo::new(move |_| store.sort.with(|s| (s.column == column).then_some(s.descending)));
     // 拖曳中：（開始時滑鼠的位置, 開始時的寬度）。
     let drag = RwSignal::new(None::<(f64, f32)>);
-    let width = move || {
-        store
-            .columns
-            .with_untracked(|c| c.0.iter().find(|(c, _)| *c == column).map(|(_, w)| *w))
-    };
+    let width = move || store.columns.with_untracked(|c| c.0.iter().find(|(c, _)| *c == column).map(|(_, w)| *w));
     let grab = move |e: web_sys::PointerEvent| {
         e.stop_propagation();
         let _ = event_target::<web_sys::Element>(&e).set_pointer_capture(e.pointer_id());
         drag.set(width().map(|w| (f64::from(e.client_x()), w)));
     };
-    let resize = move |e: web_sys::PointerEvent| {
-        let Some((from, width)) = drag.get_untracked() else {
-            return;
-        };
-        let width =
-            (width + (f64::from(e.client_x()) - from) as f32).clamp(size::COLUMN_MIN_WIDTH, 2000.0);
+    let set_width = move |width: f32| {
         store.columns.update(|c| {
             if let Some((_, w)) = c.0.iter_mut().find(|(c, _)| *c == column) {
-                *w = width.round();
+                *w = width.round().clamp(size::COLUMN_MIN_WIDTH, 2000.0);
             }
         });
     };
+    let resize = move |e: web_sys::PointerEvent| {
+        if let Some((from, width)) = drag.get_untracked() {
+            set_width(width + (f64::from(e.client_x()) - from) as f32);
+        }
+    };
+    // 不用滑鼠也能調整寬度。
+    let on_key = move |e: web_sys::KeyboardEvent| {
+        let step = match e.key().as_str() {
+            "ArrowLeft" if e.shift_key() => -16.0,
+            "ArrowRight" if e.shift_key() => 16.0,
+            _ => return,
+        };
+        e.prevent_default();
+        set_width(width().unwrap_or_default() + step);
+    };
+    let title = format!("{}（Shift＋左右鍵調整寬度）", column.header_tooltip().unwrap_or(column.title()));
     view! {
         <div
             class="cell" class:right=column.align() == Align::Right role="columnheader"
@@ -307,7 +279,7 @@ fn HeaderCell(column: Column) -> impl IntoView {
             }
         >
             <button
-                class="plain" title=column.header_tooltip().unwrap_or(column.title())
+                class="plain" title=title on:keydown=on_key
                 on:click=move |_| store.sort.update(|s| *s = s.toggled(column))
             >
                 {column.title()}
@@ -324,8 +296,7 @@ fn TableRow(index: usize, id: String) -> impl IntoView {
     let key = StoredValue::new(id.clone());
     let row = Memo::new(move |_| key.with_value(|id| store.torrents.with(|t| t.get(id).cloned())));
     let selected = Memo::new(move |_| key.with_value(|id| store.selected.with(|s| s.contains(id))));
-    let cursor =
-        Memo::new(move |_| key.with_value(|id| store.cursor.with(|c| c.as_ref() == Some(id))));
+    let cursor = Memo::new(move |_| key.with_value(|id| store.cursor.with(|c| c.as_ref() == Some(id))));
     let click = move |e: web_sys::MouseEvent| {
         let how = match (e.ctrl_key() || e.meta_key(), e.shift_key()) {
             (_, true) => Pick::Range,
@@ -352,22 +323,9 @@ fn TableRow(index: usize, id: String) -> impl IntoView {
 
 /// 只有內容變了的格子才更新。
 fn cell(row: Memo<Option<Row>>, column: Column) -> impl IntoView {
-    let text = Memo::new(move |_| {
-        row.with(|t| {
-            t.as_ref()
-                .map(|t| column.display(t, UNITS))
-                .unwrap_or_default()
-        })
-    });
+    let text = Memo::new(move |_| row.with(|t| t.as_ref().map(|t| column.display(t, UNITS)).unwrap_or_default()));
     let group = Memo::new(move |_| row.with(|t| t.as_ref().map(|t| StatusGroup::of(t.state))));
-    let class = format!(
-        "cell{}",
-        if column.is_numeric() {
-            " right number"
-        } else {
-            ""
-        }
-    );
+    let class = format!("cell{}", if column.is_numeric() { " right number" } else { "" });
     let title = move || column.cell_has_tooltip().then(|| text.get());
     match column {
         Column::Name => view! {
@@ -381,12 +339,10 @@ fn cell(row: Memo<Option<Row>>, column: Column) -> impl IntoView {
         }
         .into_any(),
         Column::DlSpeed => {
-            view! { <div class="cell right number tone downloading" role="gridcell">{text}</div> }
-                .into_any()
+            view! { <div class="cell right number tone downloading" role="gridcell">{text}</div> }.into_any()
         }
         Column::UpSpeed => {
-            view! { <div class="cell right number tone seeding" role="gridcell">{text}</div> }
-                .into_any()
+            view! { <div class="cell right number tone seeding" role="gridcell">{text}</div> }.into_any()
         }
         _ => view! { <div class=class role="gridcell" title=title>{text}</div> }.into_any(),
     }
@@ -395,14 +351,7 @@ fn cell(row: Memo<Option<Row>>, column: Column) -> impl IntoView {
 /// 名稱下面的進度條；數字在「進度」欄，所以不用再念一次。
 fn bar(row: Memo<Option<Row>>) -> impl IntoView {
     let look = Memo::new(move |_| {
-        row.with(|t| {
-            t.as_ref().map(|t| {
-                (
-                    StatusGroup::of(t.state).name(),
-                    (t.progress * 1000.0).floor() / 10.0,
-                )
-            })
-        })
+        row.with(|t| t.as_ref().map(|t| (StatusGroup::of(t.state).name(), (t.progress * 1000.0).floor() / 10.0)))
     });
     view! {
         <span class="track" aria-hidden="true">
@@ -417,10 +366,11 @@ fn bar(row: Memo<Option<Row>>) -> impl IntoView {
 fn card(t: &Row) -> impl IntoView {
     let group = StatusGroup::of(t.state);
     let speed = |rate, svg, tone| {
-        (rate > 0).then(|| view! { <span class=format!("number tone {tone}")>{icon(svg)}{format_speed(Some(rate), UNITS)}</span> })
+        (rate > 0).then(
+            || view! { <span class=format!("number tone {tone}")>{icon(svg)}{format_speed(Some(rate), UNITS)}</span> },
+        )
     };
-    let eta = (t.download_rate > 0)
-        .then(|| view! { <span class="number">{format_eta(Some(t.eta_secs))}</span> });
+    let eta = (t.download_rate > 0).then(|| view! { <span class="number">{format_eta(Some(t.eta_secs))}</span> });
     view! {
         <strong>{t.name.clone()}</strong>
         <span class="track" aria-hidden="true">
