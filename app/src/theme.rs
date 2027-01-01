@@ -411,7 +411,7 @@ pub enum Surface {
     Header,
 }
 
-fn radius(value: f32) -> iced::border::Radius {
+pub fn radius(value: f32) -> iced::border::Radius {
     iced::border::Radius::from(value)
 }
 

@@ -21,6 +21,7 @@ use crate::app::{App, ColumnState, Message, TABLE_BODY_ID, TABLE_HEADER_ID};
 use crate::model::{Align, Column, StatusGroup, TorrentSnapshot};
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::focusable::{focusable, group, quiet, Kind};
 use super::icons::{icon, Icon};
 use super::torrent_rows::{Look, Shared, TorrentRows};
 use super::widgets::{ellipsize, hline, label, number, small, tip, vline};
@@ -37,7 +38,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let range = app.visible_rows();
     let look = |torrent: &TorrentSnapshot| Look {
         selected: app.selection.contains(&torrent.id),
-        is_cursor: app.cursor.as_ref() == Some(&torrent.id) && app.focus == crate::app::FocusArea::Table,
+        is_cursor: app.cursor.as_ref() == Some(&torrent.id) && app.area_focused(crate::app::FocusArea::Table),
         alpha: app.fade(&torrent.id),
     };
     let rows = TorrentRows {
@@ -73,7 +74,7 @@ fn header<'a>(app: &'a App, columns: &[ColumnState]) -> Element<'a, Message> {
     // 內容區右邊有垂直捲軸，表頭補上同樣的寬度才會對齊。
     cells = cells.push(space().width(Length::Fixed(size::SCROLLBAR + 4.0)));
 
-    let strip = scrollable(cells)
+    let strip = scrollable(group(cells))
         .id(TABLE_HEADER_ID)
         .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))
         .width(Length::Fill)
@@ -147,7 +148,7 @@ fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
         .interaction(mouse::Interaction::ResizingHorizontally)
         .on_press(Message::ColumnResizeStart(column));
 
-    row![sort_button, grip].into()
+    row![focusable(sort_button, Kind::Button).selected(sorted).ring_inside(), grip].into()
 }
 
 /// 表頭右鍵選單：38 個欄位的顯示開關。
@@ -169,7 +170,7 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
         }
         list = list.push(check);
     }
-    container(
+    let menu = container(
         scrollable(list)
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
@@ -178,8 +179,8 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
     )
     .width(Length::Fixed(size::MENU_WIDTH))
     .max_height(420.0)
-    .style(theme::elevated)
-    .into()
+    .style(theme::elevated);
+    quiet(menu).into()
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────

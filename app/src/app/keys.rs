@@ -1,6 +1,7 @@
 // qbt-rs — 主程式：鍵盤操作與選單
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::focus::Step;
 use super::*;
 
 /// 開著的下拉選單。
@@ -62,8 +63,12 @@ impl App {
                 self.modifiers = modifiers;
                 Task::none()
             }
-            keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            keyboard::Event::KeyPressed { key, modifiers, repeat, .. } => {
                 self.modifiers = modifiers;
+                // 按著不放時重複送來的不算：第一下開啟的對話框會馬上被確認。
+                if repeat && matches!(key, Key::Named(Named::Enter | Named::Space)) {
+                    return Task::none();
+                }
                 self.on_key(key, modifiers)
             }
             keyboard::Event::KeyReleased { modifiers, .. } => {
@@ -75,9 +80,12 @@ impl App {
 
     pub(super) fn on_key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
         let (key, modifiers) = crate::platform::normalize_key(key, modifiers);
-        // 鎖住時只有鎖定畫面的輸入框（Enter 由輸入框自己送出），快捷鍵都不作用。
+        // 鎖住時只有鎖定畫面的元件（Enter 由輸入框自己送出），快捷鍵都不作用。
         if self.locked {
-            return Task::none();
+            return match key {
+                Key::Named(Named::Tab) => self.move_focus(if modifiers.shift() { Step::Previous } else { Step::Next }),
+                _ => Task::none(),
+            };
         }
         let ctrl = modifiers.command();
         let shift = modifiers.shift();
@@ -88,6 +96,18 @@ impl App {
             return Task::none();
         }
 
+        // 焦點在按鈕、核取方塊之類的元件上：方向鍵先在同一組裡移動。元件自己沒有用到的空白鍵不做別的事，
+        // 不然會操作到看起來沒有焦點的列表；在主畫面，Enter 也一樣。
+        if self.widget_focus && self.menu.is_none() && !ctrl && !alt {
+            if let Key::Named(named) = key {
+                if named == Named::Space || (named == Named::Enter && self.dialog.is_none()) {
+                    return Task::none();
+                }
+                if let Some(task) = (!shift).then(|| self.move_in_group(named)).flatten() {
+                    return task;
+                }
+            }
+        }
         if let Some(task) = self.rule_editor_key(&key, ctrl) {
             return task;
         }
@@ -96,25 +116,20 @@ impl App {
                 return task;
             }
         }
-        // 對話框開啟時只處理 Esc、Enter 與 Tab。iced 的輸入框不會自己處理 Tab，
-        // 所以由這裡把焦點移到下一個／上一個輸入框（iced 0.14 只有輸入框能取得焦點）。
+        // 對話框開啟時只處理 Esc、Enter 與移動焦點的鍵（見 focus.rs）。
         if self.dialog.is_some() {
             return match key {
-                // 設定對話框：Ctrl+Tab／Ctrl+Shift+Tab 換頁（macOS 也是 Ctrl，⌘Tab 是切換程式；頁面清單的按鈕不能用 Tab 移過去）。
+                // 設定對話框：Ctrl+Tab／Ctrl+Shift+Tab 換頁（macOS 也是 Ctrl，⌘Tab 是切換程式）。
                 Key::Named(Named::Tab) if modifiers.control() && matches!(self.dialog, Some(Dialog::Settings(_))) => {
                     if let Some(Dialog::Settings(form)) = &mut self.dialog {
                         form.page = form.page.step(!shift);
                     }
                     Task::none()
                 }
-                Key::Named(Named::Tab) => {
-                    if shift {
-                        operation::focus_previous()
-                    } else {
-                        operation::focus_next()
-                    }
-                }
+                Key::Named(Named::Tab) => self.move_focus(if shift { Step::Previous } else { Step::Next }),
                 Key::Named(Named::Escape) => self.close_dialog(),
+                // 回到對話框裡的清單（RSS 規則、搜尋來源）。
+                Key::Named(Named::F6) => self.leave_widget(),
                 Key::Named(Named::Enter) => {
                     self.submit_dialog();
                     self.after_submit()
@@ -125,6 +140,21 @@ impl App {
 
         if let Some(state) = self.menu {
             return self.on_menu_key(state, key, alt);
+        }
+
+        if !ctrl && !alt {
+            if let Key::Named(named) = key {
+                match named {
+                    Named::Tab => return self.move_focus(if shift { Step::Previous } else { Step::Next }),
+                    // 回到側欄、列表、詳細面板。Esc 先離開按鈕，再按一次才做別的。
+                    Named::Escape if self.widget_focus => return self.leave_widget(),
+                    Named::F6 => {
+                        let leave = self.leave_widget();
+                        return Task::batch([leave, self.switch_area(shift)]);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         // Alt+1／Alt+3 切換「傳輸」與「RSS」分頁（qBittorrent mainwindow.cpp 的 switchTransferShortcut／switchRSSShortcut）。
@@ -163,13 +193,6 @@ impl App {
                     self.search.clear();
                     return self.filter_changed();
                 }
-            }
-            Key::Named(Named::F6) => {
-                self.focus = match (self.focus, shift) {
-                    (FocusArea::Sidebar, false) | (FocusArea::Details, true) => FocusArea::Table,
-                    (FocusArea::Table, false) | (FocusArea::Sidebar, true) => FocusArea::Details,
-                    (FocusArea::Details, false) | (FocusArea::Table, true) => FocusArea::Sidebar,
-                };
             }
             // 同 qBittorrent：Tracker 分頁有焦點時，F2 編輯 tracker 網址。
             Key::Named(Named::F2) if self.trackers_focused() => return self.tracker_command(TrackerCommand::Edit),
@@ -251,6 +274,21 @@ impl App {
             }
             _ => {}
         }
+        Task::none()
+    }
+
+    /// F6：在有焦點的區塊之間切換。
+    fn switch_area(&mut self, back: bool) -> Task<Message> {
+        match self.page {
+            Page::Rss => return self.rss_key(&Key::Named(Named::F6)).unwrap_or_else(Task::none),
+            Page::Transfers => {}
+            _ => return Task::none(),
+        }
+        self.focus = match (self.focus, back) {
+            (FocusArea::Sidebar, false) | (FocusArea::Details, true) => FocusArea::Table,
+            (FocusArea::Table, false) | (FocusArea::Sidebar, true) => FocusArea::Details,
+            (FocusArea::Details, false) | (FocusArea::Table, true) => FocusArea::Sidebar,
+        };
         Task::none()
     }
 

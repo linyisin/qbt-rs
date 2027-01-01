@@ -7,6 +7,7 @@ use crate::model::TorrentState;
 mod auto_management;
 mod dialogs;
 mod drops;
+mod focus;
 mod list;
 mod pickers;
 mod rss_and_search;

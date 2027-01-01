@@ -7,9 +7,10 @@
 use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, space, text, Stack};
 use iced::{Alignment, Element, Length};
 
-use crate::app::{App, FocusArea, Message, Page, PaneKind};
+use crate::app::{App, FocusArea, Message, Page, PaneKind, DIALOG};
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::focusable::{focusable, shield, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, hline, vline};
 use super::{details, dialogs, menu_bar, rss, sidebar, status_bar, toolbar, torrent_table};
@@ -44,7 +45,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let table = container(torrent_table::view(app))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::focus_frame(Surface::List, app.focus == FocusArea::Table));
+        .style(theme::focus_frame(Surface::List, app.area_focused(FocusArea::Table)));
 
     let main: Element<'_, Message> = if app.settings.show_details {
         // 上下分隔用 pane_grid，可以拖曳調整列表與詳細面板的比例。
@@ -54,13 +55,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     container(torrent_table::view(app))
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .style(theme::focus_frame(Surface::List, app.focus == FocusArea::Table)),
+                        .style(theme::focus_frame(Surface::List, app.area_focused(FocusArea::Table))),
                 ),
                 PaneKind::Details => Element::from(
                     container(details::view(app))
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .style(theme::focus_frame(Surface::Panel, app.focus == FocusArea::Details)),
+                        .style(theme::focus_frame(Surface::Panel, app.area_focused(FocusArea::Details))),
                 ),
             })
         })
@@ -80,7 +81,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 container(sidebar::view(app))
                     .width(Length::Fixed(size::SIDEBAR_WIDTH))
                     .height(Length::Fill)
-                    .style(theme::focus_frame(Surface::Sidebar, app.focus == FocusArea::Sidebar)),
+                    .style(theme::focus_frame(Surface::Sidebar, app.area_focused(FocusArea::Sidebar))),
             )
             .push(vline());
     }
@@ -101,7 +102,10 @@ fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> El
 
     let base = container(layout).width(Length::Fill).height(Length::Fill).style(theme::surface(Surface::Base));
 
-    let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
+    // 選單與對話框開著時，底下的主畫面不收鍵盤。
+    let covered = app.menu.is_some() || app.dialog.is_some();
+    let on_press = app.widget_focus.then_some(Message::WidgetFocus(false));
+    let mut layers: Vec<Element<'_, Message>> = vec![shield(base, covered, on_press.clone()).into()];
 
     // 下拉選單：選單列以下鋪一層透明的點擊區，點選單外面就關閉；選單列本身不蓋住，
     // 滑鼠移到別的根項目時才能直接切換。用鍵盤開啟的右鍵選單不屬於選單列，整個視窗都蓋住。
@@ -120,15 +124,17 @@ fn finish<'a>(app: &'a App, mut layout: iced::widget::Column<'a, Message>) -> El
     }
 
     if let Some(dialog) = &app.dialog {
-        layers.push(opaque(
+        let layer = opaque(
             mouse_area(
                 container(opaque(dialogs::view_with_pick_error(app, dialog)))
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
+                    .id(DIALOG)
                     .style(theme::scrim),
             )
             .on_press(Message::CloseDialog),
-        ));
+        );
+        layers.push(shield(layer, false, on_press).into());
     }
 
     layers.extend(rss::drag_hint(app));
@@ -158,10 +164,13 @@ fn notice_bar(notice: &str) -> Element<'_, Message> {
         row![
             icon(Icon::Warning, size::ICON, IconTone::Status(crate::model::StatusGroup::Error)),
             body(notice).width(Length::Fill),
-            button(text("關閉").size(size::TEXT_SMALL).font(theme::FONT_UI))
-                .padding([size::SPACE_1, size::SPACE_3])
-                .style(theme::secondary_button)
-                .on_press(Message::DismissNotice),
+            focusable(
+                button(text("關閉").size(size::TEXT_SMALL).font(theme::FONT_UI))
+                    .padding([size::SPACE_1, size::SPACE_3])
+                    .style(theme::secondary_button)
+                    .on_press(Message::DismissNotice),
+                Kind::Button,
+            ),
         ]
         .spacing(size::SPACE_2)
         .align_y(Alignment::Center),
@@ -204,7 +213,7 @@ fn lock_screen(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
-    card = card.push(
+    card = card.push(focusable(
         iced::widget::checkbox(app.unlock_show)
             .label("顯示密碼")
             .on_toggle(Message::ShowLockPassword)
@@ -213,7 +222,8 @@ fn lock_screen(app: &App) -> Element<'_, Message> {
             .font(theme::FONT_UI)
             .spacing(size::SPACE_2)
             .style(theme::check),
-    );
+        Kind::Check,
+    ));
     let unlock = (!app.unlock_input.is_empty()).then_some(Message::Unlock);
     card = card.push(row![space().width(Length::Fill), super::widgets::primary_button("解鎖", unlock)]);
     container(container(card).width(Length::Fixed(size::LOCK_CARD_WIDTH)).padding(size::SPACE_6).style(theme::dialog))

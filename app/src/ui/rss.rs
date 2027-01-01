@@ -26,6 +26,7 @@ use crate::rss::session::{relative_name, Node};
 use crate::theme::{self, size, IconTone, Surface};
 
 use super::drag_list::{drag_list, Rows};
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
 use super::widgets::{
@@ -70,13 +71,14 @@ pub fn page_tabs(app: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
-        tabs = tabs.push(tip(
+        let face = tip(
             column![face, indicator].width(Length::Shrink),
             format!("{caption}（{shortcut}）"),
             tooltip::Position::Bottom,
-        ));
+        );
+        tabs = tabs.push(focusable(face, Kind::Button).selected(selected).ring_inside());
     }
-    container(tabs)
+    group(tabs)
         .width(Length::Fill)
         .height(Length::Fixed(size::TAB_BAR_HEIGHT))
         .padding([0.0, size::SPACE_1])
@@ -97,12 +99,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 container(feed_list(app))
                     .width(Length::Fixed(size::RSS_FEED_LIST_WIDTH))
                     .height(Length::Fill)
-                    .style(theme::focus_frame(Surface::Sidebar, app.rss_page.focus_feeds)),
+                    .style(theme::focus_frame(Surface::Sidebar, app.rss_page.focus_feeds && !app.widget_focus)),
                 vline(),
                 container(article_list(app))
                     .width(Length::Fixed(size::RSS_ARTICLE_LIST_WIDTH))
                     .height(Length::Fill)
-                    .style(theme::focus_frame(Surface::List, !app.rss_page.focus_feeds)),
+                    .style(theme::focus_frame(Surface::List, !app.rss_page.focus_feeds && !app.widget_focus)),
                 vline(),
                 container(article_view(app))
                     .width(Length::Fill)

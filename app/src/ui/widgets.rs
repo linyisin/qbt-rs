@@ -12,6 +12,7 @@ use crate::app::Message;
 use crate::model::{FileColumn, FileSort};
 use crate::theme::{self, size, IconTone};
 
+use super::focusable::{focusable, Kind};
 use super::icons::{icon, Icon};
 
 /// 表格與側欄用的文字（13px，不換行）。
@@ -89,7 +90,7 @@ pub fn file_header_cell<'a>(
         (true, false) => "（目前遞增，再按一次改成遞減）",
         (true, true) => "（目前遞減，再按一次改成遞增）",
     };
-    tip(
+    let cell = tip(
         button(content.spacing(size::SPACE_1).align_y(Alignment::Center).height(Length::Fill))
             .width(width)
             .height(Length::Fixed(size::HEADER_HEIGHT))
@@ -98,20 +99,23 @@ pub fn file_header_cell<'a>(
             .on_press(on_press(column)),
         format!("依{}排序{direction}", column.title()),
         tooltip::Position::Bottom,
-    )
+    );
+    focusable(cell, Kind::Button).selected(sorted).ring_inside().into()
 }
 
 /// 工具列的純圖示按鈕。純圖示按鈕一定要有 tooltip 文字（CLAUDE.md §8）。
 /// `on_press` 為 `None` 時按鈕停用，圖示變成停用色。
 pub fn icon_button<'a>(glyph: Icon, hint: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    let tone = if on_press.is_some() { IconTone::Primary } else { IconTone::Disabled };
+    let enabled = on_press.is_some();
+    let tone = if enabled { IconTone::Primary } else { IconTone::Disabled };
     let button = button(container(icon(glyph, size::ICON, tone)).center_x(Length::Fill).center_y(Length::Fill))
         .width(Length::Fixed(size::TOOLBAR_BUTTON))
         .height(Length::Fixed(size::TOOLBAR_BUTTON))
         .padding(0)
         .style(theme::toolbar_button)
         .on_press_maybe(on_press);
-    tip(button, crate::platform::shortcuts(hint), tooltip::Position::Bottom)
+    let button = tip(button, crate::platform::shortcuts(hint), tooltip::Position::Bottom);
+    focusable(button, Kind::Button).enabled(enabled).into()
 }
 
 /// 水平的 1px 分隔線。
@@ -126,22 +130,24 @@ pub fn vline<'a>() -> Rule<'a> {
 
 /// 主要按鈕。
 pub fn primary_button<'a>(caption: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(container(body(caption)).center_y(Length::Fill))
+    let enabled = on_press.is_some();
+    let face = button(container(body(caption)).center_y(Length::Fill))
         .height(Length::Fixed(size::CONTROL_HEIGHT))
         .padding([0.0, size::SPACE_4])
         .style(theme::primary_button)
-        .on_press_maybe(on_press)
-        .into()
+        .on_press_maybe(on_press);
+    focusable(face, Kind::Button).enabled(enabled).into()
 }
 
 /// 次要按鈕。
 pub fn secondary_button<'a>(caption: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(container(body(caption)).center_y(Length::Fill))
+    let enabled = on_press.is_some();
+    let face = button(container(body(caption)).center_y(Length::Fill))
         .height(Length::Fixed(size::CONTROL_HEIGHT))
         .padding([0.0, size::SPACE_4])
         .style(theme::secondary_button)
-        .on_press_maybe(on_press)
-        .into()
+        .on_press_maybe(on_press);
+    focusable(face, Kind::Button).enabled(enabled).into()
 }
 
 /// 估計一個字元在介面字型下的寬度（以 em 為單位）。

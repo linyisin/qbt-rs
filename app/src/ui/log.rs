@@ -14,6 +14,7 @@ use crate::log::MsgType;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
 use super::widgets::{ellipsize, hline, label, number, small, tip};
@@ -55,9 +56,10 @@ fn tabs(app: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
-        bar = bar.push(column![face, indicator].width(Length::Shrink));
+        let face = column![face, indicator].width(Length::Shrink);
+        bar = bar.push(focusable(face, Kind::Button).selected(selected).ring_inside());
     }
-    container(bar)
+    group(bar)
         .width(Length::Fill)
         .height(Length::Fixed(size::TAB_BAR_HEIGHT))
         .padding([0.0, size::SPACE_1])

@@ -402,7 +402,7 @@ fn main() -> iced::Result {
     load_fonts();
     #[cfg(target_os = "macos")]
     macos_events::install();
-    iced::daemon(move || App::boot(options.clone()), App::update, App::view)
+    iced::daemon(move || App::boot(options.clone()), App::on_message, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)

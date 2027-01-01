@@ -1,10 +1,13 @@
 // Modified by qbt-rs (https://github.com/linyisin/qbt-rs), 2026-12-31: a changed quad's shadow is
-// redrawn too. MIT license, see ../LICENSE.
+// redrawn too; 2027-01-01: so is all of a changed text that isn't aligned to the top left
+// (drawn_text). MIT license, see ../LICENSE.
 
 use crate::Primitive;
 use crate::core::renderer::Quad;
+use crate::core::alignment::Vertical;
+use crate::core::text::Alignment;
 use crate::core::{
-    self, Background, Color, Point, Rectangle, Svg, Transformation,
+    self, Background, Color, Point, Rectangle, Svg, Transformation, Vector,
 };
 use crate::graphics::damage;
 use crate::graphics::layer;
@@ -238,7 +241,7 @@ impl Layer {
             |item| {
                 item.as_slice()
                     .iter()
-                    .filter_map(Text::visible_bounds)
+                    .filter_map(drawn_text)
                     .map(|bounds| bounds * item.transformation())
                     .collect()
             },
@@ -247,7 +250,7 @@ impl Layer {
                     text_a.as_slice(),
                     text_b.as_slice(),
                     |text| {
-                        text.visible_bounds()
+                        drawn_text(text)
                             .into_iter()
                             .map(|bounds| bounds * text_a.transformation())
                             .collect()
@@ -300,6 +303,38 @@ impl Layer {
         damage.extend(images);
         damage
     }
+}
+
+/// Where a text is drawn. `Text::visible_bounds` takes the position of a centered or right-aligned
+/// text for its top left corner, so only a part of it would be redrawn.
+fn drawn_text(text: &Text) -> Option<Rectangle> {
+    let Text::Cached {
+        bounds,
+        align_x,
+        align_y,
+        clip_bounds,
+        ..
+    } = text
+    else {
+        return text.visible_bounds();
+    };
+
+    let left = match align_x {
+        Alignment::Default | Alignment::Left | Alignment::Justified => 0.0,
+        Alignment::Center => bounds.width / 2.0,
+        Alignment::Right => bounds.width,
+    };
+    let above = match align_y {
+        Vertical::Top => 0.0,
+        Vertical::Center => bounds.height / 2.0,
+        Vertical::Bottom => bounds.height,
+    };
+
+    if left.is_infinite() || above.is_infinite() {
+        return Some(*clip_bounds);
+    }
+
+    (*bounds - Vector::new(left, above)).intersection(clip_bounds)
 }
 
 impl Default for Layer {
@@ -419,5 +454,53 @@ impl<T> Item<T> {
             Item::Group(group, _, _) => group.as_slice(),
             Item::Cached(cache, _, _) => cache,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Font, Pixels, Size};
+
+    fn layer(content: &str, align_x: Alignment, align_y: Vertical) -> Layer {
+        let area = Rectangle::new(Point::ORIGIN, Size::new(200.0, 200.0));
+        let mut layer = <Layer as graphics::Layer>::with_bounds(area);
+        let text = core::Text {
+            content: content.to_owned(),
+            bounds: Size::new(80.0, 20.0),
+            size: Pixels(14.0),
+            line_height: core::text::LineHeight::Absolute(Pixels(20.0)),
+            font: Font::DEFAULT,
+            align_x,
+            align_y,
+            shaping: core::text::Shaping::Basic,
+            wrapping: core::text::Wrapping::None,
+        };
+        layer.draw_text(
+            text,
+            Point::new(100.0, 100.0),
+            Color::BLACK,
+            area,
+            Transformation::IDENTITY,
+        );
+        layer
+    }
+
+    #[test]
+    fn a_changed_text_is_redrawn_where_it_is_drawn() {
+        let damage = |align_x, align_y| {
+            Layer::damage(
+                &layer("a", align_x, align_y),
+                &layer("b", align_x, align_y),
+            )
+        };
+        let at = |x, y| Rectangle::new(Point::new(x, y), Size::new(80.0, 20.0));
+        for area in damage(Alignment::Left, Vertical::Center) {
+            assert_eq!(area, at(100.0, 90.0));
+        }
+        for area in damage(Alignment::Right, Vertical::Bottom) {
+            assert_eq!(area, at(20.0, 80.0));
+        }
+        assert!(!damage(Alignment::Center, Vertical::Top).is_empty());
     }
 }
