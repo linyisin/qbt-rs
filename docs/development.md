@@ -255,10 +255,10 @@ cargo run -p third-party-licenses -- --check  # 檢查是不是最新的（不�
 ### 發佈流程
 
 ```sh
-# 版本號改好、docs/releases/v0.2.0.md 寫好、合併進 main 之後
+# 版本號改好、docs/releases/v0.3.0.md 寫好、合併進 main 之後
 git switch main && git pull
-git tag -a v0.2.0 -m "qbt-rs 0.2.0"
-git push origin v0.2.0
+git tag -a v0.3.0 -m "qbt-rs 0.3.0"
+git push origin v0.3.0
 ```
 
 push tag 之後，`.github/workflows/release.yml` 會確認版本號與 tag 一致、授權文件是最新的，在三個平台上測試、建置並打包（Linux 在 Ubuntu 22.04 上建置；macOS 是 Intel 與 Apple 晶片合一的 .dmg），再打包含 rqbit submodule 的完整原始碼，最後建立 GitHub Release 並附上 `SHA256SUMS`。GitHub 自動附的「Source code」壓縮檔不含 submodule，所以另外附上完整原始碼，履行 GPL-3.0 第 6 條。在 Actions 頁面手動執行同一個 workflow 只會打包、不會發佈，可以先下載來試。
