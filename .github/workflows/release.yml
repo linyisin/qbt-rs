@@ -126,7 +126,10 @@ jobs:
             macOS)
               target/release/qbt-rs --export-app "dist/$NAME"
               ln -s /Applications "dist/$NAME/Applications"
-              hdiutil create -volname qbt-rs -srcfolder "dist/$NAME" -format UDZO "dist/$NAME.dmg"
+              # 要指定大小：hdiutil 自己估的有時候不夠（內容 120 MB 時一定失敗，No space left on device）。
+              # 壓縮後多出來的空間不佔檔案大小。
+              size=$(( $(du -sm "dist/$NAME" | cut -f1) * 3 / 2 + 20 ))
+              hdiutil create -volname qbt-rs -srcfolder "dist/$NAME" -size "${size}m" -format UDZO "dist/$NAME.dmg"
               ;;
           esac
           rm -r "dist/$NAME"
