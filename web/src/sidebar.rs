@@ -68,22 +68,14 @@ pub fn Sidebar() -> impl IntoView {
         let count = move || matching(store, TorrentFilter { tag: b.clone(), ..Default::default() });
         item(store, icon(icons::TAG), label, move |f| f.tag == a, count, move |f| f.tag = c.clone())
     };
-    // tracker 清單在另外的資料裡，用「編號在不在這個 tracker 的清單裡」篩選。
-    let by_tracker = move |host: String| {
-        let name = host.clone();
-        let ids = move || store.labels.with(|l| l.trackers.get(&name).cloned().unwrap_or_default());
-        let (a, b, c) = (ids.clone(), ids.clone(), ids);
-        let chosen = move |f: &TorrentFilter| f.id_set.is_some() && f.id_set == Some(a());
-        item(
-            store,
-            icon(icons::TRACKER),
-            host,
-            chosen,
-            move || b().len(),
-            move |f| {
-                f.id_set = Some(untrack(&c));
-            },
-        )
+    let by_tracker = move |label: String, host: Option<String>| {
+        let (a, b) = (host.clone(), host.clone());
+        let chosen = Memo::new(move |_| store.tracker.with(|t| *t == a));
+        let count = move || match &b {
+            Some(host) => store.labels.with(|l| l.trackers.get(host).map_or(0, |ids| ids.len())),
+            None => store.torrents.with(|t| t.len()),
+        };
+        item(store, icon(icons::TRACKER), label, move |_| chosen.get(), count, move |_| store.tracker.set(host.clone()))
     };
 
     view! {
@@ -128,11 +120,8 @@ pub fn Sidebar() -> impl IntoView {
                 </div>
             </For>
             <h2>"Tracker"</h2>
-            {item(
-                store, icon(icons::TRACKER), "全部".into(), |f| f.id_set.is_none(),
-                move || store.torrents.with(|t| t.len()), |f| f.id_set = None,
-            )}
-            <For each=move || hosts.get() key=|host| host.clone() let:host>{by_tracker(host)}</For>
+            {by_tracker("全部".into(), None)}
+            <For each=move || hosts.get() key=|host| host.clone() let:host>{by_tracker(host.clone(), Some(host))}</For>
             <Show when=move || store.narrow.get()><h2>"主題"</h2><ThemePicker/></Show>
         </nav>
     }

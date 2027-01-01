@@ -114,6 +114,8 @@ pub struct Store {
     pub tick: RwSignal<u32>,
 
     pub filter: RwSignal<TorrentFilter>,
+    /// 側欄選的 tracker 主機；編號清單會變，所以記主機，用到時再查。
+    pub tracker: RwSignal<Option<String>>,
     pub search: RwSignal<String>,
     pub sort: RwSignal<SortSpec>,
     pub columns: RwSignal<Columns>,
@@ -138,6 +140,8 @@ pub struct Store {
 
     mirror: StoredValue<Mirror>,
     wake: StoredValue<Option<UnboundedSender<()>>>,
+    /// 登出過幾次：登出之前送的要求，回應不能再用。
+    logouts: StoredValue<u32>,
 }
 
 fn visible(torrents: &HashMap<String, Row>, filter: &TorrentFilter, search: &str, sort: SortSpec) -> Vec<Row> {
@@ -155,6 +159,12 @@ impl Store {
     pub fn new() -> Self {
         let torrents = RwSignal::new(HashMap::new());
         let filter = RwSignal::new(TorrentFilter::default());
+        let labels = RwSignal::new(Labels::default());
+        let tracker = RwSignal::new(None::<String>);
+        let in_tracker = Memo::new(move |_| {
+            let host = tracker.get()?;
+            Some(labels.with(|l| l.trackers.get(&host).cloned().unwrap_or_default()))
+        });
         let search = RwSignal::new(String::new());
         let sort = RwSignal::new(load_sort());
         let columns = RwSignal::new(Columns::load());
@@ -165,16 +175,18 @@ impl Store {
             session: RwSignal::new(Session::Unknown),
             offline: RwSignal::new(false),
             torrents,
-            labels: RwSignal::default(),
+            labels,
             server: RwSignal::default(),
             history: RwSignal::default(),
             tick: RwSignal::new(0),
             filter,
+            tracker,
             search,
             sort,
             columns,
             rows: Memo::new(move |_| {
-                torrents.with(|t| filter.with(|f| search.with(|text| visible(t, f, text, sort.get()))))
+                let filter = TorrentFilter { id_set: in_tracker.get(), ..filter.get() };
+                torrents.with(|t| search.with(|text| visible(t, &filter, text, sort.get())))
             }),
             selected: RwSignal::default(),
             cursor: RwSignal::new(None),
@@ -188,6 +200,7 @@ impl Store {
             notice: RwSignal::default(),
             mirror: StoredValue::new(Mirror::default()),
             wake: StoredValue::new(None),
+            logouts: StoredValue::new(0),
         }
     }
 
@@ -219,7 +232,12 @@ impl Store {
 
     async fn sync(self) {
         let rid = self.mirror.with_value(|m| m.rid).to_string();
-        match api::get("sync/maindata", &[("rid", &rid)]).await {
+        let logouts = self.logouts.get_value();
+        let answer = api::get("sync/maindata", &[("rid", &rid)]).await;
+        if self.logouts.get_value() != logouts {
+            return;
+        }
+        match answer {
             Ok(Value::Object(answer)) => {
                 self.offline.set(false);
                 self.apply(&answer);
@@ -235,6 +253,7 @@ impl Store {
 
     /// 清掉手上的資料，顯示登入畫面。
     pub fn logged_out(self) {
+        self.logouts.update_value(|n| *n += 1);
         self.mirror.set_value(Mirror::default());
         self.torrents.update(HashMap::clear);
         self.select(None);

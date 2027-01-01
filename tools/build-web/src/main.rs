@@ -20,12 +20,13 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TARGET: &str = "wasm32-unknown-unknown";
 
 fn main() -> Result {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize()?;
+    // 不用 canonicalize()：Windows 上會變成 `\\\\?\\` 開頭，有些編譯工具不能在那種資料夾裡執行。
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).ok_or("找不到專案的資料夾")?;
     let web = root.join("web");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
         .args(["build", "--locked", "--profile", "web", "-p", "qbt-web", "--target", TARGET])
-        .current_dir(&root)
+        .current_dir(root)
         .status()?;
     if !status.success() {
         return Err(format!("網頁編譯失敗。缺少編譯目標時執行：rustup target add {TARGET}").into());
