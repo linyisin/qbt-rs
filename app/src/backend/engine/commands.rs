@@ -371,7 +371,8 @@ impl LibrqbitBackend {
             }
             Command::RemoveTag(name) => self.remove_tag(name),
             Command::SetFilePriority { id, files, priority } => self.set_file_priority(&id, &files, priority),
-            Command::Add(request) => self.shared.add(request),
+            Command::Add(request) => self.shared.add(request, AddExtras::default()),
+            Command::AddWith(request, extras) => self.shared.add(request, extras),
             Command::SetGlobalDownloadLimit(limit) | Command::SetGlobalUploadLimit(limit) => {
                 let upload = matches!(command, Command::SetGlobalUploadLimit(_));
                 let mut state = self.shared.lock();

@@ -677,13 +677,7 @@ impl App {
         form: &ShareLimitsForm,
     ) -> Result<(), BackendError> {
         let name = name.trim().to_string();
-        // 同 qBittorrent `Session::isValidCategoryName`。
-        let valid = !name.is_empty()
-            && !name.contains('\\')
-            && !name.starts_with('/')
-            && !name.ends_with('/')
-            && !name.contains("//");
-        if !valid {
+        if !crate::backend::valid_category_name(&name) {
             Err(BackendError::new(
                 "分類名稱不正確",
                 "名稱不能是空白、不能有「\\」、不能用「/」開頭或結尾，也不能有連續的「//」",

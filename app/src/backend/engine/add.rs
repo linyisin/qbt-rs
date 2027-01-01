@@ -81,9 +81,9 @@ impl Drop for Removing {
 
 impl Shared {
     /// 新增 torrent。引擎還在啟動時先排隊，啟動完成後再加入（例如命令列帶進來的 torrent）。
-    pub(super) fn add(self: &Arc<Self>, request: AddRequest) -> Result<(), BackendError> {
+    pub(super) fn add(self: &Arc<Self>, request: AddRequest, extras: AddExtras) -> Result<(), BackendError> {
         let Some(engine) = self.engine.get() else {
-            self.lock().pending_adds.push(request);
+            self.lock().pending_adds.push((request, extras));
             return Ok(());
         };
         let size_limit = self.lock().downloads.torrent_file_size_limit();
@@ -274,6 +274,12 @@ impl Shared {
                     share_limits,
                     move_on_finish,
                     auto_managed,
+                    name_override: extras.name.filter(|n| !n.trim().is_empty()),
+                    forced: extras.forced && !stopped,
+                    sequential: extras.sequential,
+                    first_last_piece: extras.first_last_piece,
+                    download_limit: extras.download_limit,
+                    upload_limit: extras.upload_limit,
                     ..TorrentMeta::default()
                 },
             );

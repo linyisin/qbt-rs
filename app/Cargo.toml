@@ -47,6 +47,14 @@ base64 = "0.23"
 gethostname = "1"
 # 螢幕閱讀器（a11y.rs）。
 accesskit = "0.25"
+# 網頁介面的伺服器（web/）。除了 multer，都已經是 librqbit 與 reqwest 的依賴。
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+form_urlencoded = "1"
+# multipart/form-data（上傳 .torrent 檔）。
+multer = "3"
 
 # 通知區域（系統匣）圖示。Linux 用 ksni：純 Rust 的 StatusNotifierItem（D-Bus；KDE、COSMIC 等桌面），
 # 不需要 GTK 或 libappindicator。

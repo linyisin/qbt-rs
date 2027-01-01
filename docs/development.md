@@ -57,6 +57,7 @@
 | librqbit 的狀態轉成列表的一列 | `backend/engine/snapshot.rs` |
 | 各平台寫法不同的小事（快捷鍵文字、範例路徑、開啟網址、主控台） | `platform.rs` |
 | 搜尋：Torznab／JSON 設定檔／來源清單與同時搜尋 | `search/torznab.rs`／`definition.rs`／`mod.rs` |
+| 網頁介面的 API（開發中，見 [web-api.md](web-api.md)） | `web/` |
 | 安裝與移除 | `install/{linux,macos,windows}.rs` |
 | 只執行一份（socket、具名管道）／macOS 從 Finder 開檔與 ⌘Q | `instance.rs`／`macos_events.rs` |
 

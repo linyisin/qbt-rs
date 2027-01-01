@@ -100,7 +100,7 @@ pub(super) struct State {
     pub(super) peer_counters: HashMap<(String, String), (u64, u64, Instant)>,
     pub(super) limits: Limits,
     /// 引擎啟動完成前收到的新增要求。
-    pub(super) pending_adds: Vec<AddRequest>,
+    pub(super) pending_adds: Vec<(AddRequest, AddExtras)>,
     /// 正在交給引擎的新增要求有幾個，以及因此暫時不顯示的 torrent（見 `is_arriving`）。
     pub(super) adding: usize,
     pub(super) arriving: HashMap<String, Instant>,

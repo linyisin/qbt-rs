@@ -1627,6 +1627,20 @@ impl TorrentBackend for MockBackend {
             Command::QueueUp(ids) => inner.requeue(&ids, |hit, pos| if hit { pos * 2 - 3 } else { pos * 2 }),
             Command::QueueDown(ids) => inner.requeue(&ids, |hit, pos| if hit { pos * 2 + 3 } else { pos * 2 }),
             Command::Add(request) => inner.add(request)?,
+            Command::AddWith(request, extras) => {
+                inner.add(request)?;
+                let revision = inner.revision;
+                if let Some(t) = inner.torrents.last_mut() {
+                    t.changed_at = revision;
+                    if let Some(name) = extras.name {
+                        t.snap.name = name;
+                    }
+                    t.snap.sequential = extras.sequential;
+                    t.snap.first_last_piece = extras.first_last_piece;
+                    t.snap.download_limit = extras.download_limit;
+                    t.snap.upload_limit = extras.upload_limit;
+                }
+            }
             Command::RemoveCategory(name) => {
                 // 同 qBittorrent `removeCategory`：連子分類一起刪，torrent 改到父分類。
                 inner.revision += 1;
