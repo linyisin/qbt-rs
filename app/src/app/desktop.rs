@@ -153,7 +153,7 @@ impl App {
         crate::log::log_msg("開始結束 qbt-rs", crate::log::MsgType::Info);
         self.save_ui_state();
         // 引擎停止的途中不再接受網頁的操作。
-        self.web.apply(None, std::sync::Arc::clone(&self.backend));
+        self.web.apply(Ok(None), std::sync::Arc::clone(&self.backend));
         self.backend.save_before_exit();
         crate::file_logger::flush();
         self.menu = None;
@@ -185,9 +185,6 @@ impl App {
 
     /// 啟動時：照保存的設定開啟網頁介面。`--webui` 是這次執行用的：只聽本機，密碼每次都不同，不保存。
     pub(super) fn start_web(&mut self, temporary: Option<u16>) {
-        if let Some(dir) = self.data_dir() {
-            self.web_settings = crate::web::settings::WebSettings::load(dir);
-        }
         let Some(port) = temporary else {
             if self.web_settings.enabled {
                 self.apply_web_settings();
@@ -205,18 +202,13 @@ impl App {
             domains: Vec::new(),
             tls: None,
         };
-        self.web.apply(Some(settings), std::sync::Arc::clone(&self.backend));
+        self.web.apply(Ok(Some(settings)), std::sync::Arc::clone(&self.backend));
     }
 
     /// 照 `web_settings` 開啟、重新開啟或關閉。
     pub(super) fn apply_web_settings(&mut self) {
-        match self.web_settings.server() {
-            Ok(server) => self.web.apply(server, std::sync::Arc::clone(&self.backend)),
-            Err(error) => {
-                self.web.apply(None, std::sync::Arc::clone(&self.backend));
-                self.web_status_changed(crate::web::Status::Failed(error.to_string()));
-            }
-        }
+        let server = self.web_settings.server().map_err(|error| error.to_string());
+        self.web.apply(server, std::sync::Arc::clone(&self.backend));
     }
 
     pub(super) fn web_status_changed(&mut self, status: crate::web::Status) {

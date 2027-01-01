@@ -1106,7 +1106,9 @@ impl App {
 
     fn submit_web(&mut self, form: &SettingsForm) -> Result<(), BackendError> {
         let next = form.web.parse(&self.web_settings)?;
-        if next == self.web_settings {
+        // 上次沒有開成功的（例如連接埠被占用）再試一次。
+        let failed = matches!(self.web_status, crate::web::Status::Failed(_));
+        if next == self.web_settings && !failed {
             return Ok(());
         }
         if let Some(dir) = self.data_dir() {

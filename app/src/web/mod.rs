@@ -118,8 +118,8 @@ pub struct Manager {
 }
 
 impl Manager {
-    /// 換成這個設定；`None` 是停止。結果用 `Event::Status` 通知。
-    pub fn apply(&mut self, settings: Option<Settings>, backend: Arc<dyn TorrentBackend>) {
+    /// 換成這個設定；`Ok(None)` 是停止，`Err` 是設定不能用（也會停止）。結果用 `Event::Status` 通知。
+    pub fn apply(&mut self, settings: Result<Option<Settings>, String>, backend: Arc<dyn TorrentBackend>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let last = self.last.take();
         self.last = Some(runtime.spawn(async move {
@@ -129,8 +129,9 @@ impl Manager {
                 }
             }
             let (server, status) = match settings {
-                None => (None, Status::Off),
-                Some(settings) => {
+                Err(why) => (None, Status::Failed(why)),
+                Ok(None) => (None, Status::Off),
+                Ok(Some(settings)) => {
                     let scheme = if settings.tls.is_some() { "https" } else { "http" };
                     match start(settings, backend).await {
                         Ok(server) => {

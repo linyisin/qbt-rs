@@ -551,12 +551,22 @@ async fn new_settings_replace_the_running_server() {
     };
     let mut manager = Manager::default();
     for key in ["a", "b", "c"] {
-        manager.apply(Some(settings(key)), mock(1));
+        manager.apply(Ok(Some(settings(key))), mock(1));
     }
     until("最後的設定", async || ask("c").await == Some(200)).await;
     assert_eq!((ask("a").await, ask("b").await), (Some(401), Some(401)));
-    manager.apply(None, mock(1));
-    until("關閉", async || ask("c").await.is_none()).await;
+    manager.apply(Err("憑證不能用".into()), mock(1));
+    until("設定不能用時關閉", async || ask("c").await.is_none()).await;
+
+    // 連接埠被占用：開不成，讓出來之後同樣的設定再套用一次就好。
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    manager.apply(Ok(Some(settings("d"))), mock(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(other);
+    manager.apply(Ok(Some(settings("d"))), mock(1));
+    until("再試一次", async || ask("d").await == Some(200)).await;
+    manager.apply(Ok(None), mock(1));
+    until("關閉", async || ask("d").await.is_none()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

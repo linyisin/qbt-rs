@@ -2095,7 +2095,7 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
         .into()
 }
 
-/// Proxy 伺服器（qBittorrent「選項 → 連線 → Proxy 伺服器」）。類型是「不使用」時其他欄位都停用。
+/// 網頁介面（qBittorrent「選項 → 網頁 UI」）。
 fn web_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     use crate::app::{KeyChange, WebChange as W};
     use crate::web::{settings::MIN_PASSWORD_CHARS, Status};
@@ -2235,6 +2235,7 @@ fn web_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
     ]
 }
 
+/// Proxy 伺服器（qBittorrent「選項 → 連線 → Proxy 伺服器」）。類型是「不使用」時其他欄位都停用。
 fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
     use crate::app::{ConnectionChange as C, ProxyChange as P};
     use crate::net::ProxyKind;

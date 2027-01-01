@@ -476,6 +476,7 @@ impl App {
             BackendChoice::Librqbit(config) => {
                 app.geoip_dir = Some(config.data_dir.clone());
                 app.resolve_countries = crate::geoip::load_setting(&config.data_dir);
+                app.web_settings = crate::web::settings::WebSettings::load(&config.data_dir);
             }
         }
         let geoip_task = app.geoip_configure(false, geoip_download);
