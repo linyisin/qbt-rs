@@ -83,6 +83,11 @@ impl App {
         let shift = modifiers.shift();
         let alt = modifiers.alt();
 
+        // 正在拖曳 RSS 的項目：Esc 取消。
+        if key == Key::Named(Named::Escape) && self.rss_page.drag.take().is_some() {
+            return Task::none();
+        }
+
         if let Some(task) = self.rule_editor_key(&key, ctrl) {
             return task;
         }
@@ -109,10 +114,7 @@ impl App {
                         operation::focus_next()
                     }
                 }
-                Key::Named(Named::Escape) => {
-                    self.dialog = None;
-                    Task::none()
-                }
+                Key::Named(Named::Escape) => self.close_dialog(),
                 Key::Named(Named::Enter) => {
                     self.submit_dialog();
                     self.after_submit()

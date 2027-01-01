@@ -279,7 +279,7 @@ impl App {
             RuleMessage::Close => {
                 self.save_rules_from_editor();
                 self.dialog = None;
-                return Task::none();
+                return self.next_queued_add();
             }
             RuleMessage::Select(index) => {
                 self.save_rules_from_editor();

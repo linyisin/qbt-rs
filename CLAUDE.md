@@ -81,6 +81,8 @@ qbt-rs/
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
 - tracker 清單一律用 fork 的 `TrackerList`（順序與層級，BEP 12），文字用 `backend/trackers.rs` 轉換（空行分隔層級）；不要改回 `HashSet<Url>`。誰該宣告由 `tracker_comms/src/tracker_tiers.rs` 的 `plan()` 決定，改規則先改它的測試表（2026-12-29）。
 - `--seed`／`--backend mock` 不能和 `--data-dir`、`--no-dht` 等引擎選項一起用（程式會拒絕）：以前後面的選項會默默換回真的引擎，截圖時就連上網路、請路由器開連接埠（2026-12-29）。
+- Wayland 的拖放（`app/src/drop_wayland.rs`）借用 winit 的連線：一定要在 `iced::exit()` 之前 `drop_wayland::stop()`，不然會用到已經關閉的連線；桌面還沒同意動作（`wl_data_offer.action`）就送 `finish` 是違反協定，整個連線會被關掉（2026-12-31）。
+- `ui/root.rs` 最外層固定用 `Stack`：外層的元件種類一變，iced 會丟掉底下所有元件的狀態（捲動位置、按著的列）。
 - 不要新增定期寫入硬碟的東西；真的需要時，沒有變動就不寫，間隔以分鐘計。
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 
