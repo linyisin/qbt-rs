@@ -47,6 +47,9 @@ echo "── 開視窗（假資料）"
 "$app/Contents/MacOS/qbt-rs" --seed 1 --screenshot "$out/macos.png"
 test -s "$out/macos.png"
 
+echo "── 螢幕閱讀器讀得到視窗"
+"$repo/packaging/macos/read-window.sh" "$app/Contents/MacOS/qbt-rs"
+
 echo "── 引擎能啟動與正常結束"
 "$app/Contents/MacOS/qbt-rs" "${engine[@]}" --screenshot "$out/macos-engine.png"
 # 直接加入、不顯示對話框、加入後不開始。

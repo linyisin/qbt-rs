@@ -17,16 +17,16 @@ on run argv
     set out to ""
     set everything to entire contents of window 1 of p
     repeat with e in everything
-      set words to ""
+      set facts to ""
       repeat with a in {"AXRole", "AXTitle", "AXDescription", "AXValue"}
         try
-          set words to words & (value of attribute a of e as text) & " | "
+          set facts to facts & (value of attribute a of e as text) & " | "
         end try
       end repeat
-      set out to out & words & linefeed
-      if (item 2 of argv) is not "" and words contains "AXButton" and words contains (item 2 of argv) then
+      set out to out & facts & linefeed
+      if (item 2 of argv) is not "" and facts contains "AXButton" and facts contains (item 2 of argv) then
         perform action "AXPress" of e
-        return "pressed " & words
+        return "pressed " & facts
       end if
     end repeat
     return out
