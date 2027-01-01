@@ -374,7 +374,8 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **librqbit 新增 torrent 的編號衝突（已在 fork 修正）**：開啟續傳保存（JSON persistence）時，新 torrent 的編號是「已保存的最大編號 + 1」，兩個新增同時進行時會拿到同一個編號，第二個被誤判為 `AlreadyManaged`（「已經在清單裡」）而沒有加入。fork 的 `crates/librqbit/src/session.rs` 改成用原子計數器配號（檔頭有 Apache-2.0 §4 的修改說明），（2026-12-29 起改用上游的修法。）`backend/engine.rs` 的 `concurrent_adds_get_distinct_ids` 是回歸測試（拿掉修正會失敗）。
 - **速率顯示**（使用者回報「速率上下差距過大」後查證）：librqbit 每 100 毫秒取一次單一 torrent 的速率樣本，但 `SpeedEstimator` 只留 5 筆，等於只平均 0.5 秒。改成在 qbt-rs 後端照 libtorrent `stat_channel::second_tick` 的算法自己算（`backend/rate.rs`）：每秒取一次累計位元組的差，指數移動平均（平均 × 4/5 + 這一秒 × 1/5），單一 torrent、整個 session 與剩餘時間都用它。
 - **連線協定**：預設是「TCP 和 μTP」，同 qBittorrent（2027-01-02 起，見「μTP 實測」；以前只用 TCP）。同一個 peer 先試 TCP，1 秒內沒連上才也試 μTP。設定頁可以改成只用 TCP，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
-- **WebUI API**（2027-01-01，開發中）：`app/src/web/`，做了什麼、怎麼防護見 [web-api.md](web-api.md)。預設不開啟，設定頁之後才做。
+- **WebUI API**（2027-01-01）：`app/src/web/`，做了什麼、怎麼防護見 [web-api.md](web-api.md)。預設不開啟。
+- **網頁介面的設定頁**（2027-01-02）：桌面的「設定 → 網頁介面」，存在 `web.json`。和 qBittorrent 不同：預設只有這台電腦能連、沒有密碼不能啟用、沒有「本機不用登入」、金鑰只存雜湊。換設定時先等舊的伺服器停好再開（同一個連接埠），連續改好幾次時最後一次生效。
 - **網頁**（2027-01-02）：`web/`，Leptos 編譯成 WebAssembly，壓縮後約 320 KB，用 `tools/build-web` 打包，不需要 npm 或 trunk。資料模型、欄位、排序、篩選、單位與色值移到 `core/`，桌面與網頁共用。5000 個 torrent（2100 個在傳輸）時，網頁的主執行緒使用 2.9%，最久一次 45 ms。原因與說明見 [web-api.md](web-api.md)。取代下面 2026-12-27 的決定。
 - **不做 Web UI**（2026-12-27 決定，2026-12-29 改成要做）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽被吃掉的 Esc，按一次就能關閉。沒被吃掉的由 `on_key` 處理；以前兩邊都處理，排隊等著新增的 torrent 會被卡住（2026-12-31 修正）。

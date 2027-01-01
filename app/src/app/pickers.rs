@@ -21,6 +21,7 @@ pub struct FileKind {
 pub const TORRENT_FILES: FileKind = FileKind { name: "Torrent 檔案", extensions: &["torrent"] };
 pub const JSON_FILES: FileKind = FileKind { name: "JSON 檔案", extensions: &["json"] };
 pub const IP_FILTER_FILES: FileKind = FileKind { name: "IP 過濾檔", extensions: &["dat", "p2p", "p2b"] };
+pub const PEM_FILES: FileKind = FileKind { name: "PEM 檔案", extensions: &["pem", "crt", "cer", "key"] };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickWhat {

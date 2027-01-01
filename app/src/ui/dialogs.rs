@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text_input, Column as Col, Row};
 use iced::{Alignment, Element, Length};
 
-use crate::app::pickers::{Pick, PickWhat, IP_FILTER_FILES};
+use crate::app::pickers::{Pick, PickWhat, IP_FILTER_FILES, PEM_FILES};
 use crate::app::{
     AddForm, App, Dialog, LimitChoice, Message, PreviewState, QueueLimit, RssMessage, RssSettingChange, SettingsForm,
     SettingsMessage, SettingsPage, ShareLimitKind, ShareLimitsForm, ThemePref, DIALOG_INPUT_ID,
@@ -626,11 +626,11 @@ fn confirm_auto_managed<'a>(app: &'a App, ids: &[TorrentId]) -> Element<'a, Mess
     )
 }
 
-/// 會影響已經有的 torrent 時的提醒：圖示＋文字。
-fn path_warning<'a>(text: String) -> Element<'a, Message> {
+/// 提醒：圖示＋文字。
+fn warning_note<'a>(text: impl Into<String>) -> Element<'a, Message> {
     row![
         icon(Icon::Warning, size::ICON_SMALL, IconTone::Status(StatusGroup::Stalled)),
-        small(text).style(theme::status_text(StatusGroup::Stalled)),
+        small(text.into()).style(theme::status_text(StatusGroup::Stalled)),
     ]
     .spacing(size::SPACE_1)
     .align_y(Alignment::Center)
@@ -1210,7 +1210,7 @@ fn category_paths_section<'a>(
     }
     let policy = app.backend.download_settings().map(|d| d.auto.manual_on_category_path_change).unwrap_or(true);
     if let Some(warning) = rules.filter(|_| editing).and_then(|r| app.path_change_warning(&r, policy)) {
-        section = section.push(path_warning(warning));
+        section = section.push(warning_note(warning));
     }
     section.into()
 }
@@ -1279,6 +1279,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         SettingsPage::BitTorrent => bittorrent_page(form),
         SettingsPage::Rss => column![rss_settings(form)],
         SettingsPage::Search => column![search_settings(form)],
+        SettingsPage::Web => web_page(app, form),
         SettingsPage::Advanced => advanced_page(form),
     };
     // 左邊是頁面清單（同 qBittorrent 的選項對話框）；選取中的頁面用圖示＋accent 淡底，不只靠顏色。
@@ -1293,6 +1294,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             SettingsPage::BitTorrent => Icon::ArrowDownUp,
             SettingsPage::Rss => Icon::Rss,
             SettingsPage::Search => Icon::Search,
+            SettingsPage::Web => Icon::Globe,
             SettingsPage::Advanced => Icon::Gauge,
         };
         let face = button(
@@ -1376,7 +1378,6 @@ fn behavior_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
         check("減少動態效果（狀態改變時不淡入，直接切換）", s.reduce_motion, Message::SetReduceMotion),
         tray,
         file_log_section(app, &form.file_log),
-        note("Web UI 等其他設定之後提供。"),
     ]
 }
 
@@ -1670,7 +1671,7 @@ fn downloads_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> 
             )),
             note("下載完成後自動搬到儲存路徑。新增對話框裡沒有另外選資料夾時，使用預設儲存路徑。"),
         ]
-        .push(path_changes.map(path_warning))
+        .push(path_changes.map(warning_note))
         .spacing(size::SPACE_2),
         auto_section(f.auto),
         watched_folders(&f.watched_folders),
@@ -2095,6 +2096,145 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
 }
 
 /// Proxy 伺服器（qBittorrent「選項 → 連線 → Proxy 伺服器」）。類型是「不使用」時其他欄位都停用。
+fn web_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> {
+    use crate::app::{KeyChange, WebChange as W};
+    use crate::web::{settings::MIN_PASSWORD_CHARS, Status};
+    fn msg(change: W) -> Message {
+        Message::Settings(SettingsMessage::Web(change))
+    }
+    fn field<'a>(
+        hint: &str,
+        value: &'a str,
+        mono: bool,
+        secure: bool,
+        change: fn(String) -> W,
+    ) -> Element<'a, Message> {
+        text_input(hint, value)
+            .on_input(move |v| msg(change(v)))
+            .on_submit(Message::DialogSubmit)
+            .font(if mono { theme::FONT_MONO } else { theme::FONT_UI })
+            .size(size::TEXT_BODY)
+            .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+            .secure(secure)
+            .style(theme::text_field)
+            .into()
+    }
+    let w = &*form.web;
+    let saved = &app.web_settings;
+
+    let status: Element<'a, Message> = match &app.web_status {
+        Status::Off => note("目前沒有開啟。按「完成」後馬上生效，不用重新啟動。").into(),
+        Status::Failed(why) => warning_note(why.as_str()),
+        Status::Running(url) => row![
+            note(format!("執行中：{url}")),
+            space().width(Length::Fill),
+            secondary_button("開啟網頁", Some(Message::OpenWebPage))
+        ]
+        .spacing(size::SPACE_2)
+        .align_y(Alignment::Center)
+        .into(),
+    };
+    let mut server = column![
+        section_title("網頁介面"),
+        check("啟用網頁介面（用瀏覽器或 Sonarr 等工具操作這個程式）", w.enabled, |v| msg(
+            W::Enabled(v)
+        )),
+        status,
+        labeled("連接埠", setting_number(&w.port, "8080", |v| msg(W::Port(v)))),
+        check("讓其他電腦連線（不勾選時只有這台電腦能用）", w.other_computers, |v| msg(
+            W::OtherComputers(v)
+        )),
+    ]
+    .spacing(size::SPACE_2);
+    if w.other_computers {
+        server = server.push(note(
+            "在其他電腦或手機上開啟這台電腦的 IP 位址加上連接埠。防火牆可能要另外允許；不會在路由器上開連接埠。",
+        ));
+        if !w.https {
+            server = server.push(warning_note("沒有使用 HTTPS：同一個網路上的人可能看得到密碼，請只在信任的網路使用"));
+        }
+    }
+
+    let short = !w.password.is_empty() && w.password.chars().count() < MIN_PASSWORD_CHARS;
+    let password_label = if saved.password.is_empty() { "密碼" } else { "新的密碼（留空不變更）" };
+    let mut login = column![
+        section_title("登入"),
+        row![
+            container(labeled("帳號", field("admin", &w.username, false, false, W::Username))).width(Length::Fill),
+            container(labeled(password_label, field("", &w.password, false, !w.show_password, W::Password)))
+                .width(Length::Fill),
+        ]
+        .spacing(size::SPACE_3),
+        check("顯示密碼", w.show_password, |v| msg(W::ShowPassword(v))),
+    ]
+    .spacing(size::SPACE_2);
+    if short {
+        login = login.push(warning_note(format!("密碼至少要 {MIN_PASSWORD_CHARS} 個字元")));
+    } else if w.enabled && saved.password.is_empty() && w.password.is_empty() {
+        login = login.push(warning_note("要先設定密碼才能啟用"));
+    }
+    login = login.push(note("登入的人可以下載檔案到這台電腦的任何資料夾，請用不容易猜到的密碼。換密碼後要重新登入。"));
+
+    let (key_text, has_key): (Element<'a, Message>, bool) = match (&w.key, &saved.api_key) {
+        (KeyChange::New(key), _) => (
+            column![
+                row![body(key.as_str()).font(theme::FONT_MONO), secondary_button("複製", Some(Message::CopyWebKey))]
+                    .spacing(size::SPACE_2)
+                    .align_y(Alignment::Center),
+                warning_note("現在就複製：關閉設定後不會再顯示。按「完成」後才能使用，舊的金鑰會失效"),
+            ]
+            .spacing(size::SPACE_1)
+            .into(),
+            true,
+        ),
+        (KeyChange::Keep, Some(_)) => (note("已經有金鑰。忘記的話請產生新的，舊的會失效。").into(), true),
+        _ => (note("目前沒有金鑰。").into(), false),
+    };
+    let key = column![
+        section_title("API 金鑰"),
+        note("給工具用，不用帳號密碼也能操作（標頭 Authorization: Bearer 或 X-API-Key）。"),
+        key_text,
+        row![
+            secondary_button("產生新的金鑰", Some(msg(W::NewKey))),
+            secondary_button("移除金鑰", has_key.then(|| msg(W::RemoveKey))),
+        ]
+        .spacing(size::SPACE_2),
+    ]
+    .spacing(size::SPACE_2);
+
+    let pem = |label: &'static str, title: &'static str, value: &'a str, change: fn(String) -> W| {
+        let pick = Pick::new(title, PickWhat::File(Some(PEM_FILES)), value, move |p| msg(change(p)));
+        labeled(
+            label,
+            browse(field(&crate::platform::example_path("cert.pem"), value, true, false, change), true, pick),
+        )
+    };
+    let mut https =
+        column![section_title("HTTPS"), check("使用 HTTPS（需要自己準備憑證）", w.https, |v| msg(W::Https(v))),]
+            .spacing(size::SPACE_2);
+    if w.https {
+        https = https.push(pem("憑證（PEM）", "選擇憑證", &w.certificate, W::Certificate)).push(pem(
+            "私鑰（PEM）",
+            "選擇私鑰",
+            &w.private_key,
+            W::PrivateKey,
+        ));
+    }
+
+    column![
+        server,
+        login,
+        https,
+        key,
+        column![
+            section_title("主機名稱"),
+            labeled("可以使用的主機名稱（用空白分開）", field("nas.local", &w.domains, true, false, W::Domains)),
+            note("用 IP 位址或 localhost 開啟時不用填。用其他名稱開啟時要列在這裡，防止惡意網頁冒充。"),
+        ]
+        .spacing(size::SPACE_2),
+    ]
+}
+
 fn proxy_section(p: &crate::app::ProxyForm) -> Element<'_, Message> {
     use crate::app::{ConnectionChange as C, ProxyChange as P};
     use crate::net::ProxyKind;

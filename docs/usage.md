@@ -157,12 +157,17 @@ qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittor
 | `session/` | librqbit 的續傳狀態（每個 torrent 的 .torrent 與已驗證的分塊） |
 | `dht.json` | DHT 的路由表 |
 | `ui.json` | 介面設定與版面（主題、欄寬、視窗大小等） |
+| `web.json` | 網頁介面的設定（密碼與金鑰只存雜湊） |
 | `logs/` | 記錄檔（「設定 → 行為 → 記錄檔」） |
 | `GeoDB/` | IP 地理位置資料庫（開啟「解析 peer 的國家／地區」才會下載） |
 | `search/`、`SearchUI/` | 搜尋來源（`sources.json`，含 Torznab 的 API 金鑰）與搜尋紀錄 |
 | RSS 相關 | feed、文章、自動下載規則與網站圖示 |
 
 下載資料夾裡，只選部分檔案的 torrent 會多一個隱藏檔 `.<info hash>.parts`：沒選的檔案不會建立，但它們和選了的檔案共用的 piece 資料存在這裡（格式同 libtorrent 的 part file）。之後勾選那些檔案時，資料會搬進檔案裡。
+
+## 網頁介面
+
+在「設定 → 網頁介面」設定密碼並啟用之後，可以用瀏覽器開啟 `http://127.0.0.1:8080/` 操作，也能接 Sonarr、Radarr 之類支援 qBittorrent 的工具。預設關閉，而且只有這台電腦能用；要從手機或其他電腦使用時，再勾選「讓其他電腦連線」。細節見[網頁介面說明](web-api.md)。
 
 ## 搜尋引擎
 

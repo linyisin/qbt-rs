@@ -152,6 +152,8 @@ impl App {
         // 記下開始與停好的時間：結束得很慢時看得出卡在哪一步。
         crate::log::log_msg("開始結束 qbt-rs", crate::log::MsgType::Info);
         self.save_ui_state();
+        // 引擎停止的途中不再接受網頁的操作。
+        self.web.apply(None, std::sync::Arc::clone(&self.backend));
         self.backend.save_before_exit();
         crate::file_logger::flush();
         self.menu = None;
@@ -181,10 +183,19 @@ impl App {
         iced::exit()
     }
 
-    /// 開啟網頁介面，只聽這台電腦。密碼是隨機的，寫在 stderr（同 qbittorrent-nox 第一次啟動）。
-    pub(super) fn start_web(&self, port: u16) -> Task<Message> {
-        let Some(password) = crate::web::random_text(12) else { return Task::none() };
-        let Some(secret) = crate::password::generate(&password) else { return Task::none() };
+    /// 啟動時：照保存的設定開啟網頁介面。`--webui` 是這次執行用的：只聽本機，密碼每次都不同，不保存。
+    pub(super) fn start_web(&mut self, temporary: Option<u16>) {
+        if let Some(dir) = self.data_dir() {
+            self.web_settings = crate::web::settings::WebSettings::load(dir);
+        }
+        let Some(port) = temporary else {
+            if self.web_settings.enabled {
+                self.apply_web_settings();
+            }
+            return;
+        };
+        let Some(password) = crate::web::random_text(12) else { return };
+        let Some(secret) = crate::password::generate(&password) else { return };
         eprintln!("網頁介面：http://127.0.0.1:{port}　帳號 admin　這次執行的密碼 {password}");
         let settings = crate::web::Settings {
             address: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -192,9 +203,34 @@ impl App {
             password: secret,
             api_key: None,
             domains: Vec::new(),
+            tls: None,
         };
-        let backend = std::sync::Arc::clone(&self.backend);
-        Task::perform(crate::web::start(settings, backend), |result| Message::WebStarted(WebStarted::new(result)))
+        self.web.apply(Some(settings), std::sync::Arc::clone(&self.backend));
+    }
+
+    /// 照 `web_settings` 開啟、重新開啟或關閉。
+    pub(super) fn apply_web_settings(&mut self) {
+        match self.web_settings.server() {
+            Ok(server) => self.web.apply(server, std::sync::Arc::clone(&self.backend)),
+            Err(error) => {
+                self.web.apply(None, std::sync::Arc::clone(&self.backend));
+                self.web_status_changed(crate::web::Status::Failed(error.to_string()));
+            }
+        }
+    }
+
+    pub(super) fn web_status_changed(&mut self, status: crate::web::Status) {
+        use crate::log::{log_msg, MsgType};
+        match &status {
+            crate::web::Status::Running(url) => log_msg(format!("網頁介面：{url}"), MsgType::Normal),
+            crate::web::Status::Off if self.web_status != status => log_msg("網頁介面已關閉", MsgType::Normal),
+            crate::web::Status::Off => {}
+            crate::web::Status::Failed(why) => {
+                log_msg(why.clone(), MsgType::Critical);
+                self.notice = Some(why.clone());
+            }
+        }
+        self.web_status = status;
     }
 
     /// 主視窗的設定。關閉鈕由 App 處理（可能只是縮到通知區域）。
