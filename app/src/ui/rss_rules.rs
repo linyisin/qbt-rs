@@ -15,6 +15,7 @@ use crate::rss::rule::{is_valid_episode_filter, validate_expression, Rule};
 use crate::theme::{self, size, IconTone};
 
 use super::dialogs::{browse, frame_sized, labeled, segment};
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, ellipsize, icon_button, label, note, primary_button, secondary_button, small, tip, vline};
 use crate::app::pickers::{Pick, PickWhat, JSON_FILES};
@@ -46,7 +47,7 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
                 .width(Length::Fixed(size::RULE_LIST_WIDTH))
                 .height(Length::Fill)
                 .padding(size::SPACE_1)
-                .style(theme::focus_frame(theme::Surface::Panel, !editor.focus_feeds)),
+                .style(theme::focus_frame(theme::Surface::Panel, !editor.focus_feeds && !app.widget_focus)),
             vline(),
             container(definition(editor)).width(Length::Fill).height(Length::Fill),
             vline(),
@@ -54,7 +55,7 @@ pub fn view<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
                 .width(Length::Fixed(size::RULE_SIDE_WIDTH))
                 .height(Length::Fill)
                 .padding(size::SPACE_1)
-                .style(theme::focus_frame(theme::Surface::Panel, editor.focus_feeds)),
+                .style(theme::focus_frame(theme::Surface::Panel, editor.focus_feeds && !app.widget_focus)),
             vline(),
             container(matching(editor)).width(Length::Fixed(size::RULE_SIDE_WIDTH)).height(Length::Fill),
         ]
@@ -249,10 +250,13 @@ fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
             if cut { format!("{}（{state}）", rule.name) } else { format!("勾選表示啟用（目前{state}）") };
         list = list.push(
             row![
-                checkbox(rule.enabled)
-                    .on_toggle(move |v| msg(RuleMessage::ToggleEnabled(index, v)))
-                    .size(size::ICON)
-                    .style(theme::check),
+                focusable(
+                    checkbox(rule.enabled)
+                        .on_toggle(move |v| msg(RuleMessage::ToggleEnabled(index, v)))
+                        .size(size::ICON)
+                        .style(theme::check),
+                    Kind::Check
+                ),
                 tip(face, hint, tooltip::Position::Right),
             ]
             .spacing(size::SPACE_1)
@@ -262,7 +266,7 @@ fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     if editor.rules.is_empty() {
         list = list.push(note("還沒有規則。按右上角的 ＋ 新增一條。"));
     }
-    column![header, scrollable(list).height(Length::Fill).style(theme::scrollbar)].spacing(size::SPACE_2).into()
+    column![header, scrollable(group(list)).height(Length::Fill).style(theme::scrollbar)].spacing(size::SPACE_2).into()
 }
 
 // ───────────────────────────── 規則內容 ─────────────────────────────
@@ -409,13 +413,16 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
     .spacing(size::SPACE_2);
 
     let smart = column![
-        checkbox(rule.smart_filter)
-            .label("使用智慧集數篩選")
-            .on_toggle(|v| msg(RuleMessage::SmartFilter(v)))
-            .size(size::ICON)
-            .text_size(size::TEXT_BODY)
-            .font(theme::FONT_UI)
-            .style(theme::check),
+        focusable(
+            checkbox(rule.smart_filter)
+                .label("使用智慧集數篩選")
+                .on_toggle(|v| msg(RuleMessage::SmartFilter(v)))
+                .size(size::ICON)
+                .text_size(size::TEXT_BODY)
+                .font(theme::FONT_UI)
+                .style(theme::check),
+            Kind::Check
+        ),
         note("依標題裡的集數（例如 S01E05、2017.01.31）避免重複下載同一集；認不出集數的文章不下載。"),
         small(format!("{last_match}・已下載的集數：{episodes} 集")).style(theme::text_secondary),
         row![secondary_button("清除已下載的集數…", (episodes > 0).then(|| msg(RuleMessage::ClearEpisodes)))],
@@ -426,13 +433,16 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
         column![
             numbers,
             number_errors,
-            checkbox(rule.use_regex)
-                .label("使用正規表示式")
-                .on_toggle(|v| msg(RuleMessage::UseRegex(v)))
-                .size(size::ICON)
-                .text_size(size::TEXT_BODY)
-                .font(theme::FONT_UI)
-                .style(theme::check),
+            focusable(
+                checkbox(rule.use_regex)
+                    .label("使用正規表示式")
+                    .on_toggle(|v| msg(RuleMessage::UseRegex(v)))
+                    .size(size::ICON)
+                    .text_size(size::TEXT_BODY)
+                    .font(theme::FONT_UI)
+                    .style(theme::check),
+                Kind::Check
+            ),
             must,
             must_not,
             note(pattern_help),
@@ -441,7 +451,7 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
             params,
         ]
         .spacing(size::SPACE_3)
-        .padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }),
+        .padding(iced::Padding { left: size::SPACE_1, right: size::SPACE_3, ..iced::Padding::ZERO }),
     )
     .height(Length::Fill)
     .style(theme::scrollbar)
@@ -469,22 +479,25 @@ fn feed_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
     }
     for (index, (name, url)) in feeds.into_iter().enumerate() {
         let on = applies(rule, &url);
-        let cursor = editor.focus_feeds && editor.feed_cursor == index;
+        let cursor = editor.focus_feeds && !app.widget_focus && editor.feed_cursor == index;
         let available = size::RULE_SIDE_WIDTH - size::ICON - size::SPACE_4;
         let (shown, _) = ellipsize(&name, available, size::TEXT_TABLE, false);
         let target = url.clone();
-        let item = checkbox(on)
-            .label(shown.into_owned())
-            .on_toggle(move |v| msg(RuleMessage::ToggleFeed(target.clone(), v)))
-            .size(size::ICON)
-            .text_size(size::TEXT_TABLE)
-            .font(theme::FONT_UI)
-            .style(theme::check);
+        let item = focusable(
+            checkbox(on)
+                .label(shown.into_owned())
+                .on_toggle(move |v| msg(RuleMessage::ToggleFeed(target.clone(), v)))
+                .size(size::ICON)
+                .text_size(size::TEXT_TABLE)
+                .font(theme::FONT_UI)
+                .style(theme::check),
+            Kind::Check,
+        );
         // 鍵盤游標所在的 feed：選取底色（同其他清單的游標列）。
         let item = container(item).width(Length::Fill).padding([2.0, size::SPACE_1]).style(theme::cursor_row(cursor));
         list = list.push(tip(item, format!("{name}\n{url}"), tooltip::Position::Left));
     }
-    column![section_title("套用到這些 feed"), scrollable(list).height(Length::Fill).style(theme::scrollbar)]
+    column![section_title("套用到這些 feed"), scrollable(group(list)).height(Length::Fill).style(theme::scrollbar)]
         .spacing(size::SPACE_2)
         .into()
 }
@@ -517,7 +530,7 @@ fn matching(editor: &RuleEditor) -> Element<'_, Message> {
             list = list.push(if cut { tip(line, title.clone(), tooltip::Position::Left) } else { line.into() });
         }
     }
-    column![section_title("符合的 RSS 文章"), scrollable(list).height(Length::Fill).style(theme::scrollbar)]
+    column![section_title("符合的 RSS 文章"), scrollable(group(list)).height(Length::Fill).style(theme::scrollbar)]
         .spacing(size::SPACE_2)
         .into()
 }

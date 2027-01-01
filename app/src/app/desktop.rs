@@ -115,6 +115,7 @@ impl App {
             return Task::none();
         }
         self.locked = true;
+        self.widget_focus = false;
         self.menu = None;
         self.unlock_input.clear();
         self.unlock_error = None;
@@ -132,6 +133,7 @@ impl App {
         let input = std::mem::take(&mut self.unlock_input);
         if self.lock_password.as_deref().is_some_and(|secret| crate::password::verify(secret, &input)) {
             self.locked = false;
+            self.widget_focus = false;
             self.unlock_error = None;
             self.save_ui_state();
             let next = self.next_queued_add();

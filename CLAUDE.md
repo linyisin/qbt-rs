@@ -76,6 +76,7 @@ qbt-rs/
 - 閒置的 torrent 不可以有定時醒來的工作或預先配置的通道（2026-12-31，5000 個 torrent 時是主要的 CPU 與記憶體）。fork 裡會改變 `ManagedTorrent::activity()` 的地方都要標記（`torrent_marks.rs`：狀態走 `locked_mut()`、peer 走 `live_peers_changed()`、tracker 走 `TrackerStatuses`），否則介面最多晚 30 秒才更新；`e2e_changed_torrents` 是回歸測試。
 - App 後端改了 torrent 的資料要經過 `State::save_meta()`、設定要經過 `State::persist()`，下次輪詢才會重讀；詳細面板顯示中的 torrent 由 `watch()` 保持每秒重讀。只寫資料庫、不影響顯示的用 `State::write()`。
 - `vendor/iced_tiny_skia` 是改過的 iced CPU 繪圖（`[patch.crates-io]`），升級 iced 時要一起換成新版並重新套用修改（每個檔案開頭有說明）。Linux 預設用它；改介面或繪圖之後跑 `engine-bench --app`，它會檢查殘影。
+- 新的按鈕、核取方塊、下拉選單要用 `ui/widgets.rs`、`ui/dialogs.rs` 的共用元件，或包上 `focusable()`（`ui/focusable.rs`），不然鍵盤到不了；一排相關的用 `group()` 包起來。不要用 iced 的 `focus_next`／`focus_previous`（會走到對話框後面）。`App::update` 由 `App::on_message` 呼叫，對話框開關時靠它移動焦點（2027-01-01）。
 - 列表的列（`ui/torrent_table.rs` 的 `table_row`）只能用 `Shared`、`TorrentSnapshot`、`Look` 裡的資料：這些沒變時會沿用上次的結果。畫面上要逐秒更新的新東西要加進 `app/ticks.rs` 的 `needs_every_second()`。
 - 對手有上傳限速時，資料是一陣一陣來的（libtorrent 一秒兩次）。跟速度有關的規則（搶 piece 的 `is_worth_stealing`、`RequestWindow`）不能把短暫的停頓當成慢；改了要跑 engine-bench 的「下載-3限速」「下載-50」「硬碟-下載」。
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。

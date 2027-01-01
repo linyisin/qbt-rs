@@ -682,7 +682,7 @@ impl App {
         if ctrl {
             let shift = self.modifiers().shift();
             return match key.as_ref() {
-                // iced 的下拉選單不能用鍵盤操作：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換來源。
+                // 不用先移到下拉選單：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換來源。
                 Key::Named(Named::ArrowDown | Named::ArrowUp) => {
                     let forward = matches!(key.as_ref(), Key::Named(Named::ArrowDown));
                     Some(self.update_search(if shift {

@@ -23,6 +23,7 @@ use crate::model::{FileColumn, FileSort, StatusGroup, TorrentId};
 use crate::rss::session::relative_name;
 use crate::theme::{self, size, IconTone};
 
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{
     body, ellipsize, file_header_cell, heading, icon_button, label, note, number, primary_button, secondary_button,
@@ -386,11 +387,21 @@ fn prompt_field(kind: crate::app::PromptKind, value: &str) -> Element<'_, Messag
     browse(field, true, Pick::new(title, PickWhat::Folder, value, Message::DialogValue))
 }
 
+/// 很高的內容最多多高：視窗矮的時候縮小，底下的按鈕才看得到。
+pub(super) fn content_height(app: &App, max: f32) -> f32 {
+    /// 對話框的標題、按鈕列、間距與內距。
+    const AROUND: f32 = size::TOOLBAR_BUTTON + size::CONTROL_HEIGHT + size::SPACE_4 * 2.0 + size::SPACE_6 * 2.0;
+    max.min(app.window_size.height - AROUND).max(size::ROW_HEIGHT * 4.0)
+}
+
 /// 很高的對話框內容：高度有上限、可以捲動，視窗矮的時候也看得到底下的按鈕。
-fn tall_content<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+fn tall_content<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Message> {
     // 右邊留給捲軸，不然會壓到欄位和按鈕。
-    let content = container(content).padding(iced::Padding { right: size::SPACE_4, ..iced::Padding::ZERO });
-    container(scrollable(content).height(Length::Shrink).style(theme::scrollbar)).max_height(SETTINGS_MAX_HEIGHT).into()
+    let content =
+        container(content).padding(iced::Padding { left: size::SPACE_1, right: size::SPACE_4, ..iced::Padding::ZERO });
+    container(scrollable(content).height(Length::Shrink).style(theme::scrollbar))
+        .max_height(content_height(app, SETTINGS_MAX_HEIGHT))
+        .into()
 }
 
 /// 欄位名稱＋輸入框。`first` 的輸入框開啟時自動取得焦點。
@@ -431,15 +442,16 @@ pub(super) fn check_box<'a>(
     checked: bool,
     on_toggle: Option<Box<dyn Fn(bool) -> Message + 'a>>,
 ) -> Element<'a, Message> {
-    checkbox(checked)
+    let enabled = on_toggle.is_some();
+    let face = checkbox(checked)
         .label(caption)
         .on_toggle_maybe(on_toggle)
         .size(size::ICON)
         .text_size(size::TEXT_BODY)
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
-        .style(theme::check)
-        .into()
+        .style(theme::check);
+    focusable(face, Kind::Check).enabled(enabled).into()
 }
 
 /// 同 `check_box`，文字是自己擁有的（例如加上「（不一致）」）。
@@ -448,27 +460,28 @@ fn check_box_owned(
     checked: bool,
     on_toggle: Option<Box<dyn Fn(bool) -> Message>>,
 ) -> Element<'static, Message> {
-    checkbox(checked)
+    let enabled = on_toggle.is_some();
+    let face = checkbox(checked)
         .label(caption)
         .on_toggle_maybe(on_toggle)
         .size(size::ICON)
         .text_size(size::TEXT_BODY)
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
-        .style(theme::check)
-        .into()
+        .style(theme::check);
+    focusable(face, Kind::Check).enabled(enabled).into()
 }
 
 fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) -> Element<'a, Message> {
-    checkbox(checked)
+    let face = checkbox(checked)
         .label(caption)
         .on_toggle(on_toggle)
         .size(size::ICON)
         .text_size(size::TEXT_BODY)
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
-        .style(theme::check)
-        .into()
+        .style(theme::check);
+    focusable(face, Kind::Check).into()
 }
 
 // ───────────────────────────── 新增 torrent ─────────────────────────────
@@ -703,10 +716,13 @@ fn file_list<'a>(
         };
         rows = rows.push(
             row![
-                checkbox(selected.contains(&index))
-                    .on_toggle(move |_| Message::AddToggleFile(index))
-                    .size(size::ICON_SMALL)
-                    .style(theme::check),
+                focusable(
+                    checkbox(selected.contains(&index))
+                        .on_toggle(move |_| Message::AddToggleFile(index))
+                        .size(size::ICON_SMALL)
+                        .style(theme::check),
+                    Kind::Check,
+                ),
                 container(name).width(Length::Fill),
                 container(small_number(format::format_size(Some(file.size), units)))
                     .width(Length::Fixed(FILE_SIZE_WIDTH))
@@ -718,7 +734,7 @@ fn file_list<'a>(
         );
     }
     let list = container(
-        scrollable(container(rows).padding([size::SPACE_1, size::SPACE_2]))
+        scrollable(group(rows).padding([size::SPACE_1, size::SPACE_2]))
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
             ))
@@ -735,7 +751,7 @@ fn file_list<'a>(
         sort_by(FileColumn::Size, Length::Fixed(FILE_SIZE_WIDTH)),
     ]
     .spacing(size::SPACE_1);
-    let titles = container(titles).padding([0.0, size::SPACE_2]).style(theme::surface(theme::Surface::Header));
+    let titles = group(titles).padding([0.0, size::SPACE_2]).style(theme::surface(theme::Surface::Header));
 
     column![header, column![titles, list]].spacing(size::SPACE_2).into()
 }
@@ -792,19 +808,19 @@ pub(super) fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a,
         } else {
             space().width(Length::Fixed(size::ICON_SMALL)).into()
         };
-        line = line.push(
+        let face =
             button(row![mark, body(caption)].spacing(size::SPACE_1).align_y(Alignment::Center).height(Length::Fill))
                 .height(Length::Fixed(size::CONTROL_HEIGHT))
                 .padding([0.0, size::SPACE_2])
                 .style(theme::sidebar_item(selected))
-                .on_press(message),
-        );
+                .on_press(message);
+        line = line.push(focusable(face, Kind::Button).selected(selected));
     }
-    line.into()
+    group(line).into()
 }
 
 /// 分享限制的一列：前面的選擇＋數值欄＋單位；數值不對時整列下面顯示說明。數值欄一直可以輸入，
-/// 輸入後自動改成「設定為」：選擇的按鈕和核取方塊不能用 Tab 移過去，這樣只用鍵盤也能設定。
+/// 輸入後自動改成「設定為」，不用先去按選擇的按鈕。
 fn share_line<'a>(form: &'a ShareLimitsForm, kind: ShareLimitKind, lead: Element<'a, Message>) -> Element<'a, Message> {
     let field = form.field(kind);
     let input = text_input(if kind == ShareLimitKind::Ratio { "1" } else { "1440" }, &field.value)
@@ -858,24 +874,24 @@ where
             .style(theme::text_field)
             .into();
     }
-    iced::widget::pick_list(options, Some(selected), on_select)
+    let face = iced::widget::pick_list(options, Some(selected), on_select)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .width(Length::Fill)
         .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu)
-        .into()
+        .menu_style(theme::pick_list_menu);
+    focusable(face, Kind::Choice).into()
 }
 
 fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
-    iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
+    let face = iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu)
-        .into()
+        .menu_style(theme::pick_list_menu);
+    focusable(face, Kind::Choice).into()
 }
 
 /// 設定頁的「做種限制」（qBittorrent「選項 → BitTorrent → 做種限制」）。
@@ -1121,7 +1137,7 @@ fn torrent_options_dialog<'a>(app: &'a App, form: &'a crate::app::TorrentOptions
     .spacing(size::SPACE_4);
     frame_sized(
         "Torrent 選項",
-        tall_content(content.into()),
+        tall_content(app, content.into()),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("確定", Some(Message::DialogSubmit))],
         size::SHARE_DIALOG_WIDTH + size::SPACE_4,
     )
@@ -1241,7 +1257,7 @@ fn category_dialog<'a>(
     }
     frame_sized(
         if editing { "編輯分類" } else { "新增分類" },
-        tall_content(content.into()),
+        tall_content(app, content.into()),
         vec![
             secondary_button("取消", Some(Message::CloseDialog)),
             primary_button(if editing { "儲存" } else { "新增" }, Some(Message::DialogSubmit)),
@@ -1275,32 +1291,33 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
             SettingsPage::Search => Icon::Search,
             SettingsPage::Advanced => Icon::Gauge,
         };
-        pages = pages.push(
-            button(
-                row![
-                    icon(glyph, size::ICON_SMALL, if selected { IconTone::Accent } else { IconTone::Secondary }),
-                    body(page.label())
-                ]
-                .spacing(size::SPACE_2)
-                .align_y(Alignment::Center)
-                .height(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
-            .padding([0.0, size::SPACE_2])
-            .style(theme::sidebar_item(selected))
-            .on_press(Message::Settings(SettingsMessage::Page(page))),
-        );
+        let face = button(
+            row![
+                icon(glyph, size::ICON_SMALL, if selected { IconTone::Accent } else { IconTone::Secondary }),
+                body(page.label())
+            ]
+            .spacing(size::SPACE_2)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
+        .padding([0.0, size::SPACE_2])
+        .style(theme::sidebar_item(selected))
+        .on_press(Message::Settings(SettingsMessage::Page(page)));
+        pages = pages.push(focusable(face, Kind::Button).selected(selected).ring_inside());
     }
-    let nav = column![pages, space().height(Length::Fill), note("Ctrl+Tab 換頁")]
+    let height = content_height(app, SETTINGS_MAX_HEIGHT);
+    let nav = column![group(pages), space().height(Length::Fill), note("Ctrl+Tab 換頁")]
         .width(Length::Fixed(size::SETTINGS_NAV_WIDTH))
-        .height(Length::Fixed(SETTINGS_MAX_HEIGHT));
+        .height(Length::Fixed(height));
 
     // 內容放進可以捲動的區域，視窗矮的時候也看得到底下的按鈕。
-    let body = scrollable(
-        container(content.spacing(size::SPACE_4))
-            .padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }),
-    )
+    let body = scrollable(container(content.spacing(size::SPACE_4)).padding(iced::Padding {
+        left: size::SPACE_1,
+        right: size::SPACE_3,
+        ..iced::Padding::ZERO
+    }))
     .height(Length::Fill)
     .direction(scrollable::Direction::Vertical(
         scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
@@ -1308,9 +1325,9 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
     .style(theme::scrollbar);
     frame_sized(
         "設定",
-        row![nav, vline(), container(body).width(Length::Fill).height(Length::Fixed(SETTINGS_MAX_HEIGHT))]
+        row![nav, vline(), container(body).width(Length::Fill).height(Length::Fixed(height))]
             // 分隔線會撐滿能用的高度，要限制整列。
-            .height(Length::Fixed(SETTINGS_MAX_HEIGHT))
+            .height(Length::Fixed(height))
             .spacing(size::SPACE_4)
             .into(),
         vec![secondary_button("取消", Some(Message::CloseDialog)), primary_button("完成", Some(Message::DialogSubmit))],
@@ -1879,15 +1896,15 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
     };
     // pick_list 沒有停用狀態：排程關閉時改用停用的文字框顯示目前的選擇（同時間欄位）。
     let days: Element<'a, Message> = if f.scheduler {
-        iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| {
+        let face = iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| {
             Message::Settings(SettingsMessage::Speed(S::Days(d)))
         })
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu)
-        .into()
+        .menu_style(theme::pick_list_menu);
+        focusable(face, Kind::Choice).into()
     } else {
         text_input("", f.days.label())
             .font(theme::FONT_UI)
@@ -2454,7 +2471,7 @@ fn statistics(app: &App) -> Element<'_, Message> {
         note("「浪費的量」是重複收到的區塊與沒通過雜湊檢查的分塊。歷來的量跨重新啟動累加，只計算 torrent 的資料。"),
     ]
     .spacing(size::SPACE_4);
-    frame("統計", tall_content(content.into()), vec![primary_button("關閉", Some(Message::CloseDialog))])
+    frame("統計", tall_content(app, content.into()), vec![primary_button("關閉", Some(Message::CloseDialog))])
 }
 
 // ───────────────────────────── 關於 ─────────────────────────────

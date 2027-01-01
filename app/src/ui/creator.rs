@@ -12,7 +12,8 @@ use crate::app::{App, CreatorForm, CreatorMessage, Message, PieceChoice, DIALOG_
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
-use super::dialogs::{browse, check_box, frame_sized, labeled, segment};
+use super::dialogs::{browse, check_box, content_height, frame_sized, labeled, segment};
+use super::focusable::{focusable, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{note, primary_button, secondary_button, small};
 use crate::app::pickers::{Pick, PickWhat, TORRENT_FILES};
@@ -57,7 +58,7 @@ fn area<'a>(
     editor.into()
 }
 
-pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     let busy = form.job.is_some();
     let format_option =
         |caption: &'a str, format: TorrentFormat| (caption, form.format == format, msg(CreatorMessage::Format(format)));
@@ -78,14 +79,17 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
         note("混合格式新舊用戶端都能下載；只有 v2 的 torrent，不支援 BitTorrent v2 的用戶端無法使用。"),
         labeled(
             "Piece 大小",
-            pick_list(PIECE_SIZES.map(PieceChoice), Some(form.piece_size), |c| msg(CreatorMessage::PieceSize(c)))
-                .font(theme::FONT_UI)
-                .text_size(size::TEXT_BODY)
-                .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-                .width(Length::Fixed(160.0))
-                .style(theme::pick_list)
-                .menu_style(theme::pick_list_menu)
-                .into(),
+            focusable(
+                pick_list(PIECE_SIZES.map(PieceChoice), Some(form.piece_size), |c| msg(CreatorMessage::PieceSize(c)))
+                    .font(theme::FONT_UI)
+                    .text_size(size::TEXT_BODY)
+                    .padding([size::SPACE_1 + 2.0, size::SPACE_2])
+                    .width(Length::Fixed(160.0))
+                    .style(theme::pick_list)
+                    .menu_style(theme::pick_list_menu),
+                Kind::Choice,
+            )
+            .into(),
         ),
         check("忽略點（.）開頭的檔案與資料夾", form.ignore_dotfiles, CreatorMessage::IgnoreDotfiles),
         check("私人 torrent（不會透過 DHT、PEX、區域網路尋找使用者）", form.private, CreatorMessage::Private),
@@ -191,12 +195,16 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
         None => {}
     }
 
-    let body = scrollable(container(content).padding(iced::Padding { right: size::SPACE_3, ..iced::Padding::ZERO }))
-        .height(Length::Shrink)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
-        ))
-        .style(theme::scrollbar);
+    let body = scrollable(container(content).padding(iced::Padding {
+        left: size::SPACE_1,
+        right: size::SPACE_3,
+        ..iced::Padding::ZERO
+    }))
+    .height(Length::Shrink)
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
+    ))
+    .style(theme::scrollbar);
     let buttons = if busy {
         vec![secondary_button("取消製作", Some(msg(CreatorMessage::Cancel)))]
     } else {
@@ -207,7 +215,7 @@ pub fn view<'a>(_app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
     };
     frame_sized(
         "製作 torrent",
-        container(body).max_height(size::CREATOR_MAX_HEIGHT).into(),
+        container(body).max_height(content_height(app, size::CREATOR_MAX_HEIGHT)).into(),
         buttons,
         size::CREATOR_WIDTH,
     )

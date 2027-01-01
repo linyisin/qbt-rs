@@ -13,6 +13,7 @@ use crate::format;
 use crate::model::{ConnectionStatus, StatusGroup};
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{small, small_number, tip, vline};
 
@@ -47,13 +48,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     // 連線狀態：圖示＋色調，tooltip 說明狀態與可能的原因（純圖示一定要有 tooltip）。
-    let (glyph, group) = match s.connection_status {
+    let (glyph, status) = match s.connection_status {
         ConnectionStatus::Connected => (Icon::Wifi, StatusGroup::Seeding),
         ConnectionStatus::Firewalled => (Icon::Warning, StatusGroup::Stalled),
         ConnectionStatus::Disconnected => (Icon::WifiOff, StatusGroup::Error),
     };
     let connection = tip(
-        container(icon(glyph, size::ICON_SMALL, IconTone::Status(group))).padding([0.0, size::SPACE_1]),
+        container(icon(glyph, size::ICON_SMALL, IconTone::Status(status))).padding([0.0, size::SPACE_1]),
         format!("連線狀態：{}", s.connection_status.label()),
         tooltip::Position::Top,
     );
@@ -116,7 +117,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let divider = || container(vline()).height(Length::Fixed(size::STATUS_BAR_HEIGHT - size::SPACE_3));
 
-    container(
+    group(
         row![
             left,
             space().width(Length::Fill),
@@ -143,10 +144,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// 狀態列上的平面按鈕（移過才有底色）。
 fn flat<'a>(content: Element<'a, Message>, on_press: Option<Message>, hint: &'a str) -> Element<'a, Message> {
-    let button = button(content)
+    let enabled = on_press.is_some();
+    let button = button(container(content).center_y(Length::Fill))
         .height(Length::Fixed(size::STATUS_BAR_HEIGHT - size::SPACE_1))
         .padding([0.0, size::SPACE_2])
         .style(theme::toolbar_button)
         .on_press_maybe(on_press);
-    tip(button, hint, tooltip::Position::Top)
+    let button = tip(button, hint, tooltip::Position::Top);
+    focusable(button, Kind::Button).enabled(enabled).ring_inside().into()
 }

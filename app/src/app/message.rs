@@ -245,6 +245,15 @@ pub enum Message {
     /// 選了選單裡的項目：先關閉選單再執行。
     MenuPick(Box<Message>),
     Rss(RssMessage),
+    /// 鍵盤焦點移到（或離開）按鈕之類的元件。
+    WidgetFocus(bool),
+    /// 按了方向鍵，但是有焦點的元件不屬於任何一組（例如輸入框），或者已經沒有元件有焦點。
+    NotInGroup {
+        key: Named,
+        focused: bool,
+    },
+    /// 開啟對話框前主畫面的焦點在哪裡。
+    FocusSaved(Option<super::focus::Saved>),
     /// 從其他程式拖東西進視窗。
     Drop(DropEvent),
     /// 收到第幾個檔案之後過了一小段時間。

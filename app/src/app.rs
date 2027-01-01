@@ -26,6 +26,7 @@ mod data;
 mod desktop;
 mod dialogs;
 mod drops;
+mod focus;
 mod geoip;
 mod keys;
 mod log_page;
@@ -45,6 +46,7 @@ use desktop::{save_png, DEFAULT_WINDOW_SIZE};
 #[cfg(target_os = "linux")]
 pub use drops::dropped_sources;
 pub use drops::DropEvent;
+pub use focus::DIALOG;
 use iced::window;
 use iced::{event, mouse, Element, Event, Point, Size, Subscription, Task, Theme};
 pub use log_page::{format_time as log_time, LogMessage, LogPageState, LogRow, LogTab};
@@ -267,6 +269,11 @@ pub struct App {
     pub window: Option<window::Id>,
     /// 正從其他程式拖東西到視窗上（見 drops.rs）。
     drop_hovered: bool,
+    /// 鍵盤焦點在按鈕之類的元件上（不是側欄、列表、詳細面板）。見 focus.rs。
+    pub widget_focus: bool,
+    /// 上次處理完訊息時對話框是不是開著，與開啟前主畫面的焦點。
+    dialog_was_open: bool,
+    saved_focus: Option<focus::Saved>,
     /// 剛放開的檔案，等全部都收到再處理。
     dropped: Vec<String>,
     /// 要不要啟動通知區域圖示（`--no-tray`、截圖模式時關閉）。
@@ -422,6 +429,9 @@ impl App {
             startup_select: options.select,
             window: None,
             drop_hovered: false,
+            widget_focus: false,
+            dialog_was_open: false,
+            saved_focus: None,
             dropped: Vec::new(),
             tray: None,
             tray_state: None,
@@ -934,6 +944,12 @@ impl App {
     /// 選取的 torrent 裡還沒下載完的（同 qBittorrent 右鍵選單的 `oneNotFinished`）。
     pub fn selection_unfinished(&self) -> impl Iterator<Item = &TorrentSnapshot> {
         self.selection.iter().filter_map(|id| self.torrents.get(id)).filter(|t| t.progress < 1.0)
+    }
+
+    /// iced 呼叫的：處理訊息，對話框開關時接著移動焦點。要先記住原本的焦點，`update` 才能把它移走。
+    pub fn on_message(&mut self, message: Message) -> Task<Message> {
+        let task = self.update(message);
+        self.follow_dialog().chain(task)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -1457,6 +1473,15 @@ impl App {
                 return self.update(*message);
             }
             Message::Rss(message) => return self.update_rss(message),
+            Message::WidgetFocus(focused) => self.widget_focus = focused,
+            // 照焦點不在元件上時的方式處理，例如移動列表的選取。
+            Message::NotInGroup { key, focused } => {
+                self.widget_focus = false;
+                let task = self.on_key(Key::Named(key), Modifiers::empty());
+                self.widget_focus = focused;
+                return task;
+            }
+            Message::FocusSaved(saved) => self.saved_focus = saved,
             Message::Drop(event) => return self.on_drop(event),
             Message::DropCollected(count) => return self.drop_collected(count),
             Message::RuleEditor(message) => return self.update_rule_editor(message),
@@ -1491,7 +1516,10 @@ impl App {
                 }
             }
 
-            Message::DismissNotice => self.notice = None,
+            Message::DismissNotice => {
+                self.notice = None;
+                self.widget_focus = false; // 按的「關閉」不見了
+            }
             Message::Exit => return self.exit(),
             Message::ExitNow => return self.exit_now(),
             Message::RunAutoAction(action) => return self.run_auto_action(action),

@@ -12,6 +12,7 @@ use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
 use super::dialogs::frame_sized;
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::search::categories_text;
 use super::widgets::{body, icon_button, label, note, primary_button, secondary_button, small, tip};
@@ -49,10 +50,13 @@ fn source_list<'a>(app: &'a App, dialog: &'a SourceDialog) -> Element<'a, Messag
     for (index, source) in app.search_engine.sources.iter().enumerate() {
         let id = source.id.clone();
         let line = row![
-            checkbox(source.enabled)
-                .on_toggle(move |v| msg(SearchMessage::ToggleSource(id.clone(), v)))
-                .size(size::ICON)
-                .style(theme::check),
+            focusable(
+                checkbox(source.enabled)
+                    .on_toggle(move |v| msg(SearchMessage::ToggleSource(id.clone(), v)))
+                    .size(size::ICON)
+                    .style(theme::check),
+                Kind::Check
+            ),
             column![
                 row![
                     label(source.name.clone()).font(theme::FONT_UI_MEDIUM),
@@ -87,7 +91,7 @@ fn source_list<'a>(app: &'a App, dialog: &'a SourceDialog) -> Element<'a, Messag
         let row = container(line).padding(size::SPACE_1).style(theme::cursor_row(index == dialog.cursor));
         list = list.push(tip(row, format!("勾選表示啟用（目前{state}）"), tooltip::Position::Top));
     }
-    container(scrollable(list).style(theme::scrollbar)).height(Length::Fixed(200.0)).into()
+    container(scrollable(group(list)).style(theme::scrollbar)).height(Length::Fixed(200.0)).into()
 }
 
 fn torznab_form(dialog: &SourceDialog) -> Element<'_, Message> {
@@ -124,13 +128,16 @@ fn torznab_form(dialog: &SourceDialog) -> Element<'_, Message> {
         ]
         .spacing(size::SPACE_2),
         row![
-            checkbox(dialog.show_key)
-                .label("顯示金鑰")
-                .on_toggle(|v| msg(SearchMessage::ShowKey(v)))
-                .size(size::ICON)
-                .text_size(size::TEXT_TABLE)
-                .font(theme::FONT_UI)
-                .style(theme::check),
+            focusable(
+                checkbox(dialog.show_key)
+                    .label("顯示金鑰")
+                    .on_toggle(|v| msg(SearchMessage::ShowKey(v)))
+                    .size(size::ICON)
+                    .text_size(size::TEXT_TABLE)
+                    .font(theme::FONT_UI)
+                    .style(theme::check),
+                Kind::Check
+            ),
             iced::widget::space().width(Length::Fill),
             primary_button(
                 if adding { "連線中…" } else { "測試並加入" },

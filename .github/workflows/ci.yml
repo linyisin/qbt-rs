@@ -58,6 +58,9 @@ jobs:
         run: ./packaging/macos/smoke-test.sh target/debug/qbt-rs
       - name: 測試
         run: cargo test --locked
+      - name: 測試（改過的 iced 繪圖）
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p iced_tiny_skia
       - name: THIRD_PARTY_LICENSES.md 是最新的
         if: runner.os == 'Linux'
         run: cargo run --locked -p third-party-licenses -- --check

@@ -17,7 +17,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
     - 右鍵選單原本只能用滑鼠開啟，裡面的複製名稱／雜湊值、分類、標籤等操作沒辦法用鍵盤完成（WCAG 2.1.1）。現在列表有焦點時按 Menu 鍵或 Shift+F10 會在目前列的下方開啟，用上下鍵與 Enter 操作。右鍵選單和選單列共用同一份項目資料（`menu_bar::entries(app, MenuId::Torrent)`）。
     - 選單裡鍵盤停留的項目原本只用 `bg_hover` 底色，跟背景的差異遠低於 3:1（WCAG 1.4.11），深色主題幾乎看不出來。改成跟列表游標列一樣的選取底色＋2px accent 焦點框。
     - 對話框裡可以用 Tab／Shift+Tab 在輸入框之間移動（iced 的輸入框不會自己處理 Tab）。
-  - 無障礙的已知限制：iced 0.14 沒有螢幕閱讀器支援（沒有 AccessKit 整合），App 這一層補不了；iced 0.14 只有輸入框能取得鍵盤焦點，核取方塊、下拉選單、按鈕不能用 Tab 停留，只能靠快捷鍵與各區塊的方向鍵操作。
+  - 無障礙的已知限制：iced 0.14 沒有螢幕閱讀器支援（沒有 AccessKit 整合），App 這一層補不了；鍵盤焦點 2027-01-01 起由 App 自己補上，見下面的「鍵盤焦點」。
 - [ ] **里程碑 4**（進行中，主要功能已完成並驗收）
   - 已驗收：`backend/engine.rs`（`LibrqbitBackend`，和 iced 共用 tokio runtime）、`backend/store.rs`（SQLite：分類、標籤、重新命名、新增／完成時間、累計啟用／做種時間、全域與替代速率、監聽埠）。可以新增（檔案、磁力連結、命令列參數）、開始、停止、移除（可選刪除檔案）、重新命名、設定分類與標籤、檔案「下載／不下載」、全域限速與替代速率；重新啟動後 torrent 與資料都會恢復。共 151 個單元測試（里程碑 4 完成時），其中兩個是不連網路的整合測試（本機產生 torrent → 檢查既有檔案 → 做種 → 各種操作 → 移除）。
   - 已用截圖確認（2026-11-17，Linux）：真正的引擎下，做種中／下載中的 torrent、一般與內容分頁、從續傳狀態恢復都正確顯示。
@@ -69,7 +69,6 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **Proxy**：不使用／SOCKS5／HTTP、主機、連接埠、驗證（密碼同 qBittorrent 以未加密的方式儲存）、透過 proxy 查詢主機名稱；「用於 BitTorrent（tracker）」「peer 連線也用」「用於 RSS」「用於一般用途（搜尋外掛、tracker 清單、GeoIP）」（預設都關閉，同 qBittorrent）。fork 新增 HTTP proxy 的 CONNECT 通道（原本只有 SOCKS5）與只讓 tracker 走 proxy 的選項。搜尋外掛原本自己的 proxy 欄位移除了，改用這裡的「一般用途」（同 qBittorrent `applyProxySettings`；之前在搜尋設定填過的要重新設定）。和 qBittorrent 不同：沒有 SOCKS4；DHT 與 UDP tracker 不經過 proxy。
   - **IP 過濾**：.dat（eMule）、.p2p、.p2b（版本 1～3）三種格式，解析翻譯自 qBittorrent `filterparserthread.cpp`；手動封鎖的 IP 清單（不受開關影響）。fork 的封鎖清單改成可以隨時替換（`Session::set_ip_filter`），已經連上的被封鎖使用者會斷線；也修正 IPv4 對應的 IPv6 位址（`::ffff:a.b.c.d`，雙堆疊 socket 收到的）原本會躲過 IPv4 範圍的問題。和 qBittorrent 不同：沒有「套用到 tracker」。（使用者分頁的「永久封鎖」右鍵選單在 2026-11-26 補上，見下面。）
   - **測試**：fork 端對端測試（PeX 有／無、連線上限、IP 過濾中斷與擋住重連、HTTP proxy 與只用於 tracker、自訂 tracker 與私人 torrent、匿名模式的 User-Agent 與握手）；App 的設定表單、引擎整合（tracker 清單用本機 HTTP 伺服器、IP 過濾、設定保存與重新啟動）。截圖確認過深淺色主題。
-  - **已知限制**：iced 0.14 只有輸入框能用 Tab 移過去，設定頁的分段按鈕（例如 proxy 類型）與核取方塊不能只用鍵盤操作，和設定頁其他既有的選項一樣。
 - [x] **進階設定**（2026-12-26；對照 qBittorrent `gui/advancedsettings.cpp`、`Preferences`（`RecheckOnCompletion`、`TorrentFileSizeLimit`、`confirmTorrentRecheck`、`confirmRemoveAllTags`、`pythonExecutablePath`）、`TorrentImpl::handleTorrentFinished`、`TransferListWidget::recheckSelectedTorrents`、`confirmRemoveAllTagsForSelection`）：
   - **「設定 → 進階」**分成 Torrent、確認、介面、搜尋、網路五區，只放 qbt-rs 做得到的項目（libtorrent 的快取、執行緒、socket 等選項在 librqbit 沒有對應，沒有放）。
   - **完成時重新檢查 torrent**（預設關閉）：下載完成時先檢查一次，檢查完仍然完整才記完成時間、執行「完成時」的動作。同 qBittorrent 的 `m_unchecked`：只檢查上次檢查之後下載過的 torrent，所以只會檢查一次。
@@ -127,7 +126,6 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
   - **新增來源**：新增 `AddSource::Bytes`（已經讀進來的 .torrent 內容）。檔案讀完就刪，引擎還在啟動、新增要排隊時也不必再讀一次檔案。
   - **和 qBittorrent 不同**：一律定時檢查（qBittorrent 本機資料夾用 `QFileSystemWatcher` 立刻知道）；每個資料夾只有儲存到、分類、包含子資料夾三個選項（qBittorrent 可以設定完整的新增參數）。
   - **測試**：掃描（加入並刪除、壞掉的 torrent 重試後改名、子資料夾與巢狀的監視資料夾）、檢查規則、JSON；App 的設定表單、每 10 秒一次、找到的直接加入並套用分類；引擎的設定保存與 bytes 來源。截圖確認過深淺色主題。
-  - **已知限制**：同設定頁其他選項，iced 0.14 只有輸入框能用 Tab 移過去，「移除」「新增資料夾」按鈕與核取方塊要用滑鼠。
 - [x] **下載完成後的動作**（2026-11-29；對照 qBittorrent「工具 → 下載完成後」、`Application::allTorrentsFinished`、`ShutdownConfirmDialog`、`Utils::OS::shutdownComputer`）：
   - **選項**：不做任何事、結束 qbt-rs、讓電腦睡眠、休眠、重新開機、關機（macOS 沒有休眠，同 qBittorrent）。選擇存在 `ui.json`。
   - **時機**：有 torrent 剛下載完，而且沒有其他還沒完成的（停止的、錯誤的不算），同 qBittorrent `hasUnfinishedTorrents`。
@@ -244,7 +242,7 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
       - **保存分頁**（`Session.json` 與每個分頁的結果檔）：同原版預設關閉，在設定頁開啟。
       - **檢查外掛更新**：外掛對話框的「檢查更新」，下載外掛網站的 versions.txt，有新版就直接重新安裝（同 PluginSelectDialog）。
       - **proxy**：設定頁可以填搜尋外掛用的 proxy，HTTP 給 `http_proxy`／`https_proxy`，SOCKS 給 nova3 的 `qbt_socks_proxy`（同 `applyProxySettings`；qbt-rs 還沒有全域 proxy 設定）。
-      - **鍵盤**：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換外掛（iced 的下拉選單不能用鍵盤操作）。
+      - **鍵盤**：Ctrl+↑↓ 換分類、Ctrl+Shift+↑↓ 換外掛（不用先移到下拉選單）。
     - **沒有實測**：真正的公開搜尋外掛（需要連網並安裝第三方外掛）。
 
 ### 已查證、和原始計畫不同的地方
@@ -378,4 +376,10 @@ qbt-rs 每個功能是怎麼做的、對照了 qBittorrent／libtorrent 的哪�
 - **連線協定**：預設是「TCP 和 μTP」，同 qBittorrent（2027-01-02 起，見「μTP 實測」；以前只用 TCP）。同一個 peer 先試 TCP，1 秒內沒連上才也試 μTP。設定頁可以改成只用 TCP，重新啟動後生效。另外，開發時用的 `cargo run` 是沒有最佳化的 debug 版本，實際使用請用 `cargo run --release`。
 - **不做 Web UI**（2026-12-27 決定）：qBittorrent 的「選項 → Web UI」（遠端操作的網頁介面與 WebUI API）不實作，rqbit 內建的 web UI 也不開啟。qbt-rs 只做桌面程式。
 - **對話框的 Esc**：輸入框有焦點時會吃掉 Esc（只用來取消焦點），`keyboard::listen` 收不到；對話框開著時另外用 `event::listen_with` 監聽被吃掉的 Esc，按一次就能關閉。沒被吃掉的由 `on_key` 處理；以前兩邊都處理，排隊等著新增的 torrent 會被卡住（2026-12-31 修正）。
-- **鍵盤焦點**：iced 0.14 只有 `text_input` 可以取得鍵盤焦點（按鈕不行）。鍵盤操作改由應用程式層處理：F6 在側欄／列表／詳細面板之間切換，有焦點的區塊與列會畫 2px 的 accent 焦點框。
+- **鍵盤焦點**（2027-01-01）：iced 0.14 只有輸入框能取得鍵盤焦點，它的「下一個」也會走到對話框後面的主畫面，所以都自己做：
+  - `ui/focusable.rs` 包住按鈕、核取方塊、下拉選單：有焦點時畫 2px 的 accent 框、顯示說明文字，按鍵時送出和滑鼠一樣的事件，原本的元件不用改。
+  - `app/focus.rs` 決定焦點移到哪裡：Tab 照畫面順序，到底就從頭開始；一組元件（`group()`）只停一次，組內用方向鍵；對話框開著時只在裡面，關閉後回到原處；新的位置在捲動區外面時捲過去。
+  - 側欄、torrent 列表、詳細面板的列不是 Tab 停留的位置，用 F6 切換；焦點在按鈕上時不畫這些區塊的框，畫面上只會有一個。
+  - 下拉選單打開之後的清單不能用鍵盤選（iced 的限制），改成不打開、直接用上下鍵換選項。表頭的右鍵選單（選擇欄位）和 qBittorrent 一樣只能用滑鼠。
+  - 在隔離的桌面裡用真的按鍵測過主畫面、詳細面板、搜尋、設定與輸入對話框，深色與淺色都看過。Windows、macOS 只有編譯與單元測試。
+  - 測試時另外修正：CPU 繪圖裡置中的文字改變時只重畫一半（`vendor/iced_tiny_skia`）；視窗矮的時候，設定等很高的對話框看不到底下的按鈕；狀態列的按鈕文字沒有對齊。

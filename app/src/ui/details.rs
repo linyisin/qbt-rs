@@ -26,6 +26,7 @@ use crate::format::{self, UnitSystem};
 use crate::model::{DownloadPriority, FileColumn, FileSort, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::speed_graph;
 use super::widgets::{
@@ -85,9 +86,10 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
         let hint = format!("{}（{shortcut}）", tab.label());
-        tabs = tabs.push(tip(column![face, indicator].width(Length::Shrink), hint, tooltip::Position::Top));
+        let face = tip(column![face, indicator].width(Length::Shrink), hint, tooltip::Position::Top);
+        tabs = tabs.push(focusable(face, Kind::Button).selected(selected).ring_inside());
     }
-    container(tabs)
+    group(tabs)
         .width(Length::Fill)
         .height(Length::Fixed(size::TAB_BAR_HEIGHT))
         .padding([0.0, size::SPACE_1])
@@ -488,7 +490,7 @@ fn tracker_status(state: TrackerState, updating: bool) -> (Icon, IconTone, &'sta
 
 fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
     let c = TRACKER_COLUMNS;
-    let focused = app.focus == crate::app::FocusArea::Details;
+    let focused = app.area_focused(crate::app::FocusArea::Details);
     let rows = t
         .trackers
         .iter()
@@ -647,7 +649,7 @@ const PEER_COLUMNS: [Col_; 13] = [
 ];
 
 fn peers(app: &App) -> Element<'_, Message> {
-    let focused = app.focus == crate::app::FocusArea::Details;
+    let focused = app.area_focused(crate::app::FocusArea::Details);
     let country_col = PEER_COLUMNS[0];
     let c = &PEER_COLUMNS[1..];
     let columns = if app.resolve_countries { &PEER_COLUMNS[..] } else { c };
@@ -733,7 +735,7 @@ fn content_header(sort: FileSort) -> Element<'static, Message> {
     let cells = CONTENT_COLUMNS.iter().zip(FileColumn::ALL).map(|(c, column)| {
         file_header_cell(column, sort, Length::Fixed(c.width), size::CELL_PADDING, Message::SortFiles)
     });
-    container(Row::with_children(cells)).style(theme::surface(Surface::Header)).into()
+    group(Row::with_children(cells)).style(theme::surface(Surface::Header)).into()
 }
 
 fn content(app: &App) -> Element<'_, Message> {
@@ -759,16 +761,17 @@ fn content(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center);
             let index = f.index;
             let priority: Element<'_, Message> = if editable && f.priority != DownloadPriority::Mixed {
-                pick_list(DownloadPriority::SELECTABLE, Some(f.priority), move |p| Message::FilePriority(index, p))
-                    .on_open(Message::FileMenu(true))
-                    .on_close(Message::FileMenu(false))
-                    .text_size(size::TEXT_TABLE)
-                    .font(theme::FONT_UI)
-                    .padding([2.0, size::SPACE_2])
-                    .width(Length::Fill)
-                    .style(theme::pick_list)
-                    .menu_style(theme::pick_list_menu)
-                    .into()
+                let pick =
+                    pick_list(DownloadPriority::SELECTABLE, Some(f.priority), move |p| Message::FilePriority(index, p))
+                        .on_open(Message::FileMenu(true))
+                        .on_close(Message::FileMenu(false))
+                        .text_size(size::TEXT_TABLE)
+                        .font(theme::FONT_UI)
+                        .padding([2.0, size::SPACE_2])
+                        .width(Length::Fill)
+                        .style(theme::pick_list)
+                        .menu_style(theme::pick_list_menu);
+                focusable(pick, Kind::ChoiceInList).into()
             } else {
                 label(f.priority.label()).into()
             };
@@ -788,7 +791,7 @@ fn content(app: &App) -> Element<'_, Message> {
             ])
         })
         .collect();
-    table_with_header(content_header(app.file_sort), &c, rows, "還沒有檔案清單（正在下載 metadata）")
+    group(table_with_header(content_header(app.file_sort), &c, rows, "還沒有檔案清單（正在下載 metadata）")).into()
 }
 
 #[cfg(test)]

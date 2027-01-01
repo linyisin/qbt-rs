@@ -11,6 +11,7 @@ use iced::{Alignment, Element, Length};
 use crate::app::{Action, App, Message, SEARCH_ID};
 use crate::theme::{self, size, Surface};
 
+use super::focusable::group;
 use super::icons::Icon;
 use super::widgets::{icon_button, vline};
 
@@ -36,7 +37,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fixed(size::SEARCH_WIDTH))
         .style(theme::text_field);
 
-    container(
+    let buttons = group(
         row![
             icon_button(
                 Icon::FilePlus,
@@ -65,16 +66,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
             // qBittorrent 工具列的「鎖定」。
             icon_button(Icon::Lock, "鎖定 qbt-rs（Ctrl+L）", Some(Message::Lock)),
-            space().width(Length::Fill),
-            search,
         ]
         .spacing(size::SPACE_1)
         .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(size::TOOLBAR_HEIGHT))
-    .padding([0.0, size::SPACE_2])
-    .center_y(Length::Fixed(size::TOOLBAR_HEIGHT))
-    .width(Length::Fill)
-    .style(theme::surface(Surface::Base))
-    .into()
+    );
+
+    container(row![buttons, space().width(Length::Fill), search].align_y(Alignment::Center))
+        .height(Length::Fixed(size::TOOLBAR_HEIGHT))
+        .padding([0.0, size::SPACE_2])
+        .center_y(Length::Fixed(size::TOOLBAR_HEIGHT))
+        .width(Length::Fill)
+        .style(theme::surface(Surface::Base))
+        .into()
 }

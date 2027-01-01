@@ -18,6 +18,7 @@ use crate::model::StatusGroup;
 use crate::search::category_name;
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, ellipsize, icon_button, label, note, number, primary_button, secondary_button, small, tip};
 
@@ -82,35 +83,46 @@ fn top_bar(app: &App) -> Element<'_, Message> {
             tip(query, crate::platform::shortcuts("按 Enter 開始搜尋（Ctrl+F 跳到這裡）"), tooltip::Position::Bottom),
             // 搜尋紀錄（qBittorrent 用輸入框的自動完成；iced 沒有，改成下拉選單，新的在上）。
             tip(
-                pick_list(app.search_history.iter().rev().cloned().collect::<Vec<_>>(), None::<String>, |p| msg(
-                    SearchMessage::History(p)
-                ),)
-                .placeholder(if app.search_history.is_empty() { "沒有搜尋紀錄" } else { "最近的搜尋" })
-                .text_size(size::TEXT_TABLE)
-                .font(theme::FONT_UI)
-                .width(Length::Fixed(cw))
-                .style(cs)
-                .menu_style(theme::pick_list_menu),
-                "最近的搜尋",
-                tooltip::Position::Bottom,
-            ),
-            tip(
-                pick_list(categories, selected_category, |c| msg(SearchMessage::Category(c)))
+                focusable(
+                    pick_list(app.search_history.iter().rev().cloned().collect::<Vec<_>>(), None::<String>, |p| msg(
+                        SearchMessage::History(p)
+                    ),)
+                    .placeholder(if app.search_history.is_empty() { "沒有搜尋紀錄" } else { "最近的搜尋" })
                     .text_size(size::TEXT_TABLE)
                     .font(theme::FONT_UI)
                     .width(Length::Fixed(cw))
                     .style(cs)
                     .menu_style(theme::pick_list_menu),
+                    Kind::Choice
+                ),
+                "最近的搜尋",
+                tooltip::Position::Bottom,
+            ),
+            tip(
+                focusable(
+                    pick_list(categories, selected_category, |c| msg(SearchMessage::Category(c)))
+                        .text_size(size::TEXT_TABLE)
+                        .font(theme::FONT_UI)
+                        .width(Length::Fixed(cw))
+                        .style(cs)
+                        .menu_style(theme::pick_list_menu),
+                    Kind::Choice
+                ),
                 crate::platform::shortcuts("分類（鍵盤：Ctrl+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
             tip(
-                pick_list(app.search_source_choices(), Some(page.sources.clone()), |p| msg(SearchMessage::Sources(p)))
+                focusable(
+                    pick_list(app.search_source_choices(), Some(page.sources.clone()), |p| msg(
+                        SearchMessage::Sources(p)
+                    ))
                     .text_size(size::TEXT_TABLE)
                     .font(theme::FONT_UI)
                     .width(Length::Fixed(pw))
                     .style(ps)
                     .menu_style(theme::pick_list_menu),
+                    Kind::Choice
+                ),
                 crate::platform::shortcuts("搜尋來源（鍵盤：Ctrl+Shift+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
@@ -178,11 +190,12 @@ fn job_tabs(app: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
+        let face = focusable(face, Kind::Button).selected(selected).ring_inside();
         let tab = column![row![face, close].align_y(Alignment::Center), indicator].width(Length::Shrink);
         tabs = tabs.push(tip(tab, format!("{}：{}", job.pattern, job.status_text()), tooltip::Position::Bottom));
     }
     container(
-        scrollable(tabs)
+        scrollable(group(tabs))
             .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4.0).scroller_width(4.0))),
     )
     .width(Length::Fill)
@@ -220,13 +233,16 @@ fn job_view(app: &App) -> Element<'_, Message> {
         small(format!("結果：顯示 {} 筆，共 {} 筆", visible.len(), job.results.len())).style(theme::text_secondary),
         space().width(Length::Fill),
         tip(
-            checkbox(job.filter.names_only)
-                .label("只看名稱符合的")
-                .on_toggle(|v| msg(SearchMessage::NamesOnly(v)))
-                .size(size::ICON)
-                .text_size(size::TEXT_TABLE)
-                .font(theme::FONT_UI)
-                .style(theme::check),
+            focusable(
+                checkbox(job.filter.names_only)
+                    .label("只看名稱符合的")
+                    .on_toggle(|v| msg(SearchMessage::NamesOnly(v)))
+                    .size(size::ICON)
+                    .text_size(size::TEXT_TABLE)
+                    .font(theme::FONT_UI)
+                    .style(theme::check),
+                Kind::Check
+            ),
             "有些搜尋引擎也會比對說明文字；勾選後只顯示名稱包含每個關鍵字的結果",
             tooltip::Position::Bottom,
         ),
@@ -314,7 +330,7 @@ fn results_header(job: &SearchJob) -> Element<'_, Message> {
                 ""
             }
         );
-        cells = cells.push(tip(
+        let cell = tip(
             button(content.spacing(size::SPACE_1).align_y(Alignment::Center).height(Length::Fill))
                 .width(width(w))
                 .height(Length::Fixed(size::HEADER_HEIGHT))
@@ -323,9 +339,10 @@ fn results_header(job: &SearchJob) -> Element<'_, Message> {
                 .on_press(msg(SearchMessage::SortBy(column))),
             hint,
             tooltip::Position::Bottom,
-        ));
+        );
+        cells = cells.push(focusable(cell, Kind::Button).selected(sorted).ring_inside());
     }
-    container(cells.push(space().width(Length::Fixed(size::SCROLLBAR))))
+    group(cells.push(space().width(Length::Fixed(size::SCROLLBAR))))
         .width(Length::Fill)
         .style(theme::surface(Surface::Header))
         .into()
