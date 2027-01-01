@@ -7,11 +7,13 @@
 
 use std::collections::HashMap;
 
+use accesskit::Role;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{tree, Tree, Widget};
+use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
+use crate::a11y::{self, tree::Info};
 use crate::app::{ColumnState, Message};
 use crate::format::UnitSystem;
 use crate::model::{TorrentId, TorrentSnapshot};
@@ -142,6 +144,29 @@ impl Widget<Message, Theme, Renderer> for TorrentRows<'_> {
             }
         }
         layout::Node::new(Size::new(self.width(), self.total as f32 * ROW_HEIGHT))
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        let origin = from_origin(layout.position());
+        let mut list = Info { name: Some("torrent 列表".into()), ..Info::new(Role::ListBox) };
+        operation.custom(None, layout.bounds(), &mut list);
+        operation.traverse(&mut |operation| {
+            for (index, cached) in tree.state.downcast_mut::<State>().rows.iter_mut().enumerate() {
+                let Some(node) = &cached.node else { continue };
+                let layout = Layout::with_offset(origin + self.offset(index), node);
+                let mut row = Info {
+                    selected: Some(cached.look.selected),
+                    current: cached.look.is_cursor,
+                    position: Some((self.first + index, self.total)),
+                    key: Some(a11y::tree::key(&cached.torrent.id)),
+                    ..Info::new(Role::ListBoxOption)
+                };
+                operation.custom(None, layout.bounds(), &mut row);
+                operation.traverse(&mut |operation| {
+                    cached.element.as_widget_mut().operate(&mut cached.tree, layout, renderer, operation);
+                });
+            }
+        });
     }
 
     fn draw(

@@ -1,0 +1,31 @@
+# 暫時的：在真的 Windows 與 macOS 上用系統的無障礙介面讀 qbt-rs 的視窗。
+name: a11y probe
+on:
+  push:
+    branches: [screen-reader]
+permissions:
+  contents: read
+env:
+  AWS_LC_SYS_PREBUILT_NASM: 1
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p qbt-rs
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/windows/read-window.ps1 target/debug/qbt-rs.exe
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: ./packaging/macos/read-window.sh target/debug/qbt-rs

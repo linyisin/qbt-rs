@@ -115,7 +115,7 @@ pub fn icon_button<'a>(glyph: Icon, hint: &'a str, on_press: Option<Message>) ->
         .style(theme::toolbar_button)
         .on_press_maybe(on_press);
     let button = tip(button, crate::platform::shortcuts(hint), tooltip::Position::Bottom);
-    focusable(button, Kind::Button).enabled(enabled).into()
+    focusable(button, Kind::Button).enabled(enabled).name(crate::platform::shortcuts(hint)).into()
 }
 
 /// 水平的 1px 分隔線。

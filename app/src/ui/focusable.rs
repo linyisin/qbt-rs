@@ -15,6 +15,9 @@ use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::widget::{container, Id};
 use iced::{window, Background, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
+use accesskit::Role;
+
+use crate::a11y::tree::Info;
 use crate::app::Message;
 use crate::theme::{self, size, Tokens};
 
@@ -73,6 +76,8 @@ impl Act {
 #[derive(Default)]
 struct State {
     focused: bool,
+    /// 螢幕閱讀器要求按下。
+    pressed: bool,
 }
 
 impl operation::Focusable for State {
@@ -95,10 +100,22 @@ pub struct Focusable<'a> {
     enabled: bool,
     selected: bool,
     inside: bool,
+    name: Option<String>,
+    value: Option<String>,
+    checked: Option<bool>,
 }
 
 pub fn focusable<'a>(content: impl Into<Element<'a, Message>>, kind: Kind) -> Focusable<'a> {
-    Focusable { content: content.into(), kind, enabled: true, selected: false, inside: false }
+    Focusable {
+        content: content.into(),
+        kind,
+        enabled: true,
+        selected: false,
+        inside: false,
+        name: None,
+        value: None,
+        checked: None,
+    }
 }
 
 impl Focusable<'_> {
@@ -111,6 +128,23 @@ impl Focusable<'_> {
     /// 組內目前選的。
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// 給螢幕閱讀器的名稱；沒有就用裡面的文字。純圖示的按鈕一定要有。
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// 下拉選單目前的選項。
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
         self
     }
 
@@ -148,11 +182,27 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
         let state = tree.state.downcast_mut::<State>();
+        let mut info = Info {
+            name: self.name.clone(),
+            value: self.value.clone(),
+            checked: self.checked,
+            selected: self.selected.then_some(true),
+            disabled: !self.enabled,
+            ..Info::new(match self.kind {
+                Kind::Button => Role::Button,
+                Kind::Check => Role::CheckBox,
+                Kind::Choice | Kind::ChoiceInList => Role::ComboBox,
+            })
+        };
+        operation.custom(None, layout.bounds(), &mut info);
+        state.pressed |= info.press;
         // 按下之後才停用的（例如「停止」）留著焦點，不然方向鍵不知道從哪裡繼續。
         if self.enabled || state.focused {
             operation.focusable(self.selected.then_some(&SELECTED), layout.bounds(), state);
         }
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        operation.traverse(&mut |operation| {
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        });
     }
 
     fn update(
@@ -166,38 +216,40 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let focused = tree.state.downcast_ref::<State>().focused;
-        if focused {
-            match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
-                    if !shell.is_event_captured() =>
-                {
-                    if let Some(act) = self.kind.on_key(key, *modifiers) {
-                        // 按著不放只按一次；換選項可以連續換。
-                        if *repeat && act == Act::Click {
-                            shell.capture_event();
-                            return;
-                        }
-                        // 就像滑鼠在元件的正中央。每個事件用自己的 Shell：前一個「已經處理」的標記會讓元件不理下一個。
-                        let cursor = mouse::Cursor::Available(layout.bounds().center());
-                        for event in act.events() {
-                            let mut messages = Vec::new();
-                            let mut own = Shell::new(&mut messages);
-                            let (content, tree) = (self.content.as_widget_mut(), &mut tree.children[0]);
-                            content.update(tree, &event, layout, cursor, renderer, clipboard, &mut own, viewport);
-                            shell.merge(own, std::convert::identity);
-                        }
-                        shell.capture_event();
+        let state = tree.state.downcast_mut::<State>();
+        let focused = state.focused;
+        let mut act = std::mem::take(&mut state.pressed).then_some(Act::Click);
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
+                if focused && !shell.is_event_captured() =>
+            {
+                if let Some(wanted) = self.kind.on_key(key, *modifiers) {
+                    shell.capture_event();
+                    // 按著不放只按一次；換選項可以連續換。
+                    if *repeat && wanted == Act::Click {
                         return;
                     }
+                    act = Some(wanted);
                 }
-                // 改用滑鼠了。
-                Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                    tree.state.downcast_mut::<State>().focused = false;
-                    shell.request_redraw();
-                }
-                _ => {}
             }
+            // 改用滑鼠了。
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if focused => {
+                state.focused = false;
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+        if let Some(act) = act {
+            // 就像滑鼠在元件的正中央。每個事件用自己的 Shell：前一個「已經處理」的標記會讓元件不理下一個。
+            let cursor = mouse::Cursor::Available(layout.bounds().center());
+            for event in act.events() {
+                let mut messages = Vec::new();
+                let mut own = Shell::new(&mut messages);
+                let (content, tree) = (self.content.as_widget_mut(), &mut tree.children[0]);
+                content.update(tree, &event, layout, cursor, renderer, clipboard, &mut own, viewport);
+                shell.merge(own, std::convert::identity);
+            }
+            return;
         }
         // 鍵盤停留時當成滑鼠在上面，純圖示按鈕的說明才會出現（WCAG 1.4.13）。按下與滾輪除外，不然在別的地方
         // 點一下也會按到這裡。
