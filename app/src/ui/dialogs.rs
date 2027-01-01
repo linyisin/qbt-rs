@@ -1944,7 +1944,7 @@ fn connection_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message>
                     ),
                 ]),
                 note(
-                    "目前引擎的 μTP 還是實驗性的，可能讓速率不穩，所以預設只用 TCP。變更後要重新啟動 qbt-rs 才會生效。"
+                    "μTP 在線路忙的時候會讓路，比較不影響瀏覽網頁與遊戲。兩種都用時，連出去會先試 TCP。變更後要重新啟動 qbt-rs 才會生效。"
                 ),
             ]
             .spacing(size::SPACE_1)

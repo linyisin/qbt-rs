@@ -14,10 +14,10 @@ fn runs_without_libtorrent() {
             .unwrap()
     };
     let path = json.to_str().unwrap();
-    let out = run("下載-加密,上傳-4,檢查", &["--json", path]);
+    let out = run("下載-加密,上傳-4,檢查,μTP-本機", &["--json", path]);
     let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{stdout}\n{stderr}");
-    for scenario in ["下載-加密", "上傳-4", "檢查"] {
+    for scenario in ["下載-加密", "上傳-4", "檢查", "μTP-本機"] {
         assert!(stdout.contains(&format!("| {scenario} | 速度 MiB/s | ")), "{stdout}\n{stderr}");
     }
     // 和剛才的結果比。

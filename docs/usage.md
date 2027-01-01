@@ -92,7 +92,7 @@ qbt-rs 某個.torrent "magnet:?xt=…"     # 啟動後直接加入（同 qBittor
 | 下載資料夾 | 系統的「下載」資料夾（Linux 讀 XDG user-dirs） | `--download-dir`，或「設定 → 下載 → 預設儲存路徑」 |
 | 監聽埠 | 第一次執行時隨機挑一個並記住；被占用時換一個再試（最多 5 次） | `--port`，或「設定 → 連線」。指定的埠被占用時不換，直接說明原因 |
 | UPnP／NAT-PMP、DHT、LSD | 開啟 | `--no-upnp`、`--no-dht`、`--no-lsd`，或「設定 → 連線」「設定 → BitTorrent」 |
-| 和 peer 連線用的協定 | 只用 TCP（μTP 還在實驗階段，和 qBittorrent 的預設不同） | 「設定 → 連線」改成「TCP 和 μTP」，重新啟動後生效 |
+| 和 peer 連線用的協定 | TCP 和 μTP（同 qBittorrent） | 「設定 → 連線」改成「只用 TCP」，重新啟動後生效 |
 | 協定加密（MSE/PE） | 允許加密（同 qBittorrent） | 「設定 → BitTorrent → 協定加密」，重新啟動後生效 |
 | 通知區域圖示 | 顯示 | `--no-tray`：不顯示圖示，關閉視窗就結束 |
 

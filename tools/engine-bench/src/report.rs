@@ -31,6 +31,10 @@ pub enum Metric {
     Written,
     Writes,
     Flushes,
+    /// 同時進行的 TCP 下載還剩多少速度，%
+    OthersSpeed,
+    /// 其他程式的網路來回多了多少毫秒
+    AddedDelay,
 }
 
 impl Metric {
@@ -49,6 +53,8 @@ impl Metric {
             Metric::Written => "寫入 MiB",
             Metric::Writes => "寫入次數",
             Metric::Flushes => "強制寫入次數",
+            Metric::OthersSpeed => "同時的 TCP 剩 %",
+            Metric::AddedDelay => "增加的延遲 ms",
         }
     }
 
@@ -86,7 +92,7 @@ fn verdict(metric: Metric, a: &[f64], b: &[f64]) -> String {
     let (ma, mb) = (median(a), median(b));
     let word = if ma == mb {
         "平手"
-    } else if (ma > mb) == (metric == Metric::Speed) {
+    } else if (ma > mb) == matches!(metric, Metric::Speed | Metric::OthersSpeed) {
         "贏"
     } else {
         "輸"

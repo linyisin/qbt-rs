@@ -16,10 +16,12 @@ POLICY = {"disabled": 2, "enabled": 1, "required": 0}  # settings_pack::enc_poli
 
 def session(cfg):
     policy = POLICY[cfg["encryption"]]
+    utp = cfg["transport"] == "utp"
     return lt.session({
         "listen_interfaces": "127.0.0.1:0",
         "enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False,
-        "enable_incoming_utp": False, "enable_outgoing_utp": False,
+        "enable_incoming_utp": utp, "enable_outgoing_utp": utp,
+        "enable_incoming_tcp": not utp, "enable_outgoing_tcp": not utp,
         # 所有 peer 都在 127.0.0.1（qBittorrent 預設關閉）。
         "allow_multiple_connections_per_ip": True,
         "in_enc_policy": policy, "out_enc_policy": policy, "allowed_enc_level": 2,

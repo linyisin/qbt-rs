@@ -142,7 +142,7 @@ fn protocol_maps_to_listener_mode_and_round_trips() {
         assert_eq!(PeerProtocol::from_key(p.key()), Some(p));
     }
     assert_eq!(PeerProtocol::from_key("??"), None);
-    assert_eq!(PeerProtocol::default(), PeerProtocol::TcpOnly);
+    assert_eq!(PeerProtocol::default(), PeerProtocol::TcpAndUtp, "同 qBittorrent");
 }
 
 #[test]

@@ -73,13 +73,12 @@ impl EncryptionMode {
 
 /// 和 peer 連線用的協定，對應 qBittorrent「連線 → 對等連線協定」。
 ///
-/// 預設只用 TCP，和 qBittorrent 的預設（TCP 和 μTP）不同：librqbit 的 uTP 還是實驗性的，
-/// 上游 rqbit 的預設也只開 TCP（listen.rs：「once uTP is stable upgrade default to both」），
-/// 而且還沒有 uTP 該用的 LEDBAT 壅塞控制（librqbit-utp 0.7.0 的 TODO）。
+/// 預設同 qBittorrent（TCP 和 μTP）。2027-01-02 以前只用 TCP：那時 fork 的 μTP 會弄亂資料流，修正與實測見
+/// docs/progress.md 的「μTP 實測」。沒有選過的人跟著預設，選過的不變（資料庫只在使用者改設定時才存）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PeerProtocol {
-    #[default]
     TcpOnly,
+    #[default]
     TcpAndUtp,
 }
 

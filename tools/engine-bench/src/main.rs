@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 mod app;
 mod peer;
+mod probe;
 mod proc;
 mod report;
 mod scenario;
@@ -90,6 +91,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>> {
     Ok(Some(out))
 }
 
+/// 剛好是某個情境的名稱時只要那一個（「μTP-20」不包含「μTP-200」），否則是名稱裡有這些字的。
+fn matches(wanted: &str, name: &str) -> bool {
+    if SCENARIOS.iter().any(|s| s.name == wanted) {
+        name == wanted
+    } else {
+        name.contains(wanted)
+    }
+}
+
 /// 自己建立、結束時刪掉的工作資料夾。
 struct WorkDir(PathBuf);
 
@@ -143,6 +153,9 @@ fn main() -> Result<()> {
     if args.peek().is_some_and(|a| a == "peer") {
         return peer::run(&args.nth(1).context("少了 peer 的設定")?);
     }
+    if args.peek().is_some_and(|a| a == "probe") {
+        return probe::run(&args.nth(1).context("少了 probe 的設定")?);
+    }
     let Some(args) = parse(args)? else { return Ok(()) };
     if cfg!(debug_assertions) && args.mib.is_none() {
         bail!("請用 cargo run --release：沒有最佳化的數字沒有意義");
@@ -181,7 +194,7 @@ fn main() -> Result<()> {
     let mut results = Results::default();
     let mut failed = Vec::new();
     for scenario in SCENARIOS {
-        let wanted = args.only.is_empty() || args.only.iter().any(|o| scenario.name.contains(o.as_str()));
+        let wanted = args.only.is_empty() || args.only.iter().any(|o| matches(o, scenario.name));
         if !wanted || (scenario.disk && setup.disk_work.is_none()) {
             continue;
         }
