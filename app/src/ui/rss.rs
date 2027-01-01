@@ -18,6 +18,7 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, space
 use iced::{Alignment, Element, Length};
 use iced_aw::ContextMenu;
 
+use crate::a11y::tree::Info;
 use crate::app::{App, Message, Page, RssMessage, RssSelection, RSS_ARTICLE_LIST_ID, RSS_FEED_LIST_ID};
 use crate::format::format_timestamp;
 use crate::model::StatusGroup;
@@ -26,7 +27,7 @@ use crate::rss::session::{relative_name, Node};
 use crate::theme::{self, size, IconTone, Surface};
 
 use super::drag_list::{drag_list, Rows};
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{described, focusable, group, named, Kind};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
 use super::widgets::{
@@ -76,7 +77,7 @@ pub fn page_tabs(app: &App) -> Element<'_, Message> {
             format!("{caption}（{shortcut}）"),
             tooltip::Position::Bottom,
         );
-        tabs = tabs.push(focusable(face, Kind::Button).selected(selected).ring_inside());
+        tabs = tabs.push(focusable(face, Kind::Button).selected(selected).tab().ring_inside());
     }
     group(tabs)
         .width(Length::Fill)
@@ -159,13 +160,16 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             space().width(Length::Fill),
             // qBittorrent 的 rssDownloaderBtn，在按鈕列最右邊。
             secondary_button("RSS 下載器…", Some(rss(RssMessage::OpenDownloader))),
-            text_input("篩選文章標題…", &app.rss_page.filter)
-                .on_input(|t| rss(RssMessage::FilterChanged(t)))
-                .font(theme::FONT_UI)
-                .size(size::TEXT_TABLE)
-                .padding([size::SPACE_1 + 1.0, size::SPACE_2])
-                .width(Length::Fixed(size::SEARCH_WIDTH))
-                .style(theme::text_field),
+            named(
+                "篩選文章標題",
+                text_input("篩選文章標題…", &app.rss_page.filter)
+                    .on_input(|t| rss(RssMessage::FilterChanged(t)))
+                    .font(theme::FONT_UI)
+                    .size(size::TEXT_TABLE)
+                    .padding([size::SPACE_1 + 1.0, size::SPACE_2])
+                    .width(Length::Fixed(size::SEARCH_WIDTH))
+                    .style(theme::text_field)
+            ),
         ]
         .spacing(size::SPACE_1)
         .align_y(Alignment::Center),
@@ -412,6 +416,8 @@ fn article_list(app: &App) -> Element<'_, Message> {
         } else {
             format!("{state}・{}", feed_name(app, &feed.uid))
         };
+        let info = Info::row(selected, selected && app.page == Page::Rss && !app.rss_page.focus_feeds);
+        let row = described(row, info).name(format!("{}，{state}", article.title));
         list = list.push(tip(row, hint, tooltip::Position::Right));
     }
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_ARTICLE_LIST_ID);

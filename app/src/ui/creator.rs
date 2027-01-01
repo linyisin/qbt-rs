@@ -13,7 +13,7 @@ use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
 use super::dialogs::{browse, check_box, content_height, frame_sized, labeled, segment};
-use super::focusable::{focusable, Kind};
+use super::focusable::{focusable, multiline, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{note, primary_button, secondary_button, small};
 use crate::app::pickers::{Pick, PickWhat, TORRENT_FILES};
@@ -55,7 +55,7 @@ fn area<'a>(
     if !busy {
         editor = editor.on_action(move |a| msg(on_action(a)));
     }
-    editor.into()
+    multiline(content, editor).into()
 }
 
 pub fn view<'a>(app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
@@ -89,6 +89,7 @@ pub fn view<'a>(app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
                     .menu_style(theme::pick_list_menu),
                 Kind::Choice,
             )
+            .value(PieceChoice(form.piece_size.0).to_string())
             .into(),
         ),
         check("忽略點（.）開頭的檔案與資料夾", form.ignore_dotfiles, CreatorMessage::IgnoreDotfiles),

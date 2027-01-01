@@ -4,6 +4,7 @@
 // Windows 的發佈版是視窗程式，執行時不會多一個主控台視窗（除錯版保留，看得到訊息）。
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod a11y;
 mod app;
 mod autorun;
 mod backend;

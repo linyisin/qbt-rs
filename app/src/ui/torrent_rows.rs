@@ -7,14 +7,16 @@
 
 use std::collections::HashMap;
 
+use accesskit::Role;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{tree, Tree, Widget};
+use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
+use crate::a11y::{self, tree::Info};
 use crate::app::{ColumnState, Message};
 use crate::format::UnitSystem;
-use crate::model::{TorrentId, TorrentSnapshot};
+use crate::model::{Column, TorrentId, TorrentSnapshot};
 use crate::theme::size::ROW_HEIGHT;
 
 /// 所有列共同的外觀。
@@ -51,6 +53,8 @@ struct Cached {
     look: Look,
     element: Element<'static, Message>,
     tree: Tree,
+    /// 螢幕閱讀器要求按下。
+    pressed: bool,
     /// 內容變了就要重新排版。
     node: Option<layout::Node>,
 }
@@ -89,7 +93,7 @@ impl TorrentRows<'_> {
             None => {
                 let element = (self.build)(&self.shared, torrent, *look);
                 let tree = Tree::new(&element);
-                Cached { torrent: (*torrent).clone(), look: *look, element, tree, node: None }
+                Cached { torrent: (*torrent).clone(), look: *look, element, tree, pressed: false, node: None }
             }
         }));
     }
@@ -109,6 +113,24 @@ impl TorrentRows<'_> {
     fn offset(&self, index: usize) -> Vector {
         Vector::new(0.0, (self.first + index) as f32 * ROW_HEIGHT)
     }
+}
+
+/// 螢幕閱讀器讀的：只留最重要的幾項，不然每移一列都要聽完所有的欄位。
+fn describe(torrent: &TorrentSnapshot, units: UnitSystem) -> String {
+    let mut text = torrent.name.clone();
+    for (column, shown) in [
+        (Column::Status, true),
+        (Column::Progress, true),
+        (Column::DlSpeed, torrent.download_rate > 0),
+        (Column::UpSpeed, torrent.upload_rate > 0),
+        (Column::Eta, torrent.download_rate > 0),
+    ] {
+        if shown {
+            let title = if column == Column::Status { "" } else { column.title() };
+            text += &format!("，{title}{}", column.display(torrent, units));
+        }
+    }
+    text
 }
 
 fn from_origin(position: Point) -> Vector {
@@ -142,6 +164,31 @@ impl Widget<Message, Theme, Renderer> for TorrentRows<'_> {
             }
         }
         layout::Node::new(Size::new(self.width(), self.total as f32 * ROW_HEIGHT))
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        let origin = from_origin(layout.position());
+        let mut list = Info { name: Some("torrent 列表".into()), ..Info::new(Role::ListBox) };
+        operation.custom(None, layout.bounds(), &mut list);
+        operation.traverse(&mut |operation| {
+            for (index, cached) in tree.state.downcast_mut::<State>().rows.iter_mut().enumerate() {
+                let Some(node) = &cached.node else { continue };
+                let layout = Layout::with_offset(origin + self.offset(index), node);
+                let mut row = Info {
+                    selected: Some(cached.look.selected),
+                    current: cached.look.is_cursor,
+                    position: Some((self.first + index, self.total)),
+                    name: Some(describe(&cached.torrent, self.shared.units)),
+                    key: Some(a11y::tree::key(&cached.torrent.id)),
+                    ..Info::new(Role::ListBoxOption)
+                };
+                operation.custom(None, layout.bounds(), &mut row);
+                cached.pressed |= row.press;
+                operation.traverse(&mut |operation| {
+                    cached.element.as_widget_mut().operate(&mut cached.tree, layout, renderer, operation);
+                });
+            }
+        });
     }
 
     fn draw(
@@ -179,6 +226,9 @@ impl Widget<Message, Theme, Renderer> for TorrentRows<'_> {
         for (index, cached) in tree.state.downcast_mut::<State>().rows.iter_mut().enumerate() {
             let Some(node) = &cached.node else { continue };
             let layout = Layout::with_offset(origin + self.offset(index), node);
+            if std::mem::take(&mut cached.pressed) {
+                shell.publish(Message::RowPressed(cached.torrent.id.clone()));
+            }
             let was_invalid = shell.is_layout_invalid();
             cached.element.as_widget_mut().update(
                 &mut cached.tree,

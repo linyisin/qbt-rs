@@ -269,6 +269,8 @@ pub struct App {
     pub window: Option<window::Id>,
     /// 正從其他程式拖東西到視窗上（見 drops.rs）。
     drop_hovered: bool,
+    /// 螢幕的縮放比例：無障礙樹的座標要換算成實際的像素。
+    window_scale: f32,
     /// 鍵盤焦點在按鈕之類的元件上（不是側欄、列表、詳細面板）。見 focus.rs。
     pub widget_focus: bool,
     /// 上次處理完訊息時對話框是不是開著，與開啟前主畫面的焦點。
@@ -429,6 +431,7 @@ impl App {
             startup_select: options.select,
             window: None,
             drop_hovered: false,
+            window_scale: 1.0,
             widget_focus: false,
             dialog_was_open: false,
             saved_focus: None,
@@ -832,6 +835,7 @@ impl App {
         let mut subscriptions = vec![
             self.ticks(),
             keyboard::listen().map(Message::Keyboard),
+            crate::a11y::subscription().map(Message::A11y),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
             window::close_requests().map(Message::WindowCloseRequested),
@@ -948,8 +952,21 @@ impl App {
 
     /// iced 呼叫的：處理訊息，對話框開關時接著移動焦點。要先記住原本的焦點，`update` 才能把它移走。
     pub fn on_message(&mut self, message: Message) -> Task<Message> {
+        let changed = !matches!(message, Message::PointerMoved(_) | Message::A11y(crate::a11y::Event::Tree(_)));
         let task = self.update(message);
-        self.follow_dialog().chain(task)
+        let task = self.follow_dialog().chain(task);
+        // 螢幕閱讀器在用時，畫面可能變了就重新告訴它。
+        if changed && crate::a11y::is_active() {
+            return task.chain(self.describe(None));
+        }
+        task
+    }
+
+    /// 產生無障礙樹；`target` 是螢幕閱讀器要求操作的元件。
+    fn describe(&self, target: Option<crate::a11y::tree::Target>) -> Task<Message> {
+        let collect = crate::a11y::tree::Collect::new("qbt-rs".into(), self.window_scale, target);
+        // 要在主執行緒交出去（a11y.rs 的 `ADAPTER`），所以先變成訊息。
+        iced::advanced::widget::operate(collect).map(|tree| Message::A11y(crate::a11y::Event::Tree(tree)))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -1473,6 +1490,14 @@ impl App {
                 return self.update(*message);
             }
             Message::Rss(message) => return self.update_rss(message),
+            Message::A11y(crate::a11y::Event::Activated) => {}
+            Message::A11y(crate::a11y::Event::Focused(focused)) => crate::a11y::window_focused(focused),
+            Message::A11y(crate::a11y::Event::Scale(scale)) => self.window_scale = scale,
+            Message::A11y(crate::a11y::Event::Tree(tree)) => crate::a11y::show(tree),
+            Message::A11y(crate::a11y::Event::Action(target)) => {
+                self.widget_focus |= !target.press;
+                return self.describe(Some(target));
+            }
             Message::WidgetFocus(focused) => self.widget_focus = focused,
             // 照焦點不在元件上時的方式處理，例如移動列表的選取。
             Message::NotInGroup { key, focused } => {
@@ -1537,6 +1562,10 @@ impl App {
                     self.drop_hovered = false;
                     // 沒有視窗就不會有檔案對話框的結果了。
                     self.picking = None;
+                }
+                // 已經又開了新視窗的話，掛著的是新的。
+                if self.window.is_none() {
+                    crate::a11y::detach();
                 }
                 if self.window.is_none() && self.tray.is_none() {
                     return self.exit();

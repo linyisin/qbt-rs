@@ -7,10 +7,11 @@
 use iced::widget::{button, column, container, mouse_area, opaque, pane_grid, row, space, text, Stack};
 use iced::{Alignment, Element, Length};
 
+use crate::a11y::tree::{Info, Role};
 use crate::app::{App, FocusArea, Message, Page, PaneKind, DIALOG};
 use crate::theme::{self, size, IconTone, Surface};
 
-use super::focusable::{focusable, shield, Kind};
+use super::focusable::{described, focusable, shield, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, hline, vline};
 use super::{details, dialogs, menu_bar, rss, sidebar, status_bar, toolbar, torrent_table};
@@ -160,7 +161,7 @@ fn drop_zone(hint: &str) -> Element<'_, Message> {
 
 /// 錯誤或提示訊息列：圖示＋文字（不只靠顏色），可以用按鈕或 Esc 關閉。
 fn notice_bar(notice: &str) -> Element<'_, Message> {
-    container(
+    let bar = container(
         row![
             icon(Icon::Warning, size::ICON, IconTone::Status(crate::model::StatusGroup::Error)),
             body(notice).width(Length::Fill),
@@ -177,8 +178,8 @@ fn notice_bar(notice: &str) -> Element<'_, Message> {
     )
     .padding([size::SPACE_1, size::SPACE_3])
     .width(Length::Fill)
-    .style(theme::surface(Surface::Panel))
-    .into()
+    .style(theme::surface(Surface::Panel));
+    described(bar, Info::new(Role::Alert)).into()
 }
 
 /// 鎖定畫面（qBittorrent 鎖住時把視窗藏起來，再打開要先輸入密碼）：整個視窗只剩密碼輸入框，
@@ -213,17 +214,20 @@ fn lock_screen(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
-    card = card.push(focusable(
-        iced::widget::checkbox(app.unlock_show)
-            .label("顯示密碼")
-            .on_toggle(Message::ShowLockPassword)
-            .size(size::ICON)
-            .text_size(size::TEXT_BODY)
-            .font(theme::FONT_UI)
-            .spacing(size::SPACE_2)
-            .style(theme::check),
-        Kind::Check,
-    ));
+    card = card.push(
+        focusable(
+            iced::widget::checkbox(app.unlock_show)
+                .label("顯示密碼")
+                .on_toggle(Message::ShowLockPassword)
+                .size(size::ICON)
+                .text_size(size::TEXT_BODY)
+                .font(theme::FONT_UI)
+                .spacing(size::SPACE_2)
+                .style(theme::check),
+            Kind::Check,
+        )
+        .checked(app.unlock_show),
+    );
     let unlock = (!app.unlock_input.is_empty()).then_some(Message::Unlock);
     card = card.push(row![space().width(Length::Fill), super::widgets::primary_button("解鎖", unlock)]);
     container(container(card).width(Length::Fixed(size::LOCK_CARD_WIDTH)).padding(size::SPACE_6).style(theme::dialog))

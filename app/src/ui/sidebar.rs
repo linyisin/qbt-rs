@@ -8,11 +8,13 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, space
 use iced::{Alignment, Element, Length};
 use iced_aw::ContextMenu;
 
-use crate::app::{App, Message};
+use crate::a11y::tree::{Info, Role};
+use crate::app::{App, FocusArea, Message};
 use crate::model::{StatusFilter, StatusGroup};
 use crate::theme::{self, size, IconTone};
 use crate::ui::menu_bar::MenuId;
 
+use super::focusable::{described, Focusable};
 use super::icons::{icon, Icon};
 use super::widgets::{ellipsize, label, small, small_number};
 
@@ -46,12 +48,12 @@ fn entry<'a>(
     selected: bool,
     indent: f32,
     message: Message,
-) -> Element<'a, Message> {
+) -> Focusable<'a> {
     // 名稱可用的寬度：側欄寬度扣掉內距、圖示、縮排與數量。
     let available = size::SIDEBAR_WIDTH - size::SPACE_2 * 4.0 - size::ICON_SMALL - indent - 44.0;
     let (shown, _) = ellipsize(title, available, size::TEXT_TABLE, false);
 
-    button(
+    let face = button(
         row![
             space().width(Length::Fixed(indent)),
             icon(glyph, size::ICON_SMALL, tone),
@@ -66,13 +68,18 @@ fn entry<'a>(
     .height(Length::Fixed(size::SIDEBAR_ITEM_HEIGHT))
     .padding([0.0, size::SPACE_2])
     .style(theme::sidebar_item(selected))
-    .on_press(message)
-    .into()
+    .on_press(message);
+    described(face, Info::row(selected, false)).name(format!("{title}，{count}"))
 }
 
 /// 右鍵先選取這一項（再由外層的 ContextMenu 開啟選單）。
-fn right_click<'a>(face: Element<'a, Message>, message: Message) -> Element<'a, Message> {
+fn right_click<'a>(face: Focusable<'a>, message: Message) -> Element<'a, Message> {
     mouse_area(face).on_right_press(message).into()
+}
+
+/// 螢幕閱讀器會先讀這一段的名稱。
+fn listed<'a>(name: &str, rows: Column<'a, Message>) -> Element<'a, Message> {
+    described(rows, Info::new(Role::ListBox)).name(name).into()
 }
 
 fn section<'a>(title: &'a str) -> Element<'a, Message> {
@@ -88,9 +95,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     // 狀態
     list = list.push(section("狀態"));
+    let mut statuses: Column<'_, Message> = column![].spacing(1.0);
     for (index, status) in StatusFilter::ALL.iter().enumerate() {
         let (glyph, tone) = status_icon(*status);
-        list = list.push(entry(
+        let row = entry(
             glyph,
             tone,
             status.label(),
@@ -98,8 +106,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             filter.status == *status,
             0.0,
             Message::StatusFilterSelected(*status),
-        ));
+        );
+        let current = filter.status == *status && app.area_focused(FocusArea::Sidebar);
+        statuses = statuses.push(row.current(current));
     }
+    list = list.push(listed("狀態", statuses));
 
     // 分類：右鍵先選取那一項，再開分類的右鍵選單（同 qBittorrent `CategoryFilterWidget`）。
     list = list.push(section("分類"));
@@ -147,8 +158,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
     list = list.push(
-        ContextMenu::new(categories, move || super::menu_bar::context_panel_for(app, MenuId::Category))
-            .style(theme::context_menu),
+        ContextMenu::new(listed("分類", categories), move || {
+            super::menu_bar::context_panel_for(app, MenuId::Category)
+        })
+        .style(theme::context_menu),
     );
 
     // 標籤：右鍵先選取那一項，再開標籤的右鍵選單（同 qBittorrent `TagFilterWidget`）。
@@ -194,12 +207,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
     list = list.push(
-        ContextMenu::new(tags, move || super::menu_bar::context_panel_for(app, MenuId::Tag)).style(theme::context_menu),
+        ContextMenu::new(listed("標籤", tags), move || super::menu_bar::context_panel_for(app, MenuId::Tag))
+            .style(theme::context_menu),
     );
 
     // Tracker
     list = list.push(section("Tracker"));
-    list = list.push(entry(
+    let mut trackers: Column<'_, Message> = column![].spacing(1.0);
+    trackers = trackers.push(entry(
         Icon::Layers,
         IconTone::Secondary,
         "全部",
@@ -208,7 +223,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         0.0,
         Message::TrackerSelected(None),
     ));
-    list = list.push(entry(
+    trackers = trackers.push(entry(
         Icon::Tracker,
         IconTone::Secondary,
         "無 Tracker",
@@ -218,7 +233,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Message::TrackerSelected(Some(String::new())),
     ));
     for (host, count) in &counts.trackers {
-        list = list.push(entry(
+        trackers = trackers.push(entry(
             Icon::Tracker,
             IconTone::Secondary,
             host,
@@ -228,6 +243,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Message::TrackerSelected(Some(host.clone())),
         ));
     }
+    list = list.push(listed("Tracker", trackers));
 
     list = list.push(space().height(Length::Fixed(size::SPACE_3)));
 
