@@ -32,6 +32,14 @@ pub enum Encryption {
     Required,
 }
 
+/// 連線用哪一種協定；另一種關閉。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    Tcp,
+    Utp,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PeerConfig {
     pub role: Role,
@@ -41,6 +49,7 @@ pub struct PeerConfig {
     pub state: PathBuf,
     pub peers: Vec<SocketAddr>,
     pub encryption: Encryption,
+    pub transport: Transport,
     /// 做種：在一個行程裡開幾個 session，每個是一個 peer。
     pub sessions: usize,
     /// 每個 session 的上傳上限（bytes/s），0 不限。
@@ -85,11 +94,15 @@ async fn session(cfg: &PeerConfig, persistence: bool) -> Result<Arc<Session>> {
         fastresume: persistence,
         persistence: persistence.then(|| SessionPersistenceConfig::Json { folder: Some(cfg.state.clone()) }),
         listen: Some(ListenerOptions {
-            mode: ListenerMode::TcpOnly,
+            mode: match cfg.transport {
+                Transport::Tcp => ListenerMode::TcpOnly,
+                Transport::Utp => ListenerMode::UtpOnly,
+            },
             listen_addr: ([127, 0, 0, 1], 0).into(),
             ..ListenerOptions::default()
         }),
         connect: Some(ConnectionOptions {
+            enable_tcp: cfg.transport == Transport::Tcp,
             encryption: match cfg.encryption {
                 Encryption::Disabled => EncryptionPolicy::Disabled,
                 Encryption::Enabled => EncryptionPolicy::Enabled,

@@ -10,9 +10,11 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use librqbit::torrent_creator::{create_torrent_file, TorrentCreatorOptions, TorrentFormat};
 
-use crate::peer::{Encryption, Event, PeerConfig, Role};
+use crate::peer::{Encryption, Event, PeerConfig, Role, Transport};
+use crate::probe::Probe;
 use crate::proc::{drop_from_cache, Disk, Network, NetworkSpec, Peer, Program};
 use crate::report::{Metric, Results};
+use Transport::{Tcp, Utp};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
@@ -22,6 +24,8 @@ pub enum Kind {
     Upload { peers: usize },
     /// 檢查已經下載好的檔案。
     Check,
+    /// 上傳（或下載）時，同一條線路上的其他程式受多少影響。
+    Others { upload: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +35,7 @@ pub struct Scenario {
     pub kind: Kind,
     pub mib: u64,
     pub encryption: Encryption,
+    pub transport: Transport,
     pub network: Option<NetworkSpec>,
     /// 放在真的磁碟上，量磁碟的讀寫。
     pub disk: bool,
@@ -46,12 +51,42 @@ const BASE: Scenario = Scenario {
     kind: Kind::Check,
     mib: 2048,
     encryption: Encryption::Disabled,
+    transport: Transport::Tcp,
     network: None,
     disk: false,
 };
 
 const fn slow(rtt_ms: f32, loss_percent: f32) -> Option<NetworkSpec> {
-    Some(NetworkSpec { rtt_ms, loss_percent, mbit: 1000 })
+    Some(NetworkSpec { rtt_ms, loss_percent, reorder_percent: 0.0, queue: 200_000, mbit: 1000 })
+}
+
+/// 家用網路：100 Mbit/s，路由器排得下約 120 毫秒。
+const HOME: NetworkSpec = NetworkSpec { rtt_ms: 20.0, loss_percent: 0.0, reorder_percent: 0.0, queue: 1000, mbit: 100 };
+
+const fn home(
+    name: &'static str,
+    about: &'static str,
+    transport: Transport,
+    mib: u64,
+    network: NetworkSpec,
+) -> Scenario {
+    Scenario { name, about, kind: download(1, 1, 0), mib, transport, network: Some(network), ..BASE }
+}
+
+const fn give(
+    name: &'static str,
+    about: &'static str,
+    transport: Transport,
+    mib: u64,
+    network: NetworkSpec,
+) -> Scenario {
+    Scenario { kind: Kind::Upload { peers: 1 }, ..home(name, about, transport, mib, network) }
+}
+
+/// 路由器排得下約 240 毫秒，比 LEDBAT 的目標（100 毫秒）多：看得出有沒有讓路。
+const fn others(name: &'static str, about: &'static str, transport: Transport, upload: bool) -> Scenario {
+    let network = NetworkSpec { queue: 2000, ..HOME };
+    Scenario { kind: Kind::Others { upload }, ..home(name, about, transport, 512, network) }
 }
 
 pub const SCENARIOS: &[Scenario] = &[
@@ -131,6 +166,41 @@ pub const SCENARIOS: &[Scenario] = &[
         disk: true,
         ..BASE
     },
+    Scenario { name: "μTP-本機", about: "1 個來源", kind: download(1, 1, 0), transport: Utp, mib: 512, ..BASE },
+    Scenario {
+        name: "μTP-上傳",
+        about: "同時給 4 個 peer",
+        kind: Kind::Upload { peers: 4 },
+        transport: Utp,
+        mib: 128,
+        ..BASE
+    },
+    Scenario {
+        name: "μTP-50",
+        about: "50 個來源，每個 1 MiB/s",
+        kind: download(5, 10, 1),
+        transport: Utp,
+        mib: 256,
+        ..BASE
+    },
+    home("μTP-20", "100 Mbit/s、來回 20 ms", Utp, 96, HOME),
+    home("μTP-100", "100 Mbit/s、來回 100 ms", Utp, 96, NetworkSpec { rtt_ms: 100.0, ..HOME }),
+    home("μTP-200", "100 Mbit/s、來回 200 ms", Utp, 64, NetworkSpec { rtt_ms: 200.0, ..HOME }),
+    home("μTP-亂序", "來回 20 ms、2% 的封包超前", Utp, 8, NetworkSpec { reorder_percent: 2.0, ..HOME }),
+    home("TCP-丟包1", "來回 20 ms、丟包 1%", Tcp, 32, NetworkSpec { loss_percent: 1.0, ..HOME }),
+    home("μTP-丟包1", "來回 20 ms、丟包 1%", Utp, 32, NetworkSpec { loss_percent: 1.0, ..HOME }),
+    home("TCP-丟包5", "來回 20 ms、丟包 5%", Tcp, 8, NetworkSpec { loss_percent: 5.0, ..HOME }),
+    home("μTP-丟包5", "來回 20 ms、丟包 5%", Utp, 8, NetworkSpec { loss_percent: 5.0, ..HOME }),
+    give("μTP-上傳20", "100 Mbit/s、來回 20 ms", Utp, 96, HOME),
+    give("μTP-上傳200", "100 Mbit/s、來回 200 ms", Utp, 64, NetworkSpec { rtt_ms: 200.0, ..HOME }),
+    give("μTP-上傳亂序", "來回 20 ms、2% 的封包超前", Utp, 8, NetworkSpec { reorder_percent: 2.0, ..HOME }),
+    give("TCP-上傳丟包1", "來回 20 ms、丟包 1%", Tcp, 32, NetworkSpec { loss_percent: 1.0, ..HOME }),
+    give("μTP-上傳丟包1", "來回 20 ms、丟包 1%", Utp, 32, NetworkSpec { loss_percent: 1.0, ..HOME }),
+    give("TCP-上傳丟包5", "來回 20 ms、丟包 5%", Tcp, 8, NetworkSpec { loss_percent: 5.0, ..HOME }),
+    give("μTP-上傳丟包5", "來回 20 ms、丟包 5%", Utp, 8, NetworkSpec { loss_percent: 5.0, ..HOME }),
+    others("TCP-讓路", "TCP 上傳時，對其他程式的影響", Tcp, true),
+    others("μTP-讓路", "μTP 上傳時，對其他程式的影響", Utp, true),
+    others("μTP-下載讓路", "μTP 下載時，對其他程式的影響", Utp, false),
 ];
 
 /// 要比的引擎，與當對手的那一個（兩個引擎面對的對手一樣）。
@@ -235,6 +305,7 @@ impl Scenario {
             state: dir.with_extension("state"),
             peers: peers.into_iter().map(|p| ([127, 0, 0, 1], p).into()).collect(),
             encryption: self.encryption,
+            transport: self.transport,
             sessions: 1,
             upload_limit: 0,
         };
@@ -268,6 +339,7 @@ impl Scenario {
                 engines.reverse();
             }
             for (engine, program) in engines {
+                eprintln!("  第 {} 輪 {engine}", run + 1);
                 let mut add = |metric, value| results.add(self.name, engine, metric, value);
                 let folder = disk.as_ref().map_or(setup.work.as_path(), |(_, f)| f).join("run");
                 empty(&folder)?;
@@ -330,6 +402,25 @@ impl Scenario {
                             let _ = std::fs::remove_dir_all(to.with_extension("state"));
                         }
                         seed.finish()?;
+                    }
+                    Kind::Others { upload } => {
+                        let network = network.context("要在模擬的網路裡量")?;
+                        let (from, to) = if upload { (program, &setup.other) } else { (&setup.other, program) };
+                        let seed = Peer::start(from, &config(Role::Seed, &content.folder, Vec::new()), Some(network))?;
+                        let get = config(Role::Get, &folder, seed.ports.clone());
+                        let mut getter = Peer::start(to, &get, Some(network))?;
+                        let idle = network.probe(Probe { tcp: false, seconds: 1.0 })?;
+                        let alone = network.probe(Probe { tcp: true, seconds: 8.0 })?;
+                        getter.go()?;
+                        std::thread::sleep(Duration::from_secs(5));
+                        let busy = network.probe(Probe { tcp: false, seconds: 4.0 })?;
+                        let shared = network.probe(Probe { tcp: true, seconds: 12.0 })?;
+                        add(Metric::AddedDelay, busy.round_trip_ms - idle.round_trip_ms);
+                        add(Metric::OthersSpeed, shared.tcp_mib_per_second * 100.0 / alone.tcp_mib_per_second);
+                        // 內容故意大到傳不完，不然最後量的是已經沒有在傳的時候。
+                        if getter.event(Duration::ZERO).is_ok() {
+                            bail!("還沒量完就傳完了");
+                        }
                     }
                     Kind::Check => {
                         let mut peer = Peer::start(program, &config(Role::Get, &content.folder, Vec::new()), network)?;

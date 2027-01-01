@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 
 use crate::peer::{Event, PeerConfig};
+use crate::probe::{Felt, Probe};
 
 /// 一種 peer 怎麼啟動（後面接 PeerConfig 的 JSON）。
 #[derive(Clone, Debug)]
@@ -160,6 +161,10 @@ fn anon_kib(pid: u32) -> Option<u64> {
 pub struct NetworkSpec {
     pub rtt_ms: f32,
     pub loss_percent: f32,
+    /// 這個比例的封包不等延遲就先送到，所以會超前。
+    pub reorder_percent: f32,
+    /// 路由器最多排多少個封包，超過就丟。
+    pub queue: u32,
     pub mbit: u32,
 }
 
@@ -173,9 +178,14 @@ impl Network {
     pub fn new(spec: NetworkSpec) -> Result<Network> {
         // 兩個方向都經過同一個 lo，所以延遲各加一半。TSO／GSO 會把很多個封包合成一個來延遲與丟棄，
         // 所以限制一次一個。
+        let reorder = match spec.reorder_percent {
+            0.0 => String::new(),
+            percent => format!(" reorder {percent}%"),
+        };
         let script = format!(
             "ip link set lo mtu 1500 gso_max_segs 1 up && \
-             tc qdisc add dev lo root netem limit 200000 delay {}us loss {}% rate {}mbit && echo ready && exec cat",
+             tc qdisc add dev lo root netem limit {} delay {}us{reorder} loss {}% rate {}mbit && echo ready && exec cat",
+            spec.queue,
             spec.rtt_ms * 500.0,
             spec.loss_percent,
             spec.mbit
@@ -193,6 +203,18 @@ impl Network {
             bail!("無法模擬網路：需要 ip 與 tc（iproute2），系統也要允許一般使用者建立 user namespace");
         }
         Ok(Network { holder })
+    }
+
+    /// 在這個網路裡量其他程式受的影響。
+    pub fn probe(&self, probe: Probe) -> Result<Felt> {
+        let args = self.enter();
+        let output = Command::new(&args[0])
+            .args(&args[1..])
+            .arg(std::env::current_exe()?)
+            .args(["probe", &serde_json::to_string(&probe)?])
+            .stderr(Stdio::inherit())
+            .output()?;
+        serde_json::from_slice(&output.stdout).context("沒有量到對其他程式的影響")
     }
 
     fn enter(&self) -> Vec<String> {
