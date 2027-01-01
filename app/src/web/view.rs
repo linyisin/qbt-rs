@@ -30,10 +30,16 @@ pub struct Item {
 }
 
 impl Item {
-    /// 現在放在哪裡。
+    /// 下載完了。不能看 `progress`：檢查檔案時它是檢查到哪裡，不是有多少資料。
+    pub fn is_finished(&self) -> bool {
+        self.torrent.state.is_completed()
+    }
+
+    /// 現在放在哪裡。完成過的已經搬到儲存的資料夾，重新檢查時也還在那裡（同 qBittorrent `isFinished() || m_hasFinishedStatus`）。
     fn base(&self) -> &str {
         let t = &self.torrent;
-        if t.progress < 1.0 && !t.download_path.is_empty() {
+        let finished = self.is_finished() || t.completed_on.is_some();
+        if !finished && !t.download_path.is_empty() {
             &t.download_path
         } else {
             &t.save_path
@@ -175,4 +181,33 @@ fn trackers(items: &[Arc<Item>]) -> BTreeMap<String, Vec<String>> {
         }
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::torrent::TorrentId;
+    use crate::model::torrent_state::TorrentState;
+
+    /// 檢查檔案時 `progress` 是檢查到哪裡：到 100% 也不代表下載完了。
+    #[test]
+    fn checking_progress_does_not_mean_finished() {
+        let item = |state, completed_on| {
+            let mut torrent = TorrentSnapshot::new(TorrentId("a".into()), "a", state);
+            torrent.progress = 1.0;
+            torrent.completed_on = completed_on;
+            torrent.save_path = "/完成".into();
+            torrent.download_path = "/未完成".into();
+            Item { torrent, details: Default::default(), limits: Default::default(), root: Default::default() }
+        };
+        for state in [TorrentState::StoppedDownloading, TorrentState::CheckingDownloading] {
+            let new = item(state, None);
+            assert_eq!((new.is_finished(), new.base()), (false, "/未完成"), "{state:?}");
+        }
+        assert_eq!(item(TorrentState::StoppedUploading, Some(1)).base(), "/完成");
+        // 完成過的重新檢查：檔案已經在儲存的資料夾。
+        let mut again = item(TorrentState::CheckingUploading, Some(1));
+        again.torrent.progress = 0.3;
+        assert_eq!(again.base(), "/完成");
+    }
 }

@@ -445,7 +445,10 @@ impl TorrentBackend for LibrqbitBackend {
         let Ok((engine, handle)) = self.handle(id) else { return Vec::new() };
         match engine.api.api_dump_haves(TorrentIdOrHash::Hash(handle.info_hash())) {
             Ok((bits, len)) => bits.iter().by_vals().take(len as usize).collect(),
-            Err(_) => Vec::new(),
+            // 還在檢查：不知道有哪些，當作都沒有。還沒有 metadata 的才是空的。
+            Err(_) => {
+                handle.with_metadata(|m| vec![false; m.info.lengths().total_pieces() as usize]).unwrap_or_default()
+            }
         }
     }
 

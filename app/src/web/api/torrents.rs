@@ -275,7 +275,7 @@ pub fn files(call: &Call) -> Answer {
     };
     let mut list = file_list(call, &item, only)?;
     if let Some(Value::Object(first)) = list.first_mut() {
-        first.insert("is_seed".into(), (item.torrent.progress >= 1.0).into());
+        first.insert("is_seed".into(), item.is_finished().into());
     }
     Ok(Reply::Json(list.into()))
 }
