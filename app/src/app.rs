@@ -269,8 +269,10 @@ pub struct App {
     pub window: Option<window::Id>,
     /// 正從其他程式拖東西到視窗上（見 drops.rs）。
     drop_hovered: bool,
-    /// 網頁介面的伺服器；丟掉就停止。
-    web: Option<crate::web::Server>,
+    web: crate::web::Manager,
+    pub web_settings: crate::web::settings::WebSettings,
+    /// 網頁介面的伺服器現在怎麼樣。
+    pub web_status: crate::web::Status,
     /// 螢幕的縮放比例：無障礙樹的座標要換算成實際的像素。
     window_scale: f32,
     /// 鍵盤焦點在按鈕之類的元件上（不是側欄、列表、詳細面板）。見 focus.rs。
@@ -433,7 +435,9 @@ impl App {
             startup_select: options.select,
             window: None,
             drop_hovered: false,
-            web: None,
+            web: Default::default(),
+            web_settings: Default::default(),
+            web_status: Default::default(),
             window_scale: 1.0,
             widget_focus: false,
             dialog_was_open: false,
@@ -472,6 +476,7 @@ impl App {
             BackendChoice::Librqbit(config) => {
                 app.geoip_dir = Some(config.data_dir.clone());
                 app.resolve_countries = crate::geoip::load_setting(&config.data_dir);
+                app.web_settings = crate::web::settings::WebSettings::load(&config.data_dir);
             }
         }
         let geoip_task = app.geoip_configure(false, geoip_download);
@@ -636,9 +641,7 @@ impl App {
             tasks.push(app.update(Message::AddLoadFiles));
         }
         tasks.push(app.next_queued_add());
-        if let Some(port) = options.webui {
-            tasks.push(app.start_web(port));
-        }
+        app.start_web(options.webui);
         if startup_menu.is_some() {
             tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(800)).await }, |_| {
                 Message::Rss(RssMessage::OpenContextMenu)
@@ -1506,18 +1509,21 @@ impl App {
                 return self.describe(Some(target));
             }
             Message::Web(crate::web::Event::Shutdown) => return self.exit(),
-            Message::WebStarted(result) => match result.take() {
-                Some(Ok(server)) => {
-                    let address = server.address;
-                    crate::log::log_msg(format!("網頁介面：http://{address}"), crate::log::MsgType::Normal);
-                    self.web = Some(server);
+            Message::OpenWebPage => {
+                if let crate::web::Status::Running(url) = &self.web_status {
+                    if crate::platform::open_url(url).is_err() {
+                        self.notice = Some(format!("無法開啟瀏覽器，請自己開啟 {url}"));
+                    }
                 }
-                Some(Err(why)) => {
-                    crate::log::log_msg(why.clone(), crate::log::MsgType::Critical);
-                    self.notice = Some(why);
+            }
+            Message::CopyWebKey => {
+                if let Some(Dialog::Settings(SettingsForm { web, .. })) = &self.dialog {
+                    if let KeyChange::New(key) = &web.key {
+                        return iced::clipboard::write(key.clone());
+                    }
                 }
-                None => {}
-            },
+            }
+            Message::Web(crate::web::Event::Status(status)) => self.web_status_changed(status),
             Message::WidgetFocus(focused) => self.widget_focus = focused,
             // 照焦點不在元件上時的方式處理，例如移動列表的選取。
             Message::NotInGroup { key, focused } => {

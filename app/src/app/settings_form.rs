@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::backend::category_paths::AutoManagement;
+use crate::web::settings::WebSettings;
 
 /// 設定頁裡佇列區塊的輸入內容（數字先存成文字，送出時才檢查）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,11 +33,12 @@ pub enum SettingsPage {
     BitTorrent,
     Rss,
     Search,
+    Web,
     Advanced,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 9] = [
         SettingsPage::Behavior,
         SettingsPage::Downloads,
         SettingsPage::Connection,
@@ -44,6 +46,7 @@ impl SettingsPage {
         SettingsPage::BitTorrent,
         SettingsPage::Rss,
         SettingsPage::Search,
+        SettingsPage::Web,
         SettingsPage::Advanced,
     ];
 
@@ -56,6 +59,7 @@ impl SettingsPage {
             SettingsPage::BitTorrent => "BitTorrent",
             SettingsPage::Rss => "RSS",
             SettingsPage::Search => "搜尋",
+            SettingsPage::Web => "網頁介面",
             SettingsPage::Advanced => "進階",
         }
     }
@@ -598,6 +602,138 @@ pub(super) fn random_listen_port() -> u16 {
     1024 + (h.finish() % (65535 - 1024 + 1)) as u16
 }
 
+/// 設定頁「網頁介面」的輸入內容。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebForm {
+    pub enabled: bool,
+    pub port: String,
+    pub other_computers: bool,
+    pub username: String,
+    /// 新的密碼；空的是不變。
+    pub password: String,
+    pub show_password: bool,
+    /// 用空白或逗號分開。
+    pub domains: String,
+    pub https: bool,
+    pub certificate: String,
+    pub private_key: String,
+    pub key: KeyChange,
+}
+
+/// 金鑰要怎麼改。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum KeyChange {
+    #[default]
+    Keep,
+    /// 新的金鑰：只在這裡看得到，保存的是雜湊。
+    New(String),
+    Remove,
+}
+
+/// 「網頁介面」的修改。
+#[derive(Clone, Debug)]
+pub enum WebChange {
+    Enabled(bool),
+    Port(String),
+    OtherComputers(bool),
+    Username(String),
+    Password(String),
+    ShowPassword(bool),
+    Domains(String),
+    Https(bool),
+    Certificate(String),
+    PrivateKey(String),
+    NewKey,
+    RemoveKey,
+}
+
+impl WebForm {
+    fn from_settings(s: &WebSettings) -> Self {
+        WebForm {
+            enabled: s.enabled,
+            port: s.port.to_string(),
+            other_computers: s.other_computers,
+            username: s.username.clone(),
+            password: String::new(),
+            show_password: false,
+            domains: s.domains.join(" "),
+            https: s.https,
+            certificate: s.certificate.clone(),
+            private_key: s.private_key.clone(),
+            key: KeyChange::Keep,
+        }
+    }
+
+    fn change(&mut self, change: WebChange) {
+        match change {
+            WebChange::Enabled(v) => self.enabled = v,
+            WebChange::Port(v) => self.port = v,
+            WebChange::OtherComputers(v) => self.other_computers = v,
+            WebChange::Username(v) => self.username = v,
+            WebChange::Password(v) => self.password = v,
+            WebChange::ShowPassword(v) => self.show_password = v,
+            WebChange::Domains(v) => self.domains = v,
+            WebChange::Https(v) => self.https = v,
+            WebChange::Certificate(v) => self.certificate = v,
+            WebChange::PrivateKey(v) => self.private_key = v,
+            WebChange::NewKey => {
+                if let Some(key) = crate::web::random_text(32) {
+                    self.key = KeyChange::New(key);
+                }
+            }
+            WebChange::RemoveKey => self.key = KeyChange::Remove,
+        }
+    }
+
+    /// 檢查並轉成設定；沒有啟用時不檢查，留著下次用。
+    fn parse(&self, saved: &WebSettings) -> Result<WebSettings, BackendError> {
+        let port = self.port.trim().parse::<u16>().ok().filter(|p| *p > 0);
+        let username = self.username.trim();
+        if self.enabled && port.is_none() {
+            return Err(BackendError::new("網頁介面的連接埠不正確", "請輸入 1 到 65535 之間的數字"));
+        }
+        if self.enabled && username.is_empty() {
+            return Err(BackendError::new("網頁介面沒有填帳號", "請輸入登入網頁用的帳號"));
+        }
+        let min = crate::web::settings::MIN_PASSWORD_CHARS;
+        let password = match self.password.chars().count() {
+            0 => saved.password.clone(),
+            n if n < min => {
+                return Err(BackendError::new("網頁介面的密碼太短", format!("密碼至少要 {min} 個字元")));
+            }
+            _ => crate::password::generate(&self.password)
+                .ok_or_else(|| BackendError::new("無法產生密碼的雜湊", "請再試一次"))?,
+        };
+        if self.enabled && password.is_empty() {
+            return Err(BackendError::new("網頁介面還沒有密碼", "請設定密碼，沒有密碼不能啟用"));
+        }
+        let next = WebSettings {
+            enabled: self.enabled,
+            port: port.unwrap_or(saved.port),
+            other_computers: self.other_computers,
+            username: if username.is_empty() { saved.username.clone() } else { username.to_string() },
+            password,
+            api_key: match &self.key {
+                KeyChange::Keep => saved.api_key.clone(),
+                KeyChange::New(key) => Some(crate::web::settings::hash_key(key)),
+                KeyChange::Remove => None,
+            },
+            domains: self
+                .domains
+                .split([' ', ',', ';', '，', '、', '\n'])
+                .map(|d| d.trim().to_ascii_lowercase())
+                .filter(|d| !d.is_empty())
+                .collect(),
+            https: self.https,
+            certificate: self.certificate.trim().to_string(),
+            private_key: self.private_key.trim().to_string(),
+        };
+        // 憑證讀不了就不要保存，不然下次啟動才發現。
+        next.server()?;
+        Ok(next)
+    }
+}
+
 /// 設定對話框的內容。主題、單位、動態效果按了就套用；佇列要按「完成」才送出。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsForm {
@@ -631,6 +767,7 @@ pub struct SettingsForm {
     pub downloads: Option<Box<DownloadsForm>>,
     /// 記錄檔（App 自己的設定，一定有）。
     pub file_log: Box<FileLogForm>,
+    pub web: Box<WebForm>,
     /// 「進階」頁的 App 設定。
     pub advanced: AdvancedPrefs,
 }
@@ -707,6 +844,7 @@ impl SettingsForm {
             SettingsMessage::Page(page) => {
                 self.page = page;
             }
+            SettingsMessage::Web(change) => self.web.change(change),
             SettingsMessage::FileLog(change) => match change {
                 FileLogChange::Enabled(v) => self.file_log.enabled = v,
                 FileLogChange::Path(v) => self.file_log.path = v,
@@ -891,6 +1029,7 @@ impl App {
             rss: RssForm::from_settings(&self.rss.settings),
             search: SearchForm::from_settings(&self.search_settings),
             resolve_countries: self.resolve_countries,
+            web: Box::new(WebForm::from_settings(&self.web_settings)),
             advanced: self.advanced.clone(),
             share_limits: self.backend.global_share_limits().map(|l| Box::new(ShareLimitsForm::from_limits(&l))),
             upload_slots: self.backend.upload_slots().map(|s| (limit_text(s.global), limit_text(s.per_torrent))),
@@ -949,6 +1088,7 @@ impl App {
             self.submit_speed(form),
             self.submit_auto_trackers(form),
             self.submit_ip_filter(form),
+            self.submit_web(form),
         ];
         results.into_iter().collect::<Result<(), _>>()?;
         self.submit_queue(form)
@@ -962,6 +1102,23 @@ impl App {
                 self.apply_file_log();
             }
         })
+    }
+
+    fn submit_web(&mut self, form: &SettingsForm) -> Result<(), BackendError> {
+        let next = form.web.parse(&self.web_settings)?;
+        // 上次沒有開成功的（例如連接埠被占用）再試一次。
+        let failed = matches!(self.web_status, crate::web::Status::Failed(_));
+        if next == self.web_settings && !failed {
+            return Ok(());
+        }
+        if let Some(dir) = self.data_dir() {
+            next.save(dir).map_err(|e| {
+                BackendError::new("無法保存網頁介面的設定", "請確認資料資料夾可以寫入").with_detail(e.to_string())
+            })?;
+        }
+        self.web_settings = next;
+        self.apply_web_settings();
+        Ok(())
     }
 
     fn submit_rss_and_search(&mut self, form: &SettingsForm) -> Result<(), BackendError> {

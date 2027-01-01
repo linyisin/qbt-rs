@@ -6,7 +6,7 @@
 //                                                            view.rs（唯讀的副本）◄──────┴──► TorrentBackend
 //
 // 和桌面介面共用同一個後端。預設不啟動；這一層做完的事：
-//   - 只聽 127.0.0.1，一定要登入。
+//   - 沒有另外設定時只聽 127.0.0.1（settings.rs），一定要登入。
 //   - 一個要求先過 guard.rs 的三關（主機名稱、跨站、登入）才讀內容，沒登入的人不能讓程式收很大的資料。
 //   - 連線數、標頭與整個要求都有時間或數量的上限。
 
@@ -14,6 +14,7 @@ pub mod api;
 pub mod guard;
 mod pages;
 pub mod serialize;
+pub mod settings;
 pub mod sync;
 pub mod view;
 
@@ -31,7 +32,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::backend::TorrentBackend;
 use api::{ApiError, Params, Reply};
@@ -50,17 +51,21 @@ pub struct Settings {
     pub username: String,
     /// `password::generate` 的格式。
     pub password: String,
-    /// 給工具用的金鑰；`None` 是不能用金鑰。
+    /// 給工具用的金鑰的雜湊（`settings::hash_key`）；`None` 是不能用金鑰。
     pub api_key: Option<String>,
     /// 除了 IP 位址與 localhost，還接受哪些主機名稱（例如「nas.local」）。
     pub domains: Vec<String>,
+    /// HTTPS；`None` 是一般的 HTTP。
+    pub tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
 }
 
 /// 要桌面程式做的事。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// 結束程式（`app/shutdown`）。
     Shutdown,
+    /// 伺服器的狀態變了。
+    Status(Status),
 }
 
 type Channel = (UnboundedSender<Event>, Mutex<Option<UnboundedReceiver<Event>>>);
@@ -95,6 +100,54 @@ pub struct Context {
     pub events: UnboundedSender<Event>,
 }
 
+/// 伺服器現在怎麼樣（設定頁顯示）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Off,
+    /// 可以開啟的網址。
+    Running(String),
+    Failed(String),
+}
+
+/// 管理唯一的伺服器：換設定時先等舊的停好，才能用同一個連接埠。
+#[derive(Default)]
+pub struct Manager {
+    /// 上一次的工作，完成時交出執行中的伺服器。每次都接在上一次後面，所以最後的設定一定生效。
+    last: Option<tokio::task::JoinHandle<Option<Server>>>,
+}
+
+impl Manager {
+    /// 換成這個設定；`Ok(None)` 是停止，`Err` 是設定不能用（也會停止）。結果用 `Event::Status` 通知。
+    pub fn apply(&mut self, settings: Result<Option<Settings>, String>, backend: Arc<dyn TorrentBackend>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let last = self.last.take();
+        self.last = Some(runtime.spawn(async move {
+            if let Some(last) = last {
+                if let Ok(Some(old)) = last.await {
+                    old.stop().await;
+                }
+            }
+            let (server, status) = match settings {
+                Err(why) => (None, Status::Failed(why)),
+                Ok(None) => (None, Status::Off),
+                Ok(Some(settings)) => {
+                    let scheme = if settings.tls.is_some() { "https" } else { "http" };
+                    match start(settings, backend).await {
+                        Ok(server) => {
+                            let url = format!("{scheme}://127.0.0.1:{}/", server.address.port());
+                            (Some(server), Status::Running(url))
+                        }
+                        Err(why) => (None, Status::Failed(why)),
+                    }
+                }
+            };
+            let _ = channel().0.send(Event::Status(status));
+            server
+        }));
+    }
+}
+
 /// 執行中的伺服器；丟掉就停止，連線也會中斷。
 pub struct Server {
     task: tokio::task::JoinHandle<()>,
@@ -107,6 +160,14 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    /// 停止，並等到連接埠放開。
+    async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
 /// 開始監聽。錯誤是給使用者看的說明。
 pub async fn start(settings: Settings, backend: Arc<dyn TorrentBackend>) -> Result<Server, String> {
     let wanted = settings.address;
@@ -115,12 +176,18 @@ pub async fn start(settings: Settings, backend: Arc<dyn TorrentBackend>) -> Resu
         .map_err(|e| format!("網頁介面不能使用 {wanted}（{e}），請換一個連接埠，或關閉正在使用它的程式"))?;
     let address = listener.local_addr().unwrap_or(wanted);
     let context = Arc::new(Context { view: view::Mirror::new(backend.clone()), backend, events: channel().0.clone() });
+    let tls = settings.tls.clone().map(tokio_rustls::TlsAcceptor::from);
     let guard = Arc::new(Guard::new(settings, address));
-    let task = tokio::spawn(accept(listener, context, guard));
+    let task = tokio::spawn(accept(listener, tls, context, guard));
     Ok(Server { task, address })
 }
 
-async fn accept(listener: TcpListener, context: Arc<Context>, guard: Arc<Guard>) {
+async fn accept(
+    listener: TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    context: Arc<Context>,
+    guard: Arc<Guard>,
+) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     // 伺服器停止時（這個 future 被丟掉）連線一起結束。
     let mut connections = tokio::task::JoinSet::new();
@@ -130,7 +197,19 @@ async fn accept(listener: TcpListener, context: Arc<Context>, guard: Arc<Guard>)
         match listener.accept().await {
             Ok((stream, peer)) => {
                 let _ = stream.set_nodelay(true);
-                connections.spawn(serve(stream, peer, Arc::clone(&context), Arc::clone(&guard), slot));
+                let (context, guard, tls) = (Arc::clone(&context), Arc::clone(&guard), tls.clone());
+                connections.spawn(async move {
+                    let _slot = slot;
+                    match tls {
+                        None => serve(stream, peer, context, guard).await,
+                        Some(tls) => {
+                            let hello = tokio::time::timeout(HEADER_TIMEOUT, tls.accept(stream)).await;
+                            if let Ok(Ok(stream)) = hello {
+                                serve(stream, peer, context, guard).await;
+                            }
+                        }
+                    }
+                });
             }
             // 例如開了太多檔案：等一下再試，不要空轉。
             Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -139,13 +218,10 @@ async fn accept(listener: TcpListener, context: Arc<Context>, guard: Arc<Guard>)
     }
 }
 
-async fn serve(
-    stream: tokio::net::TcpStream,
-    peer: SocketAddr,
-    context: Arc<Context>,
-    guard: Arc<Guard>,
-    _slot: OwnedSemaphorePermit,
-) {
+async fn serve<S>(stream: S, peer: SocketAddr, context: Arc<Context>, guard: Arc<Guard>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let service = service_fn(move |request| {
         let (context, guard) = (Arc::clone(&context), Arc::clone(&guard));
         async move { Ok::<_, Infallible>(respond(request, peer, context, guard).await) }

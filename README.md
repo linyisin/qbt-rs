@@ -45,6 +45,10 @@
 - SOCKS5／HTTP proxy、IP 過濾（.dat、.p2p、.p2b）、匿名模式、連線數上限。
 - 顯示 peer 的國家／地區（DB-IP 免費資料庫）。
 
+**遠端操作**
+
+- 網頁介面（預設關閉）：用瀏覽器或手機操作，版面同桌面；相容 qBittorrent WebUI API v2，可以接支援它的工具。
+
 **RSS 與搜尋**
 
 - RSS 閱讀器（RSS 2.0、Atom）與自動下載規則，規則可以和 qBittorrent 互相匯入／匯出。
@@ -97,7 +101,7 @@ qbt-rs --help                        # 所有命令列選項
 
 ## 和 qBittorrent 的差異
 
-- **Web UI 還在開發**：已經有網頁與 WebUI API，但還沒有設定頁，目前只能用命令列在本機開啟（見[說明](docs/web-api.md)）。
+- **網頁介面比較精簡**：可以從瀏覽器或 Sonarr 之類的工具操作 torrent，但網頁上還不能改程式的設定，也沒有 RSS 與搜尋（見[說明](docs/web-api.md)）。
 - **拖放文字只支援 Wayland**：檔案在每個平台都可以拖進視窗；直接拖磁力連結或網址，在 Windows、macOS、X11 上還不行。
 - **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。
 
@@ -108,6 +112,7 @@ qbt-rs --help                        # 所有命令列選項
 | 文件 | 內容 |
 |---|---|
 | [docs/usage.md](docs/usage.md) | 使用說明：安裝、啟動、命令列選項、資料存放位置 |
+| [docs/web-api.md](docs/web-api.md) | 網頁介面與 WebUI API：開啟方式、安全、支援的功能 |
 | [docs/development.md](docs/development.md) | 開發者說明：架構、建置與測試、程式碼規範、授權規則、fork 維護、發佈檢查清單 |
 | [docs/progress.md](docs/progress.md) | 開發紀錄：每個功能的做法、對照的原始碼、測試與已知限制 |
 | [docs/manual-checks.md](docs/manual-checks.md) | 手動檢查清單 |

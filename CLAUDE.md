@@ -89,6 +89,7 @@ qbt-rs/
 - Wayland 的拖放（`app/src/drop_wayland.rs`）借用 winit 的連線：一定要在 `iced::exit()` 之前 `drop_wayland::stop()`，不然會用到已經關閉的連線；桌面還沒同意動作（`wl_data_offer.action`）就送 `finish` 是違反協定，整個連線會被關掉（2026-12-31）。
 - `ui/root.rs` 最外層固定用 `Stack`：外層的元件種類一變，iced 會丟掉底下所有元件的狀態（捲動位置、按著的列）。
 - fork 的 μTP（`librqbit-utp`，2027-01-02）：已經送出去的封包，編號和內容不可以再改（對方可能收到了，只是確認遺失），試探大小失敗也要原樣重送；只有試探的封包可以禁止分片；`flush()` 不等對方確認。改了要跑 engine-bench 的「μTP」情境；同步上游時不要被蓋掉。
+- 要保存的檔案不要用 `tokio::fs::File`：`sync_all()` 會吞掉前一次 `write_all()` 的錯誤（磁碟滿時空檔會蓋掉好的），而且中途取消時最後一步還會在別的執行緒執行。用 `spawn_blocking` 加 `std::fs` 一次做完：寫自己的暫存檔 → `sync_all` → 改名（fork 的 `session_persistence/json.rs`，2027-01-02；同步上游時不要被蓋掉）。
 - 不要新增定期寫入硬碟的東西；真的需要時，沒有變動就不寫，間隔以分鐘計。
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 

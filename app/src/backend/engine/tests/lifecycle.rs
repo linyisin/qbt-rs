@@ -732,3 +732,25 @@ fn not_quiet_until_the_desktop_has_seen_the_changes() {
     backend.poll(0);
     assert!(backend.is_quiet());
 }
+
+/// 清單的檔案損壞時說明是哪個檔案，不是叫人換連接埠。
+#[test]
+fn a_broken_session_file_is_explained() {
+    let root = TempDir::new("壞掉的清單");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let config = || EngineConfig {
+        download_dir: root.0.join("下載"),
+        data_dir: root.0.join("資料"),
+        listen_port: None,
+        upnp: false,
+        dht: false,
+        lsd: false,
+    };
+    let folder = config().data_dir.join("session");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), "").unwrap();
+    let backend = LibrqbitBackend::start(config());
+    let error = wait_for("說明", 20, || backend.peek_startup_error());
+    assert!(error.message().contains("session.json"), "{}", error.message());
+}

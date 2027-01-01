@@ -25,8 +25,9 @@ impl Site {
             address: "127.0.0.1:0".parse().unwrap(),
             username: "admin".into(),
             password: SECRET.get_or_init(|| crate::password::generate("密碼").unwrap()).clone(),
-            api_key: Some("key".into()),
+            api_key: Some(super::settings::hash_key("key")),
             domains: Vec::new(),
+            tls: None,
         };
         let server = start(settings, backend).await.unwrap();
         Site { server, http: reqwest::Client::builder().no_proxy().build().unwrap(), cookie: String::new() }
@@ -515,4 +516,94 @@ async fn the_page_is_included() {
     for path in ["/app.js", "/style.css", "/icon.svg"] {
         assert!(!get(path).await.is_empty(), "{path}");
     }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
+    for _ in 0..200 {
+        if ready().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("等太久：{what}");
+}
+
+/// 換設定時用同一個連接埠重新開啟；連續改好幾次，最後一次生效。
+#[tokio::test(flavor = "multi_thread")]
+async fn new_settings_replace_the_running_server() {
+    let port = free_port();
+    let settings = |key: &str| Settings {
+        address: SocketAddr::from(([127, 0, 0, 1], port)),
+        username: "admin".into(),
+        password: String::new(),
+        api_key: Some(super::settings::hash_key(key)),
+        domains: Vec::new(),
+        tls: None,
+    };
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = async |key: &str| {
+        let url = format!("http://127.0.0.1:{port}/api/v2/app/version");
+        http.get(url).header("x-api-key", key).send().await.ok().map(|a| a.status().as_u16())
+    };
+    let mut manager = Manager::default();
+    for key in ["a", "b", "c"] {
+        manager.apply(Ok(Some(settings(key))), mock(1));
+    }
+    until("最後的設定", async || ask("c").await == Some(200)).await;
+    assert_eq!((ask("a").await, ask("b").await), (Some(401), Some(401)));
+    manager.apply(Err("憑證不能用".into()), mock(1));
+    until("設定不能用時關閉", async || ask("c").await.is_none()).await;
+
+    // 連接埠被占用：開不成，讓出來之後同樣的設定再套用一次就好。
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    manager.apply(Ok(Some(settings("d"))), mock(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(other);
+    manager.apply(Ok(Some(settings("d"))), mock(1));
+    until("再試一次", async || ask("d").await == Some(200)).await;
+    manager.apply(Ok(None), mock(1));
+    until("關閉", async || ask("d").await.is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_with_a_certificate_of_ones_own() {
+    let dir = std::env::temp_dir().join(format!("qbt-rs-web-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let (certificate, private_key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    std::fs::write(&certificate, made.cert.pem()).unwrap();
+    std::fs::write(&private_key, made.signing_key.serialize_pem()).unwrap();
+    let saved = super::settings::WebSettings {
+        enabled: true,
+        password: crate::password::generate("密碼").unwrap(),
+        https: true,
+        certificate: certificate.display().to_string(),
+        private_key: private_key.display().to_string(),
+        ..Default::default()
+    };
+    // 憑證和私鑰放反了。
+    let swapped = super::settings::WebSettings { certificate: saved.private_key.clone(), ..saved.clone() };
+    assert!(swapped.server().is_err());
+
+    let settings = Settings { address: "127.0.0.1:0".parse().unwrap(), ..saved.server().unwrap().unwrap() };
+    let server = start(settings, mock(1)).await.unwrap();
+    let root = reqwest::Certificate::from_pem(made.cert.pem().as_bytes()).unwrap();
+    let http = reqwest::Client::builder().no_proxy().tls_certs_only([root]).build().unwrap();
+    let port = server.address.port();
+    let answer = http
+        .post(format!("https://localhost:{port}/api/v2/auth/login"))
+        .header("origin", format!("https://localhost:{port}"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("username=admin&password=%E5%AF%86%E7%A2%BC")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    assert!(answer.headers()["set-cookie"].to_str().unwrap().contains("; Secure"), "只在加密的連線送 cookie");
+    assert!(http.get(format!("http://localhost:{port}/")).send().await.is_err(), "不接受沒有加密的連線");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

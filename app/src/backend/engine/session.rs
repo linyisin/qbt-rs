@@ -119,11 +119,14 @@ pub(super) async fn create_session(
         ..SessionOptions::default()
     };
     Session::new_with_opts(config.download_dir.clone(), options).await.map_err(|e| {
-        BackendError::new(
-            "BT 引擎無法啟動",
-            format!("可能是連接埠 {port} 已經被其他程式使用，請關閉其他 BT 軟體，或用 --port 換一個連接埠"),
-        )
-        .with_detail(format!("{e:#}"))
+        let detail = format!("{e:#}");
+        // fork 的 JsonSessionPersistenceStore 讀不懂檔案時的說明。
+        let how = if detail.contains("deserializing session database") {
+            "torrent 清單的檔案（資料資料夾裡的 session/session.json）損壞，請從備份還原這個檔案。把它改名後可以用空的清單啟動，已下載的檔案不受影響".to_string()
+        } else {
+            format!("可能是連接埠 {port} 已經被其他程式使用，請關閉其他 BT 軟體，或用 --port 換一個連接埠")
+        };
+        BackendError::new("BT 引擎無法啟動", how).with_detail(detail)
     })
 }
 

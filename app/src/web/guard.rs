@@ -163,7 +163,7 @@ impl Guard {
 
     pub fn key_matches(&self, headers: &HeaderMap) -> bool {
         match (&self.settings.api_key, key(headers)) {
-            (Some(ours), Some(theirs)) if !ours.is_empty() => equal(ours, theirs),
+            (Some(ours), Some(theirs)) if !ours.is_empty() => equal(ours, &super::settings::hash_key(theirs)),
             _ => false,
         }
     }
@@ -192,9 +192,11 @@ impl Guard {
         Some((Arc::clone(&session), refresh.then(|| self.cookie(&session.id, SESSION_TIMEOUT))))
     }
 
-    /// `HttpOnly`：網頁裡的程式讀不到；`SameSite=Lax`：別的網站送出的要求不帶。
+    /// `HttpOnly`：網頁裡的程式讀不到；`SameSite=Lax`：別的網站送出的要求不帶；HTTPS 時只用加密的連線送。
     fn cookie(&self, id: &str, age: Duration) -> HeaderValue {
-        let text = format!("{}={id}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax", self.cookie_name, age.as_secs());
+        let secure = if self.settings.tls.is_some() { "; Secure" } else { "" };
+        let text =
+            format!("{}={id}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{secure}", self.cookie_name, age.as_secs());
         HeaderValue::from_str(&text).unwrap_or(HeaderValue::from_static(""))
     }
 
@@ -298,8 +300,9 @@ mod tests {
             address,
             username: "admin".into(),
             password: crate::password::generate("對的").unwrap(),
-            api_key: Some("金鑰".into()),
+            api_key: Some(super::super::settings::hash_key("金鑰")),
             domains: vec!["nas.local".into()],
+            tls: None,
         };
         Guard::new(settings, address)
     }
@@ -360,7 +363,7 @@ mod tests {
         let guard = guard();
         assert!(!guard.key_matches(&headers(&[("x-api-key", "x")])));
         let mut plain = guard;
-        plain.settings.api_key = Some("abc".into());
+        plain.settings.api_key = Some(super::super::settings::hash_key("abc"));
         assert!(plain.key_matches(&headers(&[("x-api-key", "abc")])));
         assert!(plain.key_matches(&headers(&[("authorization", "bearer abc")])));
         assert!(!plain.key_matches(&headers(&[("authorization", "Bearer ab")])));

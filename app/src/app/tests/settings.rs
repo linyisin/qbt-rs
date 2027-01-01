@@ -514,3 +514,60 @@ fn speed_settings_page() {
     app.refresh();
     assert_eq!(app.session.download_limit, 500 * 1024);
 }
+
+/// 網頁介面：沒有密碼不能啟用；密碼與金鑰只存雜湊；按「完成」才生效。
+#[test]
+fn web_settings_page() {
+    use crate::web::settings::hash_key;
+    let mut app = app(3);
+    let set = |app: &mut App, c: WebChange| {
+        let _ = app.update(Message::Settings(SettingsMessage::Web(c)));
+    };
+    let submit = |app: &mut App| {
+        let _ = app.update(Message::DialogSubmit);
+        app.dialog.is_none()
+    };
+    let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+    set(&mut app, WebChange::Enabled(true));
+    assert!(!submit(&mut app), "還沒有密碼");
+    set(&mut app, WebChange::Password("1234567".into()));
+    assert!(!submit(&mut app), "太短");
+    set(&mut app, WebChange::Password("一二三四五六七八".into()));
+    set(&mut app, WebChange::Port("0".into()));
+    assert!(!submit(&mut app), "連接埠不正確");
+    set(&mut app, WebChange::Port(" 9123 ".into()));
+    set(&mut app, WebChange::Username(" ".into()));
+    assert!(!submit(&mut app), "沒有帳號");
+    set(&mut app, WebChange::Username("我".into()));
+    set(&mut app, WebChange::Https(true));
+    set(&mut app, WebChange::Certificate("/沒有這個檔案".into()));
+    assert!(!submit(&mut app), "憑證讀不到");
+    set(&mut app, WebChange::Https(false));
+    set(&mut app, WebChange::Domains(" NAS.local, b.example ".into()));
+    set(&mut app, WebChange::NewKey);
+    let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+    let KeyChange::New(key) = form.web.key.clone() else { panic!() };
+    assert!(app.web_settings == Default::default(), "還沒按「完成」");
+    assert!(submit(&mut app), "{:?}", app.notice);
+
+    let saved = app.web_settings.clone();
+    assert!(saved.enabled && !saved.other_computers, "預設只有這台電腦");
+    assert_eq!((saved.port, saved.username.as_str()), (9123, "我"));
+    assert!(crate::password::verify(&saved.password, "一二三四五六七八"));
+    assert_eq!(saved.api_key, Some(hash_key(&key)));
+    assert_eq!(saved.domains, ["nas.local", "b.example"]);
+
+    // 再開一次：沒有改的不變，看不到金鑰與密碼。
+    let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+    let Some(Dialog::Settings(form)) = &app.dialog else { panic!() };
+    assert!(form.web.password.is_empty() && form.web.key == KeyChange::Keep);
+    assert!(submit(&mut app));
+    assert_eq!(app.web_settings, saved);
+
+    let _ = app.update(Message::OpenDialog(Box::new(app.new_settings_dialog())));
+    set(&mut app, WebChange::RemoveKey);
+    set(&mut app, WebChange::Enabled(false));
+    set(&mut app, WebChange::Port("x".into()));
+    assert!(submit(&mut app), "沒有啟用時不檢查");
+    assert_eq!((app.web_settings.api_key.clone(), app.web_settings.port), (None, 9123));
+}

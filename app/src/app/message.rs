@@ -99,28 +99,12 @@ pub enum Action {
     ExportTorrent,
 }
 
-/// 網頁介面啟動的結果。訊息要能複製，伺服器只有一個，所以用拿的。
-#[derive(Clone)]
-pub struct WebStarted(std::sync::Arc<std::sync::Mutex<Option<Result<crate::web::Server, String>>>>);
-
-impl WebStarted {
-    pub fn new(result: Result<crate::web::Server, String>) -> Self {
-        WebStarted(std::sync::Arc::new(std::sync::Mutex::new(Some(result))))
-    }
-
-    pub fn take(&self) -> Option<Result<crate::web::Server, String>> {
-        self.0.lock().ok()?.take()
-    }
-}
-
-impl std::fmt::Debug for WebStarted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("WebStarted")
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// 在瀏覽器開啟網頁介面。
+    OpenWebPage,
+    /// 複製設定頁剛產生的金鑰。
+    CopyWebKey,
     /// 設定對話框的欄位。
     Settings(SettingsMessage),
     /// 每秒一次。
@@ -267,7 +251,6 @@ pub enum Message {
     Rss(RssMessage),
     /// 網頁介面。
     Web(crate::web::Event),
-    WebStarted(WebStarted),
     /// 螢幕閱讀器。
     A11y(crate::a11y::Event),
     /// 鍵盤焦點移到（或離開）按鈕之類的元件。
@@ -343,6 +326,7 @@ pub enum SettingsMessage {
     Speed(SpeedChange),
     Downloads(DownloadsChange),
     FileLog(FileLogChange),
+    Web(WebChange),
     /// 上傳名額：`true` 是每個 torrent，`false` 是全部。
     UploadSlots(bool, String),
     /// 連線數上限：`true` 是每個 torrent，`false` 是全部。
