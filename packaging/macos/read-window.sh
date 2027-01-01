@@ -17,15 +17,17 @@ on run argv
     set out to ""
     set everything to entire contents of window 1 of p
     repeat with e in everything
-      try
-        set out to out & (role of e) & " | " & (description of e) & " | " & (name of e) & linefeed
-        if (item 2 of argv) is not "" and (description of e & name of e) contains (item 2 of argv) then
-          click e
-          return "pressed " & (description of e)
-        end if
-      on error m
-        set out to out & "? " & m & linefeed
-      end try
+      set words to ""
+      repeat with a in {"AXRole", "AXTitle", "AXDescription", "AXValue"}
+        try
+          set words to words & (value of attribute a of e as text) & " | "
+        end try
+      end repeat
+      set out to out & words & linefeed
+      if (item 2 of argv) is not "" and words contains "AXButton" and words contains (item 2 of argv) then
+        perform action "AXPress" of e
+        return "pressed " & words
+      end if
     end repeat
     return out
   end tell
@@ -39,7 +41,7 @@ for _ in $(seq 20); do
 done
 echo "$text" | head -80
 [[ $text == *ubuntu* ]] || { echo "讀不到 torrent"; exit 1; }
-ask "⌘O" || ask "Alt+O" || true
-ask "設定" || true
+ask "設定"
 sleep 2
-ask "" | grep -c CheckBox
+boxes=$(ask "" | grep -c AXCheckBox) || { echo "設定沒有打開"; exit 1; }
+echo "好：設定裡有 $boxes 個核取方塊"

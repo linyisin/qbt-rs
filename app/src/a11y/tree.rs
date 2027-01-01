@@ -5,7 +5,8 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use accesskit::{Action, Affine, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
+pub use accesskit::Role;
+use accesskit::{Action, Affine, Live, Node, NodeId, Toggled, TreeId, TreeInfo, TreeUpdate};
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable, TextInput};
 use iced::advanced::widget::Operation;
 use iced::widget::Id;
@@ -49,6 +50,11 @@ impl Info {
             press: false,
         }
     }
+
+    /// 清單的一列；`current` 是鍵盤游標所在。
+    pub fn row(selected: bool, current: bool) -> Self {
+        Info { selected: Some(selected), current, ..Info::new(Role::ListBoxOption) }
+    }
 }
 
 pub fn key(value: impl Hash) -> u64 {
@@ -68,8 +74,8 @@ pub struct Target {
 struct Item {
     id: u64,
     node: Node,
-    /// 名稱由裡面的文字組成。
-    named_by_text: bool,
+    /// 裡面的文字是它的名稱，不自成一項。
+    takes_text: bool,
     texts: Vec<String>,
     children: Vec<usize>,
 }
@@ -88,6 +94,9 @@ pub struct Collect {
     inside: Place,
     focus: Option<usize>,
     current: Option<usize>,
+    dialog: Option<usize>,
+    /// 前面緊接著的文字：沒有名稱的輸入框與選單用它當名稱（欄位名稱都在欄位前面）。
+    before: Option<String>,
     target: Option<Target>,
     scale: f32,
 }
@@ -99,9 +108,19 @@ impl Collect {
         let mut node = Node::new(Role::Window);
         node.set_label(title);
         node.set_language("zh-TW");
-        let root = Item { id: ROOT, node, named_by_text: false, texts: Vec::new(), children: Vec::new() };
+        let root = Item { id: ROOT, node, takes_text: false, texts: Vec::new(), children: Vec::new() };
         let place = Place { item: 0, moved: Vector::ZERO, clip: None };
-        Collect { items: vec![root], here: place, inside: place, focus: None, current: None, target, scale }
+        Collect {
+            items: vec![root],
+            here: place,
+            inside: place,
+            focus: None,
+            current: None,
+            dialog: None,
+            before: None,
+            target,
+            scale,
+        }
     }
 
     fn add(&mut self, mut node: Node, key: Option<u64>, bounds: Rectangle) -> usize {
@@ -119,7 +138,7 @@ impl Collect {
             y1: (bounds.y + bounds.height).into(),
         });
         let index = self.items.len();
-        self.items.push(Item { id, node, named_by_text: false, texts: Vec::new(), children: Vec::new() });
+        self.items.push(Item { id, node, takes_text: false, texts: Vec::new(), children: Vec::new() });
         self.items[parent].children.push(index);
         index
     }
@@ -151,6 +170,9 @@ impl Operation<TreeUpdate> for Collect {
             node.set_modal();
         }
         self.inside.item = self.add(node, None, bounds);
+        if role == Role::Dialog {
+            self.dialog = Some(self.inside.item);
+        }
     }
 
     fn scrollable(&mut self, _: Option<&Id>, bounds: Rectangle, _: Rectangle, by: Vector, _: &mut dyn Scrollable) {
@@ -161,6 +183,12 @@ impl Operation<TreeUpdate> for Collect {
 
     fn custom(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
         let Some(info) = state.downcast_mut::<Info>() else { return };
+        // 只是替裡面的輸入框取名稱（`focusable::named`）。
+        if info.role == Role::GenericContainer {
+            self.before = info.name.clone();
+            self.inside = self.here;
+            return;
+        }
         let mut node = Node::new(info.role);
         if let Some(name) = &info.name {
             node.set_label(name.clone());
@@ -184,8 +212,19 @@ impl Operation<TreeUpdate> for Collect {
             node.add_action(Action::Click);
             node.add_action(Action::Focus);
         }
+        if info.role == Role::ComboBox && info.name.is_none() {
+            if let Some(name) = self.before.clone() {
+                node.set_label(name);
+            }
+        }
+        if info.role == Role::Alert {
+            node.set_live(Live::Assertive);
+        }
+        if !matches!(info.role, Role::CheckBox | Role::ComboBox) {
+            self.before = None;
+        }
         let index = self.add(node, info.key, bounds);
-        self.items[index].named_by_text = info.name.is_none();
+        self.items[index].takes_text = !matches!(info.role, Role::ListBox | Role::Menu);
         if info.current {
             self.current = Some(index);
         }
@@ -196,6 +235,9 @@ impl Operation<TreeUpdate> for Collect {
     fn text_input(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
         let mut node = Node::new(Role::TextInput);
         node.set_value(state.text());
+        if let Some(name) = self.before.clone() {
+            node.set_label(name);
+        }
         node.add_action(Action::Focus);
         // 接著由 `focusable` 報告有沒有焦點。
         self.inside = Place { item: self.add(node, None, bounds), ..self.here };
@@ -219,7 +261,12 @@ impl Operation<TreeUpdate> for Collect {
         if text.is_empty() {
             return;
         }
-        if self.items[self.here.item].named_by_text {
+        self.before = Some(text.to_owned());
+        // 對話框的第一段文字是標題。
+        if let Some(dialog) = self.dialog.filter(|&d| self.items[d].node.label().is_none()) {
+            self.items[dialog].node.set_label(text);
+        }
+        if self.items[self.here.item].takes_text {
             self.items[self.here.item].texts.push(text.to_owned());
         } else if !self.hidden(bounds) {
             let mut node = Node::new(Role::Label);
@@ -229,10 +276,10 @@ impl Operation<TreeUpdate> for Collect {
     }
 
     fn finish(&self) -> Outcome<TreeUpdate> {
-        let focus = self.focus.or(self.current).unwrap_or(0);
+        let focus = self.focus.or(if self.dialog.is_some() { self.dialog } else { self.current }).unwrap_or(0);
         let nodes = self.items.iter().enumerate().map(|(index, item)| {
             let mut node = item.node.clone();
-            if !item.texts.is_empty() {
+            if !item.texts.is_empty() && node.label().is_none() {
                 node.set_label(item.texts.join(" "));
             }
             node.set_children(item.children.iter().map(|&c| NodeId(self.items[c].id)).collect::<Vec<_>>());
@@ -247,5 +294,100 @@ impl Operation<TreeUpdate> for Collect {
             tree_id: TreeId::ROOT,
             focus: NodeId(self.items[focus].id),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Field(bool);
+
+    impl Focusable for Field {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+
+    const AREA: Rectangle = Rectangle { x: 0.0, y: 0.0, width: 10.0, height: 10.0 };
+
+    fn item(tree: &mut dyn Operation<TreeUpdate>, info: &mut Info, text: &str) {
+        tree.custom(None, AREA, info);
+        tree.traverse(&mut |tree| tree.text(None, AREA, text));
+    }
+
+    fn named(update: &TreeUpdate, name: &str) -> (NodeId, Node) {
+        update.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("沒有「{name}」")).clone()
+    }
+
+    fn finish(tree: &Collect) -> TreeUpdate {
+        let Outcome::Some(update) = tree.finish() else { panic!() };
+        update
+    }
+
+    #[test]
+    fn names_come_from_the_text_inside_unless_given() {
+        let mut tree = Collect::new("視窗".into(), 1.0, None);
+        item(&mut tree, &mut Info::new(Role::Button), "確定");
+        item(&mut tree, &mut Info { name: Some("完整名稱".into()), ..Info::row(true, true) }, "被截斷…");
+        tree.text(None, AREA, "說明");
+        let update = finish(&tree);
+        assert_eq!(named(&update, "確定").1.role(), Role::Button);
+        assert_eq!(update.focus, named(&update, "完整名稱").0, "鍵盤游標所在的列");
+        assert_eq!(update.nodes[0].1.children().len(), 3);
+        assert!(update.nodes.iter().all(|(_, n)| n.value() != Some("被截斷…")));
+    }
+
+    #[test]
+    fn an_open_dialog_is_read_first() {
+        let mut tree = Collect::new("視窗".into(), 1.0, None);
+        item(&mut tree, &mut Info::row(true, true), "列");
+        tree.container(Some(&DIALOG), AREA);
+        tree.traverse(&mut |tree| tree.text(None, AREA, "設定"));
+        let update = finish(&tree);
+        assert_eq!(update.focus, named(&update, "設定").0);
+        assert_eq!(named(&update, "設定").1.role(), Role::Dialog);
+    }
+
+    #[test]
+    fn a_row_keeps_its_id_when_the_order_changes() {
+        let ids = |order: [u64; 2]| {
+            let mut tree = Collect::new("視窗".into(), 1.0, None);
+            for key in order {
+                item(&mut tree, &mut Info { key: Some(key), ..Info::row(false, false) }, &key.to_string());
+            }
+            let update = finish(&tree);
+            (named(&update, "7").0, named(&update, "8").0)
+        };
+        assert_eq!(ids([7, 8]), ids([8, 7]));
+    }
+
+    #[test]
+    fn requests_reach_the_right_control() {
+        let build = |target| {
+            let mut tree = Collect::new("視窗".into(), 1.0, target);
+            let (mut infos, mut fields) =
+                ([Info::new(Role::Button), Info::new(Role::Button)], [Field(true), Field(false)]);
+            for (i, text) in ["甲", "乙"].into_iter().enumerate() {
+                tree.custom(None, AREA, &mut infos[i]);
+                tree.focusable(None, AREA, &mut fields[i]);
+                tree.traverse(&mut |tree| tree.text(None, AREA, text));
+            }
+            (finish(&tree), infos.map(|i| i.press), fields.map(|f| f.0))
+        };
+        let (update, pressed, _) = build(None);
+        assert_eq!(pressed, [false, false]);
+        let node = named(&update, "乙").0 .0;
+        assert_eq!(build(Some(Target { node, press: true })).1, [false, true]);
+        let (update, pressed, focused) = build(Some(Target { node, press: false }));
+        assert_eq!((pressed, focused), ([false, false], [false, true]));
+        assert_eq!(update.focus.0, node);
     }
 }

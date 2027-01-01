@@ -89,6 +89,7 @@ pub fn view<'a>(app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
                     .menu_style(theme::pick_list_menu),
                 Kind::Choice,
             )
+            .value(PieceChoice(form.piece_size.0).to_string())
             .into(),
         ),
         check("忽略點（.）開頭的檔案與資料夾", form.ignore_dotfiles, CreatorMessage::IgnoreDotfiles),

@@ -148,7 +148,7 @@ fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
         .interaction(mouse::Interaction::ResizingHorizontally)
         .on_press(Message::ColumnResizeStart(column));
 
-    row![focusable(sort_button, Kind::Button).selected(sorted).ring_inside(), grip].into()
+    row![focusable(sort_button, Kind::Button).name(column.title()).selected(sorted).ring_inside(), grip].into()
 }
 
 /// 表頭右鍵選單：38 個欄位的顯示開關。

@@ -97,54 +97,75 @@ impl operation::Focusable for State {
 pub struct Focusable<'a> {
     content: Element<'a, Message>,
     kind: Kind,
-    enabled: bool,
+    /// Tab 會停在這裡。
+    tab_stop: bool,
     selected: bool,
     inside: bool,
-    name: Option<String>,
-    value: Option<String>,
-    checked: Option<bool>,
+    /// 給螢幕閱讀器的說明。
+    info: Info,
 }
 
 pub fn focusable<'a>(content: impl Into<Element<'a, Message>>, kind: Kind) -> Focusable<'a> {
-    Focusable {
-        content: content.into(),
-        kind,
-        enabled: true,
-        selected: false,
-        inside: false,
-        name: None,
-        value: None,
-        checked: None,
-    }
+    let info = Info::new(match kind {
+        Kind::Button => Role::Button,
+        Kind::Check => Role::CheckBox,
+        Kind::Choice | Kind::ChoiceInList => Role::ComboBox,
+    });
+    Focusable { content: content.into(), kind, tab_stop: true, selected: false, inside: false, info }
+}
+
+/// 只給螢幕閱讀器說明，不是 Tab 停留的位置：清單的列、選單的項目、訊息。
+pub fn described<'a>(content: impl Into<Element<'a, Message>>, info: Info) -> Focusable<'a> {
+    Focusable { content: content.into(), kind: Kind::Button, tab_stop: false, selected: false, inside: false, info }
 }
 
 impl Focusable<'_> {
     /// 停用的元件不停留。
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
+        self.info.disabled = !enabled;
         self
     }
 
     /// 組內目前選的。
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self.info.selected = Some(selected);
         self
     }
 
     /// 給螢幕閱讀器的名稱；沒有就用裡面的文字。純圖示的按鈕一定要有。
     pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
+        self.info.name = Some(name.into());
         self
     }
 
     /// 下拉選單目前的選項。
     pub fn value(mut self, value: impl Into<String>) -> Self {
-        self.value = Some(value.into());
+        self.info.value = Some(value.into());
         self
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = Some(checked);
+        self.info.checked = Some(checked);
+        self
+    }
+
+    /// 分頁列上的分頁。
+    pub fn tab(mut self) -> Self {
+        self.info.role = Role::Tab;
+        self
+    }
+
+    /// 有鍵盤焦點的區塊裡，螢幕閱讀器要讀的是這一項。
+    pub fn current(mut self, current: bool) -> Self {
+        self.info.current = current;
+        self
+    }
+
+    /// 幾個選一個的按鈕。
+    pub fn radio(mut self, checked: bool) -> Self {
+        self.info.role = Role::RadioButton;
+        self.info.checked = Some(checked);
         self
     }
 
@@ -182,22 +203,10 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
         let state = tree.state.downcast_mut::<State>();
-        let mut info = Info {
-            name: self.name.clone(),
-            value: self.value.clone(),
-            checked: self.checked,
-            selected: self.selected.then_some(true),
-            disabled: !self.enabled,
-            ..Info::new(match self.kind {
-                Kind::Button => Role::Button,
-                Kind::Check => Role::CheckBox,
-                Kind::Choice | Kind::ChoiceInList => Role::ComboBox,
-            })
-        };
-        operation.custom(None, layout.bounds(), &mut info);
-        state.pressed |= info.press;
+        operation.custom(None, layout.bounds(), &mut self.info);
+        state.pressed |= std::mem::take(&mut self.info.press);
         // 按下之後才停用的（例如「停止」）留著焦點，不然方向鍵不知道從哪裡繼續。
-        if self.enabled || state.focused {
+        if self.tab_stop && (!self.info.disabled || state.focused) {
             operation.focusable(self.selected.then_some(&SELECTED), layout.bounds(), state);
         }
         operation.traverse(&mut |operation| {
@@ -218,7 +227,11 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let focused = state.focused;
-        let mut act = std::mem::take(&mut state.pressed).then_some(Act::Click);
+        let mut act = std::mem::take(&mut state.pressed).then_some(match self.kind {
+            Kind::Button | Kind::Check => Act::Click,
+            // 打開的清單螢幕閱讀器讀不到：按下就換成下一個選項。
+            Kind::Choice | Kind::ChoiceInList => Act::Next,
+        });
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
                 if focused && !shell.is_event_captured() =>
@@ -314,6 +327,11 @@ impl<'a> From<Focusable<'a>> for Element<'a, Message> {
     fn from(widget: Focusable<'a>) -> Self {
         Element::new(widget)
     }
+}
+
+/// 替裡面的輸入框取名稱，給螢幕閱讀器。前面有欄位名稱的不用。
+pub fn named<'a>(name: &str, content: impl Into<Element<'a, Message>>) -> Focusable<'a> {
+    described(content, Info::new(Role::GenericContainer)).name(name)
 }
 
 /// 一組相關的元件：Tab 只停一次，組內用方向鍵移動。

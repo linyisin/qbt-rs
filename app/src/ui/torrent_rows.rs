@@ -16,7 +16,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vect
 use crate::a11y::{self, tree::Info};
 use crate::app::{ColumnState, Message};
 use crate::format::UnitSystem;
-use crate::model::{TorrentId, TorrentSnapshot};
+use crate::model::{Column, TorrentId, TorrentSnapshot};
 use crate::theme::size::ROW_HEIGHT;
 
 /// 所有列共同的外觀。
@@ -113,6 +113,24 @@ impl TorrentRows<'_> {
     }
 }
 
+/// 螢幕閱讀器讀的：只留最重要的幾項，不然每移一列都要聽完所有的欄位。
+fn describe(torrent: &TorrentSnapshot, units: UnitSystem) -> String {
+    let mut text = torrent.name.clone();
+    for (column, shown) in [
+        (Column::Status, true),
+        (Column::Progress, true),
+        (Column::DlSpeed, torrent.download_rate > 0),
+        (Column::UpSpeed, torrent.upload_rate > 0),
+        (Column::Eta, torrent.download_rate > 0),
+    ] {
+        if shown {
+            let title = if column == Column::Status { "" } else { column.title() };
+            text += &format!("，{title}{}", column.display(torrent, units));
+        }
+    }
+    text
+}
+
 fn from_origin(position: Point) -> Vector {
     position - Point::ORIGIN
 }
@@ -158,6 +176,7 @@ impl Widget<Message, Theme, Renderer> for TorrentRows<'_> {
                     selected: Some(cached.look.selected),
                     current: cached.look.is_cursor,
                     position: Some((self.first + index, self.total)),
+                    name: Some(describe(&cached.torrent, self.shared.units)),
                     key: Some(a11y::tree::key(&cached.torrent.id)),
                     ..Info::new(Role::ListBoxOption)
                 };

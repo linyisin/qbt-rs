@@ -451,7 +451,7 @@ pub(super) fn check_box<'a>(
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).enabled(enabled).into()
+    focusable(face, Kind::Check).checked(checked).enabled(enabled).into()
 }
 
 /// 同 `check_box`，文字是自己擁有的（例如加上「（不一致）」）。
@@ -469,7 +469,7 @@ fn check_box_owned(
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).enabled(enabled).into()
+    focusable(face, Kind::Check).checked(checked).enabled(enabled).into()
 }
 
 fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) -> Element<'a, Message> {
@@ -481,7 +481,7 @@ fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) ->
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).into()
+    focusable(face, Kind::Check).checked(checked).into()
 }
 
 // ───────────────────────────── 新增 torrent ─────────────────────────────
@@ -722,7 +722,9 @@ fn file_list<'a>(
                         .size(size::ICON_SMALL)
                         .style(theme::check),
                     Kind::Check,
-                ),
+                )
+                .checked(selected.contains(&index))
+                .name(file.path.as_str()),
                 container(name).width(Length::Fill),
                 container(small_number(format::format_size(Some(file.size), units)))
                     .width(Length::Fixed(FILE_SIZE_WIDTH))
@@ -814,7 +816,7 @@ pub(super) fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a,
                 .padding([0.0, size::SPACE_2])
                 .style(theme::sidebar_item(selected))
                 .on_press(message);
-        line = line.push(focusable(face, Kind::Button).selected(selected));
+        line = line.push(focusable(face, Kind::Button).selected(selected).radio(selected));
     }
     group(line).into()
 }
@@ -874,6 +876,7 @@ where
             .style(theme::text_field)
             .into();
     }
+    let value = selected.to_string();
     let face = iced::widget::pick_list(options, Some(selected), on_select)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
@@ -881,17 +884,18 @@ where
         .width(Length::Fill)
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).into()
+    focusable(face, Kind::Choice).value(value).into()
 }
 
 fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
+    let value = selected.to_string();
     let face = iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).into()
+    focusable(face, Kind::Choice).value(value).into()
 }
 
 /// 設定頁的「做種限制」（qBittorrent「選項 → BitTorrent → 做種限制」）。
@@ -1305,7 +1309,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         .padding([0.0, size::SPACE_2])
         .style(theme::sidebar_item(selected))
         .on_press(Message::Settings(SettingsMessage::Page(page)));
-        pages = pages.push(focusable(face, Kind::Button).selected(selected).ring_inside());
+        pages = pages.push(focusable(face, Kind::Button).selected(selected).tab().ring_inside());
     }
     let height = content_height(app, SETTINGS_MAX_HEIGHT);
     let nav = column![group(pages), space().height(Length::Fill), note("Ctrl+Tab 換頁")]
@@ -1904,7 +1908,7 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-        focusable(face, Kind::Choice).into()
+        focusable(face, Kind::Choice).value(f.days.label()).into()
     } else {
         text_input("", f.days.label())
             .font(theme::FONT_UI)

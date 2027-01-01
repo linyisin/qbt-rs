@@ -56,7 +56,9 @@ fn source_list<'a>(app: &'a App, dialog: &'a SourceDialog) -> Element<'a, Messag
                     .size(size::ICON)
                     .style(theme::check),
                 Kind::Check
-            ),
+            )
+            .checked(source.enabled)
+            .name(format!("啟用「{}」", source.name)),
             column![
                 row![
                     label(source.name.clone()).font(theme::FONT_UI_MEDIUM),
@@ -137,7 +139,8 @@ fn torznab_form(dialog: &SourceDialog) -> Element<'_, Message> {
                     .font(theme::FONT_UI)
                     .style(theme::check),
                 Kind::Check
-            ),
+            )
+            .checked(dialog.show_key),
             iced::widget::space().width(Length::Fill),
             primary_button(
                 if adding { "連線中…" } else { "測試並加入" },
