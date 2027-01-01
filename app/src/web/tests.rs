@@ -327,6 +327,11 @@ async fn preferences_are_changed_one_by_one() {
         assert_eq!(set(bad.clone()).await, 400, "{bad}");
     }
     assert!(backend.queue_settings().unwrap().enabled && backend.connection_settings().unwrap().dht);
+
+    // 未完成的路徑可以是空的，不能擋住別的設定。
+    assert_eq!(set(json!({"temp_path": ""})).await, 200);
+    assert_eq!(set(json!({"dht": false})).await, 200);
+    assert!(!backend.connection_settings().unwrap().dht);
 }
 
 #[tokio::test(flavor = "multi_thread")]

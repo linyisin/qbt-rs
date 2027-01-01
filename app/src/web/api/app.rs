@@ -255,10 +255,14 @@ pub fn set_preferences(call: &Call) -> Answer {
         c.text("save_path", &mut d.save_path);
         c.bool("temp_path_enabled", &mut d.use_download_path);
         c.text("temp_path", &mut d.download_path);
-        for path in [&d.save_path, &d.download_path] {
-            if !std::path::Path::new(path.trim()).is_absolute() {
-                return Err(ApiError::bad_params("儲存路徑要是完整的路徑"));
-            }
+        // 只檢查有改的；未完成的路徑可以是空的（儲存路徑底下的 temp）。
+        let absolute = |path: &str| std::path::Path::new(path.trim()).is_absolute();
+        if (d.save_path != old.save_path && !absolute(&d.save_path))
+            || (d.download_path != old.download_path
+                && !d.download_path.trim().is_empty()
+                && !absolute(&d.download_path))
+        {
+            return Err(ApiError::bad_params("儲存路徑要是完整的路徑"));
         }
         c.bool("add_stopped_enabled", &mut d.add_stopped);
         if let Some(layout) = c.0.get("torrent_content_layout").and_then(Value::as_str).and_then(parse_layout) {

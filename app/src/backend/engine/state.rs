@@ -90,6 +90,8 @@ pub(super) struct State {
     /// 這次執行的時間（秒），不含電腦休眠。
     pub(super) clock: f64,
     pub(super) revision: Revision,
+    /// 桌面介面上次 `poll` 拿到的版本。
+    pub(super) polled: Revision,
     pub(super) labels_revision: Revision,
     pub(super) errors: Vec<BackendError>,
     /// 手動加入的重複 torrent，等使用者決定要不要合併 tracker。

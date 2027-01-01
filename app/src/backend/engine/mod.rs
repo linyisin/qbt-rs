@@ -232,6 +232,7 @@ impl LibrqbitBackend {
             settings_changed: false,
             clock: 0.0,
             revision: 0,
+            polled: 0,
             labels_revision: 0,
             errors,
             last_tick: None,
@@ -412,6 +413,8 @@ impl TorrentBackend for LibrqbitBackend {
         !engine.session.has_changed_torrents()
             && self.shared.touched.lock().is_ok_and(|touched| touched.is_empty())
             && state.is_quiet(Instant::now())
+            // 網頁介面讀過（`peek`）、桌面還沒有的。
+            && state.polled == state.revision
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -434,6 +437,7 @@ impl TorrentBackend for LibrqbitBackend {
         let delta = self.peek(since);
         let mut state = self.shared.lock();
         let (errors, duplicates) = (std::mem::take(&mut state.errors), std::mem::take(&mut state.duplicates));
+        state.polled = delta.revision;
         Delta { errors, duplicates, ..delta }
     }
 

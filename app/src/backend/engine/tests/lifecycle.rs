@@ -706,3 +706,29 @@ fn v2_only_torrent_is_checked_and_shows_its_hash() {
     drop(guard);
     rt.shutdown_timeout(Duration::from_secs(2));
 }
+
+/// 網頁介面（`peek`）先讀到變動時，桌面還沒有：不能說沒有動靜，不然桌面要等好幾秒才更新。
+#[test]
+fn not_quiet_until_the_desktop_has_seen_the_changes() {
+    let root = TempDir::new("安靜");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let backend = LibrqbitBackend::start(EngineConfig {
+        download_dir: root.0.join("下載"),
+        data_dir: root.0.join("資料"),
+        listen_port: None,
+        upnp: false,
+        dht: false,
+        lsd: false,
+    });
+    wait_ready(&backend);
+    wait_for("沒有動靜", 10, || {
+        backend.poll(0);
+        backend.is_quiet().then_some(())
+    });
+    backend.shared.lock().bump();
+    backend.peek(0);
+    assert!(!backend.is_quiet());
+    backend.poll(0);
+    assert!(backend.is_quiet());
+}
