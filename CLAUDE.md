@@ -16,6 +16,8 @@
 qbt-rs/
 ├── CLAUDE.md
 ├── app/                 # iced 應用程式（本專案主體）
+├── core/                # 桌面與網頁共用的資料模型、顯示格式、色值與尺寸
+├── web/                 # 網頁介面（Leptos → WebAssembly）
 ├── rqbit/               # git submodule：我的 rqbit fork（保留 upstream remote）
 └── ref/                 # 參考原始碼，淺層 clone，加進 .gitignore，不要修改
     ├── qBittorrent/     # https://github.com/qbittorrent/qBittorrent
@@ -77,7 +79,8 @@ qbt-rs/
 - App 後端改了 torrent 的資料要經過 `State::save_meta()`、設定要經過 `State::persist()`，下次輪詢才會重讀；詳細面板顯示中的 torrent 由 `watch()` 保持每秒重讀。只寫資料庫、不影響顯示的用 `State::write()`。
 - `vendor/iced_tiny_skia` 是改過的 iced CPU 繪圖（`[patch.crates-io]`），升級 iced 時要一起換成新版並重新套用修改（每個檔案開頭有說明）。Linux 預設用它；改介面或繪圖之後跑 `engine-bench --app`，它會檢查殘影。
 - 新的按鈕、核取方塊、下拉選單要用 `ui/widgets.rs`、`ui/dialogs.rs` 的共用元件，或包上 `focusable()`（`ui/focusable.rs`），不然鍵盤到不了；一排相關的用 `group()` 包起來。不要用 iced 的 `focus_next`／`focus_previous`（會走到對話框後面）。給 `iced_aw::ContextMenu` 的選單要包上 `quiet()`，不然選單開著時按 Tab 會當掉。螢幕閱讀器的內容也從這些元件來：清單的列、選單項目用 `described()`，前面沒有欄位名稱的輸入框用 `named()`；AccessKit 只能在主執行緒使用（`a11y.rs`）。`App::update` 由 `App::on_message` 呼叫，對話框開關時靠它移動焦點（2027-01-01）。
-- 網頁介面（`app/src/web/`，2027-01-01）：和桌面共用後端，但只能用 `peek()` 讀，不能用 `poll()`（會取走桌面要顯示的錯誤）。所有要求先過 `guard.rs` 再讀內容；新的功能加在 `api/mod.rs` 的 `ACTIONS`，會改變東西的用 `write()`（只接受 POST）。「執行外部程式」的設定不能從網頁改。
+- 網頁（`web/`，Leptos，2027-01-02）：和桌面共用 `core/`（`model/`、`format.rs`、`palette.rs`、`size.rs`），app 裡的 `crate::model`、`crate::format` 就是它；`core` 不能依賴 iced、引擎或作業系統。色碼與字級改 `core/src/palette.rs`、`size.rs`，欄位的顯示與排序改 `core/src/model/column.rs`，不要在網頁另外寫一份。改了之後跑 `cargo run -p build-web`，再用 `--features web-page` 建置。
+- 網頁介面的伺服器（`app/src/web/`，2027-01-01）：和桌面共用後端，但只能用 `peek()` 讀，不能用 `poll()`（會取走桌面要顯示的錯誤）。所有要求先過 `guard.rs` 再讀內容；新的功能加在 `api/mod.rs` 的 `ACTIONS`，會改變東西的用 `write()`（只接受 POST）。「執行外部程式」的設定不能從網頁改。
 - 列表的列（`ui/torrent_table.rs` 的 `table_row`）只能用 `Shared`、`TorrentSnapshot`、`Look` 裡的資料：這些沒變時會沿用上次的結果。畫面上要逐秒更新的新東西要加進 `app/ticks.rs` 的 `needs_every_second()`。
 - 對手有上傳限速時，資料是一陣一陣來的（libtorrent 一秒兩次）。跟速度有關的規則（搶 piece 的 `is_worth_stealing`、`RequestWindow`）不能把短暫的停頓當成慢；改了要跑 engine-bench 的「下載-3限速」「下載-50」「硬碟-下載」。
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
@@ -100,7 +103,7 @@ qbt-rs/
 - 這個 skill 的 22 個 stack 裡沒有 iced／Rust，**不要用 `--stack`**，也不要套用任何 Web 框架的寫法。要參考桌面平台的慣例時，最接近的是 `avalonia`、`wpf`、`winui`，只取概念。
 - 本專案是**桌面、滑鼠鍵盤操作、資訊密度高**的工具。skill 裡偏向手機或網頁的規則（觸控目標 44px、mobile-first 斷點、viewport meta、landing page 區塊）一律不適用。
 - `--design-system` 只取 STYLE（Data-Dense Dashboard）、COLORS、TYPOGRAPHY；PATTERN 欄位常會給出 landing page 結構，忽略它。
-- 查到的顏色和字級要轉成 iced 的 `Theme` / `Palette` 和自訂 style 函式，集中放在 `app/src/theme.rs`，元件裡不要直接寫死色碼。
+- 查到的顏色和字級放在 `core/src/palette.rs`、`size.rs`，轉成 iced 的 style 函式集中放在 `app/src/theme.rs`，元件裡不要直接寫死色碼。
 - 每次做完介面改動，都要用 `--domain ux` 查無障礙相關規則做檢查（對比 4.5:1、鍵盤操作、可見的焦點框、不只靠顏色傳達狀態）。
 - 中文字型要確認 iced 能正確顯示繁體中文（CJK 字型 fallback）。
 
@@ -112,7 +115,7 @@ qbt-rs/
 - `"keyboard navigation focus visible" --domain ux`
 
 ## 視覺風格規則
-定位：現代化的資訊密集型桌面工具。版面骨架照 qBittorrent，視覺上要乾淨、有層次。這一節是專案的設計規範；ui-ux-pro-max 查到的結果跟這裡衝突時，以這一節為準。所有數值都集中定義在 `app/src/theme.rs`，元件裡不得寫死色碼或尺寸。
+定位：現代化的資訊密集型桌面工具。版面骨架照 qBittorrent，視覺上要乾淨、有層次。這一節是專案的設計規範；ui-ux-pro-max 查到的結果跟這裡衝突時，以這一節為準。所有數值都集中定義在 `core/src/palette.rs`、`core/src/size.rs`（桌面由 `app/src/theme.rs` 取用，網頁轉成 CSS 變數），元件裡不得寫死色碼或尺寸。
 
 ### 1. 狀態：顏色＋圖示＋文字，三者都要
 依據 WCAG 1.4.1，不能只靠顏色傳達狀態。同一套對照要套用在狀態欄文字、進度條、側欄篩選、詳細面板。
@@ -149,7 +152,7 @@ qbt-rs/
 - 數字欄位需要等寬數字：若 Noto Sans TC 的 tabular figures 在 iced 中無法啟用，數字欄改用等寬字型（例如 JetBrains Mono 或 Noto Sans Mono，同為 OFL）。
 - 字重只用兩種：Regular（400）與 Medium（500）。
 
-### 5. 字級與尺寸（經驗值，實際看效果再微調，但要改就改 `theme.rs` 一處）
+### 5. 字級與尺寸（經驗值，實際看效果再微調，但要改就改 `core/src/size.rs` 一處）
 | 用途 | 數值 |
 |---|---|
 | 內文、對話框、設定頁 | 14px |

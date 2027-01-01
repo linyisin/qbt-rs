@@ -70,13 +70,19 @@ impl StatusGroup {
             StoppedDownloading | Unknown => StatusGroup::Paused,
             StoppedUploading => StatusGroup::Completed,
             QueuedDownloading | QueuedUploading => StatusGroup::Queued,
-            CheckingDownloading | CheckingUploading | CheckingResumeData | Moving => StatusGroup::Checking,
+            CheckingDownloading | CheckingUploading | CheckingResumeData | Moving => {
+                StatusGroup::Checking
+            }
             Error | MissingFiles => StatusGroup::Error,
         }
     }
 
+    /// CSS 變數與樣式用的名稱。
+    pub fn name(self) -> &'static str {
+        self.token().trim_start_matches("status.")
+    }
+
     /// 語意色 token 名稱。
-    #[cfg(test)]
     pub fn token(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "status.downloading",
@@ -104,7 +110,6 @@ impl StatusGroup {
     }
 
     /// 群組名稱。
-    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             StatusGroup::Downloading => "下載中",
@@ -160,7 +165,12 @@ mod tests {
 
     #[test]
     fn mapping_follows_design_table() {
-        for s in [Downloading, ForcedDownloading, DownloadingMetadata, ForcedDownloadingMetadata] {
+        for s in [
+            Downloading,
+            ForcedDownloading,
+            DownloadingMetadata,
+            ForcedDownloadingMetadata,
+        ] {
             assert_eq!(StatusGroup::of(s), StatusGroup::Downloading);
         }
         for s in [Uploading, ForcedUploading] {
@@ -174,7 +184,12 @@ mod tests {
         for s in [QueuedDownloading, QueuedUploading] {
             assert_eq!(StatusGroup::of(s), StatusGroup::Queued);
         }
-        for s in [CheckingDownloading, CheckingUploading, CheckingResumeData, Moving] {
+        for s in [
+            CheckingDownloading,
+            CheckingUploading,
+            CheckingResumeData,
+            Moving,
+        ] {
             assert_eq!(StatusGroup::of(s), StatusGroup::Checking);
         }
         for s in [Error, MissingFiles] {
@@ -184,7 +199,10 @@ mod tests {
 
     #[test]
     fn every_group_is_reachable_and_distinct() {
-        let reachable: HashSet<_> = TorrentState::ALL.iter().map(|s| StatusGroup::of(*s)).collect();
+        let reachable: HashSet<_> = TorrentState::ALL
+            .iter()
+            .map(|s| StatusGroup::of(*s))
+            .collect();
         assert_eq!(reachable.len(), StatusGroup::ALL.len());
 
         // 圖示與 token 一對一：狀態不能只靠顏色區分，所以每個群組的圖示也必須不同。

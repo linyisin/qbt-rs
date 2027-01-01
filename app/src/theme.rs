@@ -19,7 +19,7 @@ use iced::theme::Palette;
 use iced::widget::{button, checkbox, container, progress_bar, rule, scrollable, svg, text, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
 
-use crate::model::{Column, StatusGroup};
+use crate::model::StatusGroup;
 
 // ───────────────────────────── 字型 ─────────────────────────────
 
@@ -41,105 +41,7 @@ pub const FONT_MONO: Font = Font::with_name("JetBrains Mono");
 
 // ───────────────────────────── 尺寸 ─────────────────────────────
 
-/// 字級與尺寸（單位：邏輯像素）。經驗值，要調整只改這裡。
-pub mod size {
-    /// 內文、對話框、設定頁。
-    pub const TEXT_BODY: f32 = 14.0;
-    /// 表格內容、側欄項目。
-    pub const TEXT_TABLE: f32 = 13.0;
-    /// 表頭、次要資訊、狀態列。
-    pub const TEXT_SMALL: f32 = 12.0;
-    /// 最小字級（不得更小）。
-    pub const TEXT_MIN: f32 = 11.0;
-
-    /// 表格列高。
-    pub const ROW_HEIGHT: f32 = 28.0;
-    /// 表頭高度。
-    pub const HEADER_HEIGHT: f32 = 26.0;
-    /// 工具列按鈕（正方形）。這是滑鼠操作的桌面工具，不採用手機的 44px 觸控目標。
-    pub const TOOLBAR_BUTTON: f32 = 28.0;
-    /// 列內進度條（位於名稱下方）。
-    pub const PROGRESS_HEIGHT: f32 = 4.0;
-    pub const PROGRESS_RADIUS: f32 = 2.0;
-
-    /// 間距：4px 的倍數。
-    pub const SPACE_1: f32 = 4.0;
-    pub const SPACE_2: f32 = 8.0;
-    pub const SPACE_3: f32 = 12.0;
-    pub const SPACE_4: f32 = 16.0;
-    pub const SPACE_6: f32 = 24.0;
-
-    /// 圓角：控制項 6px、對話框 10px。
-    pub const RADIUS_CONTROL: f32 = 6.0;
-    pub const RADIUS_DIALOG: f32 = 10.0;
-
-    /// 焦點框寬度（accent 色）。
-    pub const FOCUS_RING: f32 = 2.0;
-    /// 分隔線寬度。
-    pub const DIVIDER: f32 = 1.0;
-
-    pub const ICON: f32 = 16.0;
-    pub const ICON_SMALL: f32 = 14.0;
-
-    pub const MENU_BAR_HEIGHT: f32 = 28.0;
-    pub const MENU_ITEM_HEIGHT: f32 = 28.0;
-    pub const MENU_WIDTH: f32 = 240.0;
-    pub const TOOLBAR_HEIGHT: f32 = 40.0;
-    pub const STATUS_BAR_HEIGHT: f32 = 26.0;
-    pub const TAB_BAR_HEIGHT: f32 = 30.0;
-    pub const SIDEBAR_WIDTH: f32 = 212.0;
-    pub const SIDEBAR_ITEM_HEIGHT: f32 = 26.0;
-    /// RSS 分頁：feed 列表與文章列表的寬度（文章內容佔剩下的空間）。
-    pub const RSS_FEED_LIST_WIDTH: f32 = 232.0;
-    pub const RSS_ARTICLE_LIST_WIDTH: f32 = 380.0;
-    /// 搜尋來源對話框的寬度。
-    pub const SEARCH_SOURCES_WIDTH: f32 = 640.0;
-    /// 「製作 torrent」對話框：寬度、內容最高多高（超過就捲動）、多行輸入框的高度。
-    pub const CREATOR_WIDTH: f32 = 640.0;
-    pub const CREATOR_MAX_HEIGHT: f32 = 560.0;
-    pub const CREATOR_EDITOR_HEIGHT: f32 = 72.0;
-    /// 「HTTP 來源」分頁的網址輸入框寬度。
-    pub const WEB_SEED_INPUT_WIDTH: f32 = 420.0;
-    /// RSS 下載器：對話框大小、規則清單與兩個側欄的寬度。
-    pub const RULE_EDITOR_WIDTH: f32 = 1100.0;
-    pub const RULE_EDITOR_HEIGHT: f32 = 520.0;
-    pub const RULE_LIST_WIDTH: f32 = 190.0;
-    pub const RULE_SIDE_WIDTH: f32 = 200.0;
-    /// 未讀文章前面的圓點直徑。
-    pub const UNREAD_DOT: f32 = 6.0;
-    pub const SEARCH_WIDTH: f32 = 220.0;
-    pub const CONTROL_HEIGHT: f32 = 28.0;
-    pub const DIALOG_WIDTH: f32 = 480.0;
-    /// 設定對話框：左邊頁面清單＋右邊內容。
-    pub const SETTINGS_DIALOG_WIDTH: f32 = 760.0;
-    pub const SETTINGS_NAV_WIDTH: f32 = 140.0;
-    /// 「分享限制」對話框：每一列有三段選擇＋數值欄。
-    pub const SHARE_DIALOG_WIDTH: f32 = 560.0;
-    /// 分享限制的數值欄。
-    pub const SHARE_VALUE_WIDTH: f32 = 96.0;
-    /// 設定頁裡和輸入框並排的下拉選單（例如郵件的加密方式）。
-    pub const SETTINGS_CHOICE_WIDTH: f32 = 180.0;
-    /// 設定頁裡跟在數值後面的單位下拉選單（例如記錄檔備份的「天／個月／年」）。
-    pub const SETTINGS_UNIT_WIDTH: f32 = 104.0;
-    /// 鎖定畫面的卡片寬度。
-    pub const LOCK_CARD_WIDTH: f32 = 360.0;
-    /// 拖曳時跟著滑鼠的說明最寬多少。
-    pub const DRAG_HINT_WIDTH: f32 = 260.0;
-    /// 設定頁做種限制的核取方塊欄（最長的「不活動做種時間達到」放得下，三個數值欄對齊）。
-    pub const SEEDING_LIMIT_LABEL_WIDTH: f32 = 200.0;
-
-    /// 欄寬下限與調整把手的寬度。
-    pub const COLUMN_MIN_WIDTH: f32 = 40.0;
-    pub const RESIZE_HANDLE: f32 = 6.0;
-    /// 儲存格左右內距。
-    pub const CELL_PADDING: f32 = 8.0;
-    /// 捲軸寬度。
-    pub const SCROLLBAR: f32 = 10.0;
-
-    /// 速度圖保留的秒數（ui-ux-pro-max chart：緩衝最近 60–300 秒）。
-    pub const SPEED_HISTORY_SECS: usize = 300;
-    pub const CHART_LINE: f32 = 1.5;
-}
+pub use qbt_core::size;
 
 /// 過場動畫時間（毫秒）：只用在狀態改變時的淡入淡出，150–200ms。
 pub const FADE_MS: u64 = 160;
@@ -158,36 +60,7 @@ pub fn app_icon_colors() -> (Color, Color) {
     (LIGHT.accent, LIGHT.on_accent)
 }
 
-/// 欄位的預設寬度。
-pub fn column_width(column: Column) -> f32 {
-    match column {
-        Column::QueuePosition => 44.0,
-        Column::Name => 320.0,
-        Column::Size | Column::TotalSize => 88.0,
-        Column::Progress => 72.0,
-        Column::Status => 132.0,
-        Column::Seeds | Column::Peers => 84.0,
-        Column::DlSpeed | Column::UpSpeed => 104.0,
-        Column::DlLimit | Column::UpLimit => 104.0,
-        Column::Eta => 96.0,
-        Column::Ratio | Column::RatioLimit | Column::Popularity | Column::Availability => 80.0,
-        Column::Category => 112.0,
-        Column::Tags => 140.0,
-        Column::AddDate | Column::SeedDate | Column::CreateDate | Column::SeenCompleteDate => 136.0,
-        Column::Tracker => 200.0,
-        Column::AmountDownloaded
-        | Column::AmountUploaded
-        | Column::AmountDownloadedSession
-        | Column::AmountUploadedSession
-        | Column::AmountLeft
-        | Column::Completed => 104.0,
-        Column::TimeElapsed => 160.0,
-        Column::SavePath | Column::DownloadPath => 240.0,
-        Column::LastActivity | Column::Reannounce => 104.0,
-        Column::InfoHashV1 | Column::InfoHashV2 => 280.0,
-        Column::Private => 60.0,
-    }
-}
+pub use qbt_core::size::column_width;
 
 // ───────────────────────────── 顏色 token ─────────────────────────────
 
@@ -250,84 +123,51 @@ const fn hex(value: u32) -> Color {
     Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
-const fn status(text: u32, icon: u32) -> StatusColor {
-    StatusColor { text: hex(text), icon: hex(icon) }
+const fn alpha((value, alpha): (u32, f32)) -> Color {
+    Color { a: alpha, ..hex(value) }
 }
 
 /// 淺色主題。
-pub static LIGHT: Tokens = Tokens {
-    is_dark: false,
-    bg_base: hex(0xE9EDF2),
-    bg_sidebar: hex(0xF1F4F8),
-    bg_panel: hex(0xF8FAFC),
-    bg_list: hex(0xFFFFFF),
-    bg_header: hex(0xF1F4F8),
-    bg_elevated: hex(0xFFFFFF),
-    bg_hover: hex(0xEDF1F5),
-    bg_selected: hex(0xDBEAFE),
-    bg_input: hex(0xFFFFFF),
-    bg_track: hex(0xDDE3EA),
-    text_primary: hex(0x0F172A),
-    text_secondary: hex(0x475569),
-    text_disabled: hex(0x94A3B8),
-    accent: hex(0x1D4ED8),
-    accent_hover: hex(0x1E40AF),
-    accent_pressed: hex(0x1E3A8A),
-    on_accent: hex(0xFFFFFF),
-    border_subtle: hex(0xD5DBE3),
-    border_strong: hex(0x7B8798),
-    status: [
-        status(0x1E40AF, 0x2563EB), // downloading：藍，與 accent 同色系
-        status(0x14532D, 0x166534), // seeding：綠
-        status(0x854D0E, 0xB45309), // stalled：琥珀
-        status(0x475569, 0x64748B), // paused：中性灰
-        status(0x5B6678, 0x738091), // queued：淺灰
-        status(0x6B21A8, 0x9333EA), // checking：紫
-        status(0x991B1B, 0xDC2626), // error：紅
-        status(0x166534, 0x16904A), // completed：綠，比 seeding 淡
-    ],
-    shadow: Color::from_rgba8(15, 23, 42, 0.18),
-    scrim: Color::from_rgba8(15, 23, 42, 0.40),
-};
-
-/// 深色主題：底色用深灰不用純黑；狀態色與強調色降低飽和度、提高亮度
-/// （Material Design 深色主題指引），避免在暗底上刺眼。
-pub static DARK: Tokens = Tokens {
-    is_dark: true,
-    bg_base: hex(0x141414),
-    bg_sidebar: hex(0x191919),
-    bg_panel: hex(0x1C1C1C),
-    bg_list: hex(0x1F1F1F),
-    bg_header: hex(0x191919),
-    bg_elevated: hex(0x262626),
-    bg_hover: hex(0x2A2A2A),
-    bg_selected: hex(0x22324D),
-    bg_input: hex(0x191919),
-    bg_track: hex(0x383838),
-    text_primary: hex(0xE6E6E6),
-    text_secondary: hex(0xA8A8A8),
-    text_disabled: hex(0x6E6E6E),
-    accent: hex(0x8AB4F8),
-    accent_hover: hex(0xA3C4FA),
-    accent_pressed: hex(0x74A3F0),
-    on_accent: hex(0x0B1B33),
-    border_subtle: hex(0x303030),
-    border_strong: hex(0x7A7A7A),
-    status: [
-        status(0x9CC0FA, 0x8AB4F8), // downloading
-        status(0x8FD4A4, 0x6FC08A), // seeding
-        status(0xEBC777, 0xE0B85C), // stalled
-        status(0xB4B4B4, 0x9A9A9A), // paused
-        status(0xA0A0A0, 0x808080), // queued
-        status(0xCDB0F5, 0xBD98F0), // checking
-        status(0xF5A3A3, 0xF08A8A), // error
-        status(0xB0DEBD, 0xA5D6B4), // completed
-    ],
-    shadow: Color::from_rgba8(0, 0, 0, 0.50),
-    scrim: Color::from_rgba8(0, 0, 0, 0.55),
-};
+pub static LIGHT: Tokens = Tokens::new(&qbt_core::palette::LIGHT);
+/// 深色主題。
+pub static DARK: Tokens = Tokens::new(&qbt_core::palette::DARK);
 
 impl Tokens {
+    /// 色值在 `core/src/palette.rs`，網頁也用同一份。
+    const fn new(p: &qbt_core::palette::Palette) -> Self {
+        let mut status = [StatusColor { text: Color::BLACK, icon: Color::BLACK }; 8];
+        let mut i = 0;
+        while i < status.len() {
+            status[i] = StatusColor { text: hex(p.status[i].text), icon: hex(p.status[i].icon) };
+            i += 1;
+        }
+        Tokens {
+            is_dark: p.is_dark,
+            bg_base: hex(p.bg_base),
+            bg_sidebar: hex(p.bg_sidebar),
+            bg_panel: hex(p.bg_panel),
+            bg_list: hex(p.bg_list),
+            bg_header: hex(p.bg_header),
+            bg_elevated: hex(p.bg_elevated),
+            bg_hover: hex(p.bg_hover),
+            bg_selected: hex(p.bg_selected),
+            bg_input: hex(p.bg_input),
+            bg_track: hex(p.bg_track),
+            text_primary: hex(p.text_primary),
+            text_secondary: hex(p.text_secondary),
+            text_disabled: hex(p.text_disabled),
+            accent: hex(p.accent),
+            accent_hover: hex(p.accent_hover),
+            accent_pressed: hex(p.accent_pressed),
+            on_accent: hex(p.on_accent),
+            border_subtle: hex(p.border_subtle),
+            border_strong: hex(p.border_strong),
+            status,
+            shadow: alpha(p.shadow),
+            scrim: alpha(p.scrim),
+        }
+    }
+
     /// 依 iced 主題的明暗取得對應的 token。
     pub fn of(theme: &Theme) -> &'static Tokens {
         if theme.extended_palette().is_dark {
@@ -1117,7 +957,7 @@ mod tests {
             assert_eq!(space % 4.0, 0.0, "間距必須是 4px 的倍數");
         }
         assert!((150..=200).contains(&FADE_MS));
-        for column in Column::ALL {
+        for column in crate::model::Column::ALL {
             assert!(column_width(column) >= size::COLUMN_MIN_WIDTH);
         }
     }

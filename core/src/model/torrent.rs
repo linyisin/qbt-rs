@@ -131,7 +131,9 @@ pub struct TrackerEntry {
 impl TrackerEntry {
     /// 是否有「運作中但帶警告訊息」的端點。
     pub fn has_warning_message(&self) -> bool {
-        self.endpoints.iter().any(|e| !e.message.is_empty() && e.state == TrackerState::Working)
+        self.endpoints
+            .iter()
+            .any(|e| !e.message.is_empty() && e.state == TrackerState::Working)
     }
 }
 
@@ -364,7 +366,8 @@ impl TorrentSnapshot {
     /// 對應 `TorrentImpl::belongsToCategory()`：完全相同，或是它的子分類（`父/子`）。
     pub fn belongs_to_category(&self, category: &str) -> bool {
         if category.len() < self.category.len() {
-            return self.category.as_bytes()[category.len()] == b'/' && self.category.starts_with(category);
+            return self.category.as_bytes()[category.len()] == b'/'
+                && self.category.starts_with(category);
         }
         self.category == category
     }
@@ -378,10 +381,9 @@ impl TorrentSnapshot {
     pub fn is_spare_tracker(&self, tracker: &TrackerEntry) -> bool {
         tracker.state == TrackerState::NotContacted
             && !tracker.updating
-            && self
-                .trackers
-                .iter()
-                .any(|t| t.state == TrackerState::Working && (self.is_private || t.tier == tracker.tier))
+            && self.trackers.iter().any(|t| {
+                t.state == TrackerState::Working && (self.is_private || t.tier == tracker.tier)
+            })
     }
 }
 
@@ -408,8 +410,12 @@ impl DownloadPriority {
     }
 
     /// 使用者可以手動選的優先度（「混合」只是資料夾的顯示結果，不能選）。
-    pub const SELECTABLE: [DownloadPriority; 4] =
-        [DownloadPriority::Ignored, DownloadPriority::Normal, DownloadPriority::High, DownloadPriority::Maximum];
+    pub const SELECTABLE: [DownloadPriority; 4] = [
+        DownloadPriority::Ignored,
+        DownloadPriority::Normal,
+        DownloadPriority::High,
+        DownloadPriority::Maximum,
+    ];
 }
 
 /// 下拉選單顯示用。
@@ -527,7 +533,11 @@ mod tests {
     use super::*;
 
     fn tracker(state: TrackerState) -> TrackerEntry {
-        TrackerEntry { url: "udp://t.example.org:6969/announce".into(), state, ..Default::default() }
+        TrackerEntry {
+            url: "udp://t.example.org:6969/announce".into(),
+            state,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -536,8 +546,10 @@ mod tests {
         assert!(AnnounceStatus::from_trackers(&[tracker(TrackerState::Working)]).is_empty());
         assert!(AnnounceStatus::from_trackers(&[tracker(TrackerState::NotContacted)]).is_empty());
 
-        let s =
-            AnnounceStatus::from_trackers(&[tracker(TrackerState::NotWorking), tracker(TrackerState::TrackerError)]);
+        let s = AnnounceStatus::from_trackers(&[
+            tracker(TrackerState::NotWorking),
+            tracker(TrackerState::TrackerError),
+        ]);
         assert!(s.contains(AnnounceStatus::HAS_OTHER_ERROR));
         assert!(s.contains(AnnounceStatus::HAS_TRACKER_ERROR));
         assert!(!s.contains(AnnounceStatus::HAS_WARNING));
@@ -551,12 +563,29 @@ mod tests {
     fn spare_trackers() {
         use TrackerState::*;
         let mut t = TorrentSnapshot::new(TorrentId("a".into()), "a", TorrentState::Uploading);
-        let entry = |tier, state| TrackerEntry { tier, ..tracker(state) };
-        t.trackers = vec![entry(0, Working), entry(0, NotContacted), entry(0, NotWorking), entry(1, NotContacted)];
-        let spare = |t: &TorrentSnapshot| t.trackers.iter().map(|e| t.is_spare_tracker(e)).collect::<Vec<_>>();
+        let entry = |tier, state| TrackerEntry {
+            tier,
+            ..tracker(state)
+        };
+        t.trackers = vec![
+            entry(0, Working),
+            entry(0, NotContacted),
+            entry(0, NotWorking),
+            entry(1, NotContacted),
+        ];
+        let spare = |t: &TorrentSnapshot| {
+            t.trackers
+                .iter()
+                .map(|e| t.is_spare_tracker(e))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(spare(&t), [false, true, false, false]);
         t.is_private = true;
-        assert_eq!(spare(&t), [false, true, false, true], "私人 torrent 一次只用一個");
+        assert_eq!(
+            spare(&t),
+            [false, true, false, true],
+            "私人 torrent 一次只用一個"
+        );
         t.trackers[1].updating = true;
         assert!(!spare(&t)[1]);
     }

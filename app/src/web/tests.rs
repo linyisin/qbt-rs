@@ -96,8 +96,10 @@ async fn nothing_works_without_signing_in() {
     site.fails("auth/login", &[("username", &big)], 413).await;
     let root = site.http.get(format!("http://{}/", site.server.address)).send().await.unwrap();
     assert_eq!(root.status(), 200);
+    // 內建的網頁可以留著，但每次都要問有沒有變。
+    let cache = if cfg!(feature = "web-page") { "no-cache" } else { "no-store" };
     for (name, value) in
-        [("x-content-type-options", "nosniff"), ("x-frame-options", "SAMEORIGIN"), ("cache-control", "no-store")]
+        [("x-content-type-options", "nosniff"), ("x-frame-options", "SAMEORIGIN"), ("cache-control", cache)]
     {
         assert_eq!(root.headers()[name], value);
     }
@@ -437,4 +439,80 @@ async fn a_torrent_from_upload_to_removal() {
     site.run("torrents/delete", &[("hashes", &hash), ("deleteFiles", "true")]).await;
     assert_eq!(site.json("torrents/info").await, json!([]));
     backend.shutdown().await;
+}
+
+/// 網頁把 API 的資料讀回來之後，列表每一欄顯示的和桌面一樣。
+#[test]
+fn the_page_shows_what_the_desktop_shows() {
+    use crate::format::UnitSystem;
+    use crate::model::Column;
+    let backend: Arc<dyn TorrentBackend> = Arc::new(MockBackend::manual(7, 60));
+    let (view, _) = super::view::Mirror::new(backend).view();
+    assert!(view.items.len() > 20);
+    for item in &view.items {
+        let t = &item.torrent;
+        // 「最後活動」是相對現在的時間：剛好跨過一秒就重來。
+        let (read, desktop) = loop {
+            let now = super::serialize::now();
+            let fields = super::serialize::torrent(item);
+            if super::serialize::now() == now {
+                let mut desktop = t.clone();
+                // 從來沒有活動過的，API 用加入的時間（同 qBittorrent）。
+                let since = || t.added_on.map(|added| (now - added).max(0) as u64);
+                desktop.time_since_activity_secs = t.time_since_activity_secs.or_else(since);
+                break (qbt_core::web_api::torrent(t.id.as_str(), &fields, now), desktop);
+            }
+        };
+        for column in Column::ALL {
+            let show = |t| column.display(t, UnitSystem::Binary);
+            assert_eq!(show(&read), show(&desktop), "{}：{column:?}", t.name);
+        }
+        assert_eq!((read.state, read.sequential, &read.tags), (t.state, t.sequential, &t.tags));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_answers_are_compressed_when_the_client_can_read_them() {
+    use std::io::Read;
+    let site = Site::signed_in(mock(40)).await;
+    let ask =
+        async |encoding: &str| site.get("torrents/info").header("accept-encoding", encoding).send().await.unwrap();
+    let plain = ask("identity").await;
+    assert!(!plain.headers().contains_key("content-encoding"));
+    let plain = plain.bytes().await.unwrap();
+
+    let packed = ask("gzip, br").await;
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
+    let packed = packed.bytes().await.unwrap();
+    assert!(packed.len() * 3 < plain.len(), "{} 對 {}", packed.len(), plain.len());
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&packed[..]).read_to_string(&mut text).unwrap();
+    assert!(serde_json::from_str::<Value>(&text).unwrap().as_array().unwrap().len() == 40);
+
+    // 短的不用。
+    let small = site.get("app/version").header("accept-encoding", "gzip").send().await.unwrap();
+    assert!(!small.headers().contains_key("content-encoding"));
+}
+
+/// 內建網頁的建置（發佈版）：沒有登入也拿得到網頁，而且要的檔案都在。
+#[cfg(feature = "web-page")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_is_included() {
+    let site = Site::open(mock(3)).await;
+    let get = async |path: &str| {
+        let answer = site.http.get(format!("http://{}{path}", site.server.address)).send().await.unwrap();
+        assert_eq!(
+            (answer.status().as_u16(), &answer.headers()["cache-control"]),
+            (200, &"no-cache".parse().unwrap()),
+            "{path}"
+        );
+        answer.bytes().await.unwrap()
+    };
+    let html = String::from_utf8(get("/").await.to_vec()).unwrap();
+    assert!(html.contains("start.js") && html.contains("style.css") && html.contains("icon.svg"));
+    assert!(String::from_utf8(get("/start.js").await.to_vec()).unwrap().contains("app.wasm"));
+    assert!(get("/app.wasm").await.starts_with(b"\0asm"));
+    for path in ["/app.js", "/style.css", "/icon.svg"] {
+        assert!(!get(path).await.is_empty(), "{path}");
+    }
 }

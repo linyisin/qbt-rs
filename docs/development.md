@@ -11,8 +11,8 @@
 │  iced 0.14（Elm 架構）                                                                  │
 │    ui/*         畫面（view）：選單列、工具列、側欄、列表、詳細面板、對話框、狀態列     │
 │    app.rs、app/ 狀態與 update：Message → 改狀態 → 對後端下 Command                     │
-│    theme.rs     設計系統：所有色值、字級、尺寸、元件樣式                               │
-│    model/       與 GUI、引擎無關的資料與規則（TorrentState、Column、TorrentFilter…）   │
+│    theme.rs     設計系統：元件樣式（色值與尺寸在 core/）                               │
+│    web/         網頁介面的伺服器（WebUI API）與內嵌的網頁檔                            │
 │                                                                                         │
 │  backend/mod.rs   TorrentBackend trait（照 qBittorrent torrent.h／session.h 的子集）     │
 │    ├─ mock.rs     MockBackend：假資料，介面開發、截圖、UI 測試用                         │
@@ -21,6 +21,12 @@
 │         ├─ queue.rs  佇列（誰該執行，純邏輯，不改 fork）                                  │
 │         └─ rate.rs   速率平滑（libtorrent 的算法）                                        │
 │  rss/、search/、geoip/、mail.rs、watch.rs …  對照 qBittorrent base/ 翻譯的引擎無關模組   │
+└─────────────────────────────────────┬───────────────────────────────────────────────────┘
+                                      │ path 依賴
+┌──────────────────────────── core/（和網頁 web/ 共用）───────────────────────────────────┐
+│  model/       與 GUI、引擎無關的資料與規則（TorrentState、Column、TorrentFilter…）       │
+│  format.rs    單位與時間的顯示    palette.rs、size.rs  色值與尺寸                        │
+│  web_api.rs   API 的 JSON 讀回資料模型（網頁用）                                         │
 └─────────────────────────────────────┬───────────────────────────────────────────────────┘
                                       │ path 依賴
 ┌─────────────────────────── rqbit/（fork，Apache-2.0）──────────────────────────────────┐
@@ -33,7 +39,7 @@
 重點：
 
 - **一個 tokio runtime**：iced 開 `tokio` feature，librqbit 跑在同一個 runtime。`boot`／`update` 在 runtime 裡被呼叫，可以用 `Handle::current()`，但**不能** `block_on`（會 panic）；librqbit 的 async 呼叫一律 `spawn`，結果用 `Task` 送回 `Message`。
-- **狀態推算**：librqbit 只有 `Initializing／Live／Paused／Error` 四種狀態，qBittorrent 的 19 種 `TorrentState` 在 `model/torrent_state.rs` 推算。
+- **狀態推算**：librqbit 只有 `Initializing／Live／Paused／Error` 四種狀態，qBittorrent 的 19 種 `TorrentState` 在 `core/src/model/torrent_state.rs` 推算。
 - **每秒 Tick**：後端每秒產生快照並和上次比對，只有變動的 torrent 會更新；列表只畫看得見的列（`ui/torrent_table.rs`，自行實作）。
 - **結束**：一定要走後端的 `shutdown()`（內部呼叫 `Session::stop()`，等 `.bitv` 寫完）。直接 `iced::exit()` 會丟掉已驗證的進度。
 - **網路**：從網路讀內容一律用 `net::read_limited`，HTTP client 一律用 `net::client`（有逾時、照 proxy 設定）。
@@ -57,7 +63,9 @@
 | librqbit 的狀態轉成列表的一列 | `backend/engine/snapshot.rs` |
 | 各平台寫法不同的小事（快捷鍵文字、範例路徑、開啟網址、主控台） | `platform.rs` |
 | 搜尋：Torznab／JSON 設定檔／來源清單與同時搜尋 | `search/torznab.rs`／`definition.rs`／`mod.rs` |
-| 網頁介面的 API（開發中，見 [web-api.md](web-api.md)） | `web/` |
+| 網頁介面的 API 與伺服器（見 [web-api.md](web-api.md)） | `web/` |
+| 網頁本身（Leptos，WebAssembly） | 專案根目錄的 `web/`，見下方「網頁介面」 |
+| 欄位、排序、篩選、單位、色值、尺寸 | `core/src/`：桌面與網頁共用，改了兩邊都會變 |
 | 安裝與移除 | `install/{linux,macos,windows}.rs` |
 | 只執行一份（socket、具名管道）／macOS 從 Finder 開檔與 ⌘Q | `instance.rs`／`macos_events.rs` |
 
@@ -68,6 +76,9 @@
 | 路徑 | 內容 |
 |---|---|
 | `app/` | qbt-rs 本體（套件名稱 `qbt-rs`） |
+| `core/` | 桌面與網頁共用的資料模型、顯示格式、色值與尺寸 |
+| `web/` | 網頁介面（Leptos）；`web/dist/` 是產生的，不納入版本控制 |
+| `tools/build-web/` | 把 `web/` 編譯、打包成 `web/dist/` |
 | `app/assets/` | 內嵌的字型、Lucide 圖示（各自附授權），內建的搜尋來源設定檔 |
 | `rqbit/` | git submodule：[linyisin/rqbit](https://github.com/linyisin/rqbit) 的 `qbt-rs` 分支 |
 | `ref/` | 參考原始碼（不納入版本控制，不要修改），見下方「參考原始碼」 |
@@ -78,7 +89,7 @@
 | `packaging/` | 各平台安裝用的檔案（.desktop、Info.plist、.ico、install.cmd）與 CI 用的實際執行測試（`smoke-test.*`） |
 | `docs/` | 使用說明、開發紀錄、手動檢查清單、截圖 |
 
-外層是 Cargo workspace（成員 `app`、`tools/third-party-licenses`），`rqbit` 和 `ref` 被 `exclude`：rqbit 本身是另一個 workspace，不要把它併進來。建置輸出在專案根目錄的 `target/`。
+外層是 Cargo workspace；平常的 `cargo build`、`cargo test` 不含 `web` 與 `tools/build-web`（`default-members`）。`rqbit` 和 `ref` 被 `exclude`：rqbit 本身是另一個 workspace，不要把它併進來。建置輸出在專案根目錄的 `target/`。
 
 ## 建置
 
@@ -97,6 +108,24 @@ cargo build --release  # 實際使用請用 release，debug 版的雜湊與網�
 ```
 
 已經 clone 但沒有 submodule 時：`git submodule update --init`。
+
+`target/` 會隨著換版本越來越大，想清空時執行 `cargo clean`（在 `rqbit/` 裡也要執行一次）。
+
+### 網頁介面
+
+平常的建置不含網頁，打開網址只會看到一行說明。要包含網頁（發佈版都有）：
+
+```sh
+rustup target add wasm32-unknown-unknown   # 只要一次
+cargo run -p build-web                     # 產生 web/dist，不需要 npm、trunk 或 wasm-bindgen
+cargo run -p qbt-rs --features web-page -- --seed 1 --webui 8080
+```
+
+- 改了 `web/` 或 `core/` 之後要重新執行後兩行。
+- 檢查：`cargo clippy -p qbt-web -p build-web --all-targets -- -D warnings`（網頁也能在一般的目標上編譯，只是不能執行）。
+- 網頁只用 `web_api::Mirror` 裡的資料。欄位的顯示、排序、篩選都用 `core` 的，不要另外寫一份；`the_page_shows_what_the_desktop_shows` 檢查兩邊顯示的一樣。
+- 伺服器的 CSP 不允許寫在 HTML 裡的程式，也不能從別的網站載入東西。
+- 中文字型用瀏覽器的：思源黑體一個字重就要 5.7 MB，不適合每個瀏覽器都下載。
 
 ### 參考原始碼
 
@@ -271,6 +300,7 @@ Windows 與 macOS 的執行檔沒有數位簽章（需要付費的憑證），�
 `.github/workflows/ci.yml` 在每次 push 到 `main` 與每個 PR 時執行：
 
 - qbt-rs 的 fmt、clippy（`-D warnings`）、test、授權文件檢查；
+- 產生網頁，並測試包含網頁的建置（Linux）；
 - 用 `app/Cargo.toml` 的 `rust-version` 跑 `cargo check`，確認最低版本的宣告是真的；
 - rqbit fork 的 fmt、clippy、test。
 

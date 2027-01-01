@@ -1,13 +1,32 @@
 [workspace]
 resolver = "2"
-members = ["app", "tools/engine-bench", "tools/third-party-licenses"]
+members = ["app", "core", "web", "tools/build-web", "tools/engine-bench", "tools/third-party-licenses"]
+# 平常的 cargo build、cargo test 不編譯網頁與它的打包工具（見 docs/development.md「網頁介面」）。
+default-members = ["app", "core", "tools/engine-bench", "tools/third-party-licenses"]
 # rqbit 自己是一個 Cargo workspace；ref 只是參考原始碼。兩者都不納入外層 workspace。
 exclude = ["rqbit", "ref", "vendor"]
+
+# 除錯資訊只留行號（當機紀錄仍然看得到檔名與行號），依賴的套件不留：target/ 會小很多。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = true
+
+# 網頁（WebAssembly）：越小越好。
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# wasm-bindgen 要看名稱以外的區段，由它來刪。
+strip = "debuginfo"
 
 # iced 用 CPU 畫圖的部分，加上矩形的快速路徑（見 vendor/iced_tiny_skia/src/engine.rs 開頭）。
 [patch.crates-io]

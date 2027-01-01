@@ -16,3 +16,6 @@ Thumbs.db
 
 # 本機設定
 .claude/settings.local.json
+
+# tools/build-web 產生的網頁檔。
+/web/dist/

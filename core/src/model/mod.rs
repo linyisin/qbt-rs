@@ -11,12 +11,13 @@ pub mod torrent;
 pub mod torrent_state;
 
 pub use column::{natural_cmp, Align, Column, SortSpec};
-pub use file_sort::{FileColumn, FileSort};
+pub use file_sort::{FileColumn, FileSort, PreviewFile};
 pub use filter::{tracker_host_of, StatusFilter, TorrentFilter};
 pub use status_group::{StatusGroup, StatusIcon};
 pub use torrent::{
-    ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails, TorrentId, TorrentSnapshot,
-    TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry, WebSeedState, MAX_RATIO,
+    ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, SessionStats, TorrentDetails,
+    TorrentId, TorrentSnapshot, TrackerEndpoint, TrackerEntry, TrackerState, WebSeedEntry,
+    WebSeedState, MAX_RATIO,
 };
 pub use torrent_state::{derive_state, StateInputs, TorrentState};
 

@@ -1,0 +1,14 @@
+[package]
+name = "build-web"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+description = "把網頁介面（web/）編譯成 WebAssembly 並打包到 web/dist"
+publish = false
+
+[dependencies]
+qbt-core = { path = "../../core" }
+# 和 web/ 用的 wasm-bindgen 是同一版（同一個 Cargo.lock），所以不用另外安裝 wasm-bindgen、trunk 或 npm。
+wasm-bindgen-cli-support = "0.2"
+flate2 = "1"
