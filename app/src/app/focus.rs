@@ -363,8 +363,13 @@ impl App {
         self.focus == area && !self.widget_focus
     }
 
+    /// 對話框在畫面上：鎖住時它還在，但是看不到。
+    fn dialog_shown(&self) -> bool {
+        self.dialog.is_some() && !self.locked
+    }
+
     pub(super) fn move_focus(&mut self, to: Step) -> Task<Message> {
-        step(to, self.dialog.is_some()).map(|moved| Message::WidgetFocus(moved == Moved::Done))
+        step(to, self.dialog_shown()).map(|moved| Message::WidgetFocus(moved == Moved::Done))
     }
 
     /// 焦點在按鈕之類的元件上時，方向鍵在同一組裡移動。
@@ -376,7 +381,7 @@ impl App {
             Named::End => Step::LastInGroup,
             _ => return None,
         };
-        let in_dialog = self.dialog.is_some();
+        let in_dialog = self.dialog_shown();
         self.widget_focus.then(|| {
             step(to, in_dialog).map(move |moved| match moved {
                 Moved::Done => Message::WidgetFocus(true),
@@ -395,7 +400,7 @@ impl App {
 
     /// 對話框剛開啟或關閉：主畫面的焦點先收起來，關閉後放回去。每次處理完訊息都呼叫。
     pub(super) fn follow_dialog(&mut self) -> Task<Message> {
-        let open = self.dialog.is_some();
+        let open = self.dialog_shown();
         if std::mem::replace(&mut self.dialog_was_open, open) == open {
             return Task::none();
         }

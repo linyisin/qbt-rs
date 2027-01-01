@@ -57,3 +57,41 @@ fn focus_returns_after_a_dialog_closes() {
     assert!(app.dialog.is_none());
     assert_eq!(app.saved_focus, None, "已經拿去放回原處");
 }
+
+#[test]
+fn a_held_enter_does_not_confirm_the_dialog_it_opened() {
+    let mut app = app(5);
+    let _ = app.update(Message::OpenDialog(Box::new(Dialog::Statistics)));
+    let Message::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        physical_key,
+        location,
+        modifiers,
+        text,
+        ..
+    }) = key(Named::Enter)
+    else {
+        unreachable!()
+    };
+    let held = keyboard::Event::KeyPressed { key, modified_key, physical_key, location, modifiers, text, repeat: true };
+    let _ = app.update(Message::Keyboard(held));
+    assert!(app.dialog.is_some());
+    let _ = app.update(super::key(Named::Enter));
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn a_dialog_behind_the_lock_screen_leaves_the_focus_alone() {
+    let mut app = app(5);
+    app.locked = true;
+    app.widget_focus = true;
+    let _ = app.on_message(Message::OpenDialog(Box::new(Dialog::Statistics)));
+    app.dialog = Some(Dialog::Statistics);
+    let _ = app.on_message(Message::Noop);
+    assert!(app.widget_focus, "密碼欄的焦點不變");
+
+    app.locked = false;
+    let _ = app.on_message(Message::Noop);
+    assert!(!app.widget_focus, "解鎖後才輪到對話框");
+}

@@ -63,8 +63,12 @@ impl App {
                 self.modifiers = modifiers;
                 Task::none()
             }
-            keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            keyboard::Event::KeyPressed { key, modifiers, repeat, .. } => {
                 self.modifiers = modifiers;
+                // 按著不放時重複送來的不算：第一下開啟的對話框會馬上被確認。
+                if repeat && matches!(key, Key::Named(Named::Enter | Named::Space)) {
+                    return Task::none();
+                }
                 self.on_key(key, modifiers)
             }
             keyboard::Event::KeyReleased { modifiers, .. } => {

@@ -169,8 +169,15 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
         let focused = tree.state.downcast_ref::<State>().focused;
         if focused {
             match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if !shell.is_event_captured() => {
+                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
+                    if !shell.is_event_captured() =>
+                {
                     if let Some(act) = self.kind.on_key(key, *modifiers) {
+                        // 按著不放只按一次；換選項可以連續換。
+                        if *repeat && act == Act::Click {
+                            shell.capture_event();
+                            return;
+                        }
                         // 就像滑鼠在元件的正中央。每個事件用自己的 Shell：前一個「已經處理」的標記會讓元件不理下一個。
                         let cursor = mouse::Cursor::Available(layout.bounds().center());
                         for event in act.events() {
