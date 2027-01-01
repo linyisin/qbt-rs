@@ -21,12 +21,13 @@ use iced::widget::{
 };
 use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
+use crate::a11y::tree::Info;
 use crate::app::{App, DetailTab, Message, WebSeedMessage, WEB_SEED_INPUT_ID};
 use crate::format::{self, UnitSystem};
 use crate::model::{DownloadPriority, FileColumn, FileSort, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{described, focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::speed_graph;
 use super::widgets::{
@@ -87,7 +88,13 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
             .style(theme::tab_indicator(selected));
         let hint = format!("{}（{shortcut}）", tab.label());
         let face = tip(column![face, indicator].width(Length::Shrink), hint, tooltip::Position::Top);
-        tabs = tabs.push(focusable(face, Kind::Button).selected(selected).ring_inside());
+        tabs = tabs.push(
+            focusable(face, Kind::Button)
+                .selected(selected)
+                .tab()
+                .current(selected && app.area_focused(crate::app::FocusArea::Details))
+                .ring_inside(),
+        );
     }
     group(tabs)
         .width(Length::Fill)
@@ -524,14 +531,14 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
                 text_cell(c[8], secs(tr.next_announce_secs), true),
                 text_cell(c[9], secs(tr.min_announce_secs), true),
             ];
-            iced::widget::mouse_area(
+            let row = iced::widget::mouse_area(
                 button(Row::with_children(cells))
                     .padding(0)
                     .style(theme::table_row(selected, cursor))
                     .on_press(Message::TrackerPressed(key.clone())),
             )
-            .on_right_press(Message::TrackerRightPressed(key))
-            .into()
+            .on_right_press(Message::TrackerRightPressed(key));
+            described(row, Info::row(selected, cursor)).into()
         })
         .collect();
     let body = table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）。按右鍵可以新增。");
@@ -702,14 +709,14 @@ fn peers(app: &App) -> Element<'_, Message> {
             let key = p.address();
             let selected = app.peer_list.selected.contains(&key);
             let cursor = focused && app.peer_list.anchor.as_ref() == Some(&key);
-            iced::widget::mouse_area(
+            let row = iced::widget::mouse_area(
                 button(Row::with_children(cells))
                     .padding(0)
                     .style(theme::table_row(selected, cursor))
                     .on_press(Message::PeerPressed(key.clone())),
             )
-            .on_right_press(Message::PeerRightPressed(key))
-            .into()
+            .on_right_press(Message::PeerRightPressed(key));
+            described(row, Info::row(selected, cursor)).into()
         })
         .collect();
     let body = table(columns, rows, "目前沒有連線中的使用者");
@@ -771,7 +778,10 @@ fn content(app: &App) -> Element<'_, Message> {
                         .width(Length::Fill)
                         .style(theme::pick_list)
                         .menu_style(theme::pick_list_menu);
-                focusable(pick, Kind::ChoiceInList).into()
+                focusable(pick, Kind::ChoiceInList)
+                    .name(format!("{}的下載優先度", f.path))
+                    .value(f.priority.label())
+                    .into()
             } else {
                 label(f.priority.label()).into()
             };

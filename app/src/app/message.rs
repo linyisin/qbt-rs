@@ -245,6 +245,8 @@ pub enum Message {
     /// 選了選單裡的項目：先關閉選單再執行。
     MenuPick(Box<Message>),
     Rss(RssMessage),
+    /// 螢幕閱讀器。
+    A11y(crate::a11y::Event),
     /// 鍵盤焦點移到（或離開）按鈕之類的元件。
     WidgetFocus(bool),
     /// 按了方向鍵，但是有焦點的元件不屬於任何一組（例如輸入框），或者已經沒有元件有焦點。

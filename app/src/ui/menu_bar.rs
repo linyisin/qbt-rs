@@ -21,6 +21,7 @@
 use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
 
+use crate::a11y::tree::{Info, Role};
 use crate::app::{
     Action, App, CategoryCommand, Dialog, MenuState, Message, RssMessage, RssSelection, SearchMessage, TagCommand,
     ThemePref,
@@ -28,7 +29,7 @@ use crate::app::{
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
-use super::focusable::quiet;
+use super::focusable::{described, quiet};
 use super::icons::{icon, Icon};
 use super::widgets::{hline, label, small, text_width};
 
@@ -795,7 +796,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .padding(0)
             .style(if is_open { theme::menu_root_open } else { theme::menu_root })
             .on_press(if is_open { Message::MenuClose } else { Message::MenuOpen(menu) });
-        bar = bar.push(mouse_area(root).on_enter(Message::MenuHover(menu)));
+        let root = mouse_area(root).on_enter(Message::MenuHover(menu));
+        bar = bar.push(described(root, Info::new(Role::MenuItem)));
     }
     container(bar)
         .width(Length::Fill)
@@ -899,7 +901,9 @@ fn panel<'a>(list: &[Entry], highlight: Option<usize>, open_sub: Option<usize>, 
         let active = highlight == Some(index) || open_sub == Some(index);
         items = items.push(item(entry.clone(), index, active, is_sub));
     }
-    container(items).width(Length::Fixed(size::MENU_WIDTH)).padding([size::SPACE_1, 0.0]).style(theme::elevated).into()
+    let menu =
+        container(items).width(Length::Fixed(size::MENU_WIDTH)).padding([size::SPACE_1, 0.0]).style(theme::elevated);
+    described(menu, Info::new(Role::Menu)).into()
 }
 
 /// 項目左邊固定留一格給勾號或圖示，文字才會對齊。勾號是圖示，不只靠顏色表示狀態。
@@ -919,6 +923,13 @@ fn item<'a>(entry: Entry, index: usize, active: bool, is_sub: bool) -> Element<'
         (_, true) => Message::MenuSubHighlight(index),
         (Entry::Submenu { .. }, false) => Message::MenuSubOpen(index),
         _ => Message::MenuHighlight(index),
+    };
+    let checked = matches!(&entry, Entry::Action { checked: Some(_), .. });
+    let info = Info {
+        checked: if let Entry::Action { checked, .. } = &entry { *checked } else { None },
+        disabled: matches!(&entry, Entry::Action { message: None, .. }),
+        current: active,
+        ..Info::new(if checked { Role::MenuItemCheckBox } else { Role::MenuItem })
     };
     let (content, on_press): (Element<'a, Message>, Option<Message>) = match entry {
         Entry::Separator => {
@@ -962,7 +973,7 @@ fn item<'a>(entry: Entry, index: usize, active: bool, is_sub: bool) -> Element<'
         .padding([0.0, size::SPACE_2])
         .style(if active { theme::menu_item_active } else { theme::menu_item })
         .on_press_maybe(on_press);
-    mouse_area(item).on_enter(hover).into()
+    described(mouse_area(item).on_enter(hover), info).into()
 }
 
 #[cfg(test)]

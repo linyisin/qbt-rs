@@ -12,9 +12,12 @@
 use iced::advanced::widget::{operation, tree, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
-use iced::widget::{container, Id};
+use iced::widget::{container, text_editor, Id};
 use iced::{window, Background, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
+use accesskit::Role;
+
+use crate::a11y::tree::Info;
 use crate::app::Message;
 use crate::theme::{self, size, Tokens};
 
@@ -73,6 +76,8 @@ impl Act {
 #[derive(Default)]
 struct State {
     focused: bool,
+    /// 螢幕閱讀器要求按下。
+    pressed: bool,
 }
 
 impl operation::Focusable for State {
@@ -92,25 +97,76 @@ impl operation::Focusable for State {
 pub struct Focusable<'a> {
     content: Element<'a, Message>,
     kind: Kind,
-    enabled: bool,
+    /// Tab 會停在這裡。
+    tab_stop: bool,
     selected: bool,
     inside: bool,
+    /// 給螢幕閱讀器的說明。
+    info: Info,
 }
 
 pub fn focusable<'a>(content: impl Into<Element<'a, Message>>, kind: Kind) -> Focusable<'a> {
-    Focusable { content: content.into(), kind, enabled: true, selected: false, inside: false }
+    let info = Info::new(match kind {
+        Kind::Button => Role::Button,
+        Kind::Check => Role::CheckBox,
+        Kind::Choice | Kind::ChoiceInList => Role::ComboBox,
+    });
+    let info = Info { focusable: true, ..info };
+    Focusable { content: content.into(), kind, tab_stop: true, selected: false, inside: false, info }
+}
+
+/// 只給螢幕閱讀器說明，不是 Tab 停留的位置：清單的列、選單的項目、訊息。
+pub fn described<'a>(content: impl Into<Element<'a, Message>>, info: Info) -> Focusable<'a> {
+    Focusable { content: content.into(), kind: Kind::Button, tab_stop: false, selected: false, inside: false, info }
 }
 
 impl Focusable<'_> {
     /// 停用的元件不停留。
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
+        self.info.disabled = !enabled;
         self
     }
 
     /// 組內目前選的。
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self.info.selected = Some(selected);
+        self
+    }
+
+    /// 給螢幕閱讀器的名稱；沒有就用裡面的文字。純圖示的按鈕一定要有。
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.info.name = Some(name.into());
+        self
+    }
+
+    /// 下拉選單目前的選項。
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.info.value = Some(value.into());
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.info.checked = Some(checked);
+        self
+    }
+
+    /// 分頁列上的分頁。
+    pub fn tab(mut self) -> Self {
+        self.info.role = Role::Tab;
+        self
+    }
+
+    /// 有鍵盤焦點的區塊裡，螢幕閱讀器要讀的是這一項。
+    pub fn current(mut self, current: bool) -> Self {
+        self.info.current = current;
+        self
+    }
+
+    /// 幾個選一個的按鈕。
+    pub fn radio(mut self, checked: bool) -> Self {
+        self.info.role = Role::RadioButton;
+        self.info.checked = Some(checked);
         self
     }
 
@@ -148,11 +204,15 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
         let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, layout.bounds(), &mut self.info);
+        state.pressed |= std::mem::take(&mut self.info.press);
         // 按下之後才停用的（例如「停止」）留著焦點，不然方向鍵不知道從哪裡繼續。
-        if self.enabled || state.focused {
+        if self.tab_stop && (!self.info.disabled || state.focused) {
             operation.focusable(self.selected.then_some(&SELECTED), layout.bounds(), state);
         }
-        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        operation.traverse(&mut |operation| {
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        });
     }
 
     fn update(
@@ -166,38 +226,44 @@ impl Widget<Message, Theme, Renderer> for Focusable<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let focused = tree.state.downcast_ref::<State>().focused;
-        if focused {
-            match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
-                    if !shell.is_event_captured() =>
-                {
-                    if let Some(act) = self.kind.on_key(key, *modifiers) {
-                        // 按著不放只按一次；換選項可以連續換。
-                        if *repeat && act == Act::Click {
-                            shell.capture_event();
-                            return;
-                        }
-                        // 就像滑鼠在元件的正中央。每個事件用自己的 Shell：前一個「已經處理」的標記會讓元件不理下一個。
-                        let cursor = mouse::Cursor::Available(layout.bounds().center());
-                        for event in act.events() {
-                            let mut messages = Vec::new();
-                            let mut own = Shell::new(&mut messages);
-                            let (content, tree) = (self.content.as_widget_mut(), &mut tree.children[0]);
-                            content.update(tree, &event, layout, cursor, renderer, clipboard, &mut own, viewport);
-                            shell.merge(own, std::convert::identity);
-                        }
-                        shell.capture_event();
+        let state = tree.state.downcast_mut::<State>();
+        let focused = state.focused;
+        let mut act = std::mem::take(&mut state.pressed).then_some(match self.kind {
+            Kind::Button | Kind::Check => Act::Click,
+            // 打開的清單螢幕閱讀器讀不到：按下就換成下一個選項。
+            Kind::Choice | Kind::ChoiceInList => Act::Next,
+        });
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. })
+                if focused && !shell.is_event_captured() =>
+            {
+                if let Some(wanted) = self.kind.on_key(key, *modifiers) {
+                    shell.capture_event();
+                    // 按著不放只按一次；換選項可以連續換。
+                    if *repeat && wanted == Act::Click {
                         return;
                     }
+                    act = Some(wanted);
                 }
-                // 改用滑鼠了。
-                Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                    tree.state.downcast_mut::<State>().focused = false;
-                    shell.request_redraw();
-                }
-                _ => {}
             }
+            // 改用滑鼠了。
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if focused => {
+                state.focused = false;
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+        if let Some(act) = act {
+            // 就像滑鼠在元件的正中央。每個事件用自己的 Shell：前一個「已經處理」的標記會讓元件不理下一個。
+            let cursor = mouse::Cursor::Available(layout.bounds().center());
+            for event in act.events() {
+                let mut messages = Vec::new();
+                let mut own = Shell::new(&mut messages);
+                let (content, tree) = (self.content.as_widget_mut(), &mut tree.children[0]);
+                content.update(tree, &event, layout, cursor, renderer, clipboard, &mut own, viewport);
+                shell.merge(own, std::convert::identity);
+            }
+            return;
         }
         // 鍵盤停留時當成滑鼠在上面，純圖示按鈕的說明才會出現（WCAG 1.4.13）。按下與滾輪除外，不然在別的地方
         // 點一下也會按到這裡。
@@ -262,6 +328,18 @@ impl<'a> From<Focusable<'a>> for Element<'a, Message> {
     fn from(widget: Focusable<'a>) -> Self {
         Element::new(widget)
     }
+}
+
+/// 替裡面的輸入框取名稱，給螢幕閱讀器。前面有欄位名稱的不用。
+pub fn named<'a>(name: &str, content: impl Into<Element<'a, Message>>) -> Focusable<'a> {
+    described(content, Info::new(Role::GenericContainer)).name(name)
+}
+
+/// 多行輸入框：iced 的 `text_editor` 不會說自己是輸入框，也不會說內容。
+pub fn multiline<'a>(content: &text_editor::Content, editor: impl Into<Element<'a, Message>>) -> Focusable<'a> {
+    // 內容很長時（封鎖的 IP 清單）不全部交出去；沒有螢幕閱讀器時不用準備。
+    let value = crate::a11y::is_active().then(|| content.text().chars().take(2000).collect());
+    described(editor, Info { value, focusable: true, ..Info::new(Role::MultilineTextInput) })
 }
 
 /// 一組相關的元件：Tab 只停一次，組內用方向鍵移動。

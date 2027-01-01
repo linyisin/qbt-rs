@@ -11,7 +11,7 @@ use iced::{Alignment, Element, Length};
 use crate::app::{Action, App, Message, SEARCH_ID};
 use crate::theme::{self, size, Surface};
 
-use super::focusable::group;
+use super::focusable::{group, named};
 use super::icons::Icon;
 use super::widgets::{icon_button, vline};
 
@@ -71,7 +71,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     );
 
-    container(row![buttons, space().width(Length::Fill), search].align_y(Alignment::Center))
+    container(row![buttons, space().width(Length::Fill), named("篩選 torrent 名稱", search)].align_y(Alignment::Center))
         .height(Length::Fixed(size::TOOLBAR_HEIGHT))
         .padding([0.0, size::SPACE_2])
         .center_y(Length::Fixed(size::TOOLBAR_HEIGHT))

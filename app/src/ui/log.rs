@@ -9,12 +9,13 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, space
 use iced::{Alignment, Element, Length};
 use iced_aw::ContextMenu;
 
+use crate::a11y::tree::Info;
 use crate::app::{App, LogMessage, LogRow, LogTab, Message};
 use crate::log::MsgType;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{described, focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
 use super::widgets::{ellipsize, hline, label, number, small, tip};
@@ -57,7 +58,7 @@ fn tabs(app: &App) -> Element<'_, Message> {
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
         let face = column![face, indicator].width(Length::Shrink);
-        bar = bar.push(focusable(face, Kind::Button).selected(selected).ring_inside());
+        bar = bar.push(focusable(face, Kind::Button).selected(selected).tab().ring_inside());
     }
     group(bar)
         .width(Length::Fill)
@@ -194,7 +195,7 @@ fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> E
     cells = cells.push(cell(text, Length::Fill));
 
     let id = r.id;
-    mouse_area(
+    let row = mouse_area(
         button(cells)
             .width(Length::Fill)
             .height(Length::Fixed(size::ROW_HEIGHT))
@@ -202,6 +203,6 @@ fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> E
             .style(theme::table_row(selected, cursor))
             .on_press(msg(LogMessage::Pressed(id))),
     )
-    .on_right_press(msg(LogMessage::RightPressed(id)))
-    .into()
+    .on_right_press(msg(LogMessage::RightPressed(id)));
+    described(row, Info::row(selected, cursor)).into()
 }

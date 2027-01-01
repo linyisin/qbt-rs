@@ -12,13 +12,14 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length};
 
+use crate::a11y::tree::Info;
 use crate::app::{App, JobStatus, Message, SearchColumn, SearchJob, SearchMessage, SEARCH_QUERY_ID};
 use crate::format;
 use crate::model::StatusGroup;
 use crate::search::category_name;
 use crate::theme::{self, size, IconTone, Surface};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{described, focusable, group, named, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, ellipsize, icon_button, label, note, number, primary_button, secondary_button, small, tip};
 
@@ -68,6 +69,8 @@ fn top_bar(app: &App) -> Element<'_, Message> {
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .width(Length::Fill)
         .style(theme::text_field);
+    let query = named("搜尋 torrent", query);
+    let category_value = selected_category.as_ref().map(ToString::to_string).unwrap_or_default();
     let pick = |w: f32| {
         (w, theme::pick_list as fn(&iced::Theme, iced::widget::pick_list::Status) -> iced::widget::pick_list::Style)
     };
@@ -94,7 +97,8 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                     .style(cs)
                     .menu_style(theme::pick_list_menu),
                     Kind::Choice
-                ),
+                )
+                .name("最近的搜尋"),
                 "最近的搜尋",
                 tooltip::Position::Bottom,
             ),
@@ -107,7 +111,9 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                         .style(cs)
                         .menu_style(theme::pick_list_menu),
                     Kind::Choice
-                ),
+                )
+                .name("分類")
+                .value(category_value),
                 crate::platform::shortcuts("分類（鍵盤：Ctrl+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
@@ -122,7 +128,9 @@ fn top_bar(app: &App) -> Element<'_, Message> {
                     .style(ps)
                     .menu_style(theme::pick_list_menu),
                     Kind::Choice
-                ),
+                )
+                .name("搜尋來源")
+                .value(page.sources.to_string()),
                 crate::platform::shortcuts("搜尋來源（鍵盤：Ctrl+Shift+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
@@ -190,7 +198,7 @@ fn job_tabs(app: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fixed(size::FOCUS_RING))
             .style(theme::tab_indicator(selected));
-        let face = focusable(face, Kind::Button).selected(selected).ring_inside();
+        let face = focusable(face, Kind::Button).selected(selected).tab().ring_inside();
         let tab = column![row![face, close].align_y(Alignment::Center), indicator].width(Length::Shrink);
         tabs = tabs.push(tip(tab, format!("{}：{}", job.pattern, job.status_text()), tooltip::Position::Bottom));
     }
@@ -242,7 +250,8 @@ fn job_view(app: &App) -> Element<'_, Message> {
                     .font(theme::FONT_UI)
                     .style(theme::check),
                 Kind::Check
-            ),
+            )
+            .checked(job.filter.names_only),
             "有些搜尋引擎也會比對說明文字；勾選後只顯示名稱包含每個關鍵字的結果",
             tooltip::Position::Bottom,
         ),
@@ -393,6 +402,7 @@ fn results<'a>(app: &'a App, job: &'a SearchJob, visible: &[usize]) -> Element<'
             .style(theme::sidebar_item(selected))
             .on_press(msg(SearchMessage::SelectResult(index)));
         let row = mouse_area(face).on_double_click(msg(SearchMessage::Download(index)));
+        let row = described(row, Info::row(selected, selected));
         list = list.push(if cut { tip(row, r.name.clone(), tooltip::Position::Bottom) } else { row.into() });
     }
     scrollable(list).height(Length::Fill).style(theme::scrollbar).into()

@@ -94,6 +94,7 @@ Check "magnet links open qbt-rs ($command)" ($command -eq "`"$installed`" -- `"%
 Check 'the program has an icon and a version' ((Get-Item $installed).VersionInfo.FileDescription -eq 'qbt-rs')
 
 Run 'window with sample data' @('--seed', '1', '--screenshot', "$out\windows.png")
+& "$PSScriptRoot/read-window.ps1" $installed
 Check 'screenshot' ((Get-Item "$out\windows.png").Length -gt 0)
 
 # It should end about a second after the screenshot. If it doesn't, show what every thread is doing.

@@ -186,6 +186,8 @@ impl App {
         window::Settings {
             size: self.window_size,
             icon: tray::window_icon(),
+            // 掛上螢幕閱讀器支援之後才顯示（見 a11y.rs）。
+            visible: false,
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
@@ -205,10 +207,14 @@ impl App {
         self.window = Some(id);
         self.refresh_details();
         let opened = open.then(|id| {
-            window::run(id, |_window| {
+            window::run(id, |window| {
                 #[cfg(target_os = "linux")]
-                crate::drop_wayland::start(_window);
-                Message::Noop
+                crate::drop_wayland::start(window);
+                crate::a11y::attach(window);
+            })
+            .then(move |()| {
+                let scale = window::scale_factor(id).map(|scale| Message::A11y(crate::a11y::Event::Scale(scale)));
+                Task::batch([window::set_mode(id, window::Mode::Windowed), scale])
             })
         });
         Task::batch([opened, self.sync_tray()])

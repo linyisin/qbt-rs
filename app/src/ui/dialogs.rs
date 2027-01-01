@@ -23,7 +23,7 @@ use crate::model::{FileColumn, FileSort, StatusGroup, TorrentId};
 use crate::rss::session::relative_name;
 use crate::theme::{self, size, IconTone};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{focusable, group, multiline, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{
     body, ellipsize, file_header_cell, heading, icon_button, label, note, number, primary_button, secondary_button,
@@ -75,7 +75,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
             "新增 tracker",
             column![
                 label("要新增的 tracker（一行一個；用空行分隔層級）"),
-                iced::widget::text_editor(&text.0)
+                multiline(&text.0, iced::widget::text_editor(&text.0)
                     .id(iced::widget::Id::new(DIALOG_INPUT_ID))
                     .placeholder("udp://tracker.example.org:6969/announce")
                     .on_action(Message::AddTrackersText)
@@ -83,7 +83,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
                     .size(size::TEXT_TABLE)
                     .padding([size::SPACE_1, size::SPACE_2])
                     .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
-                    .style(theme::text_area),
+                    .style(theme::text_area)),
                 labeled(
                     "從網址下載 tracker 清單（µTorrent 相容格式）",
                     row![
@@ -128,7 +128,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
             "新增使用者",
             column![
                 label("要新增的使用者（一行一個）"),
-                iced::widget::text_editor(&text.0)
+                multiline(&text.0, iced::widget::text_editor(&text.0)
                     .id(iced::widget::Id::new(DIALOG_INPUT_ID))
                     .placeholder("192.0.2.1:6881")
                     .on_action(Message::AddPeersText)
@@ -136,7 +136,7 @@ pub fn view<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Message> {
                     .size(size::TEXT_TABLE)
                     .padding([size::SPACE_1, size::SPACE_2])
                     .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
-                    .style(theme::text_area),
+                    .style(theme::text_area)),
                 note("格式：IPv4:連接埠，或 [IPv6]:連接埠。"),
             ]
             .spacing(size::SPACE_2)
@@ -451,7 +451,7 @@ pub(super) fn check_box<'a>(
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).enabled(enabled).into()
+    focusable(face, Kind::Check).checked(checked).enabled(enabled).into()
 }
 
 /// 同 `check_box`，文字是自己擁有的（例如加上「（不一致）」）。
@@ -469,7 +469,7 @@ fn check_box_owned(
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).enabled(enabled).into()
+    focusable(face, Kind::Check).checked(checked).enabled(enabled).into()
 }
 
 fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) -> Element<'a, Message> {
@@ -481,7 +481,7 @@ fn check<'a>(caption: &'a str, checked: bool, on_toggle: fn(bool) -> Message) ->
         .font(theme::FONT_UI)
         .spacing(size::SPACE_2)
         .style(theme::check);
-    focusable(face, Kind::Check).into()
+    focusable(face, Kind::Check).checked(checked).into()
 }
 
 // ───────────────────────────── 新增 torrent ─────────────────────────────
@@ -722,7 +722,9 @@ fn file_list<'a>(
                         .size(size::ICON_SMALL)
                         .style(theme::check),
                     Kind::Check,
-                ),
+                )
+                .checked(selected.contains(&index))
+                .name(file.path.as_str()),
                 container(name).width(Length::Fill),
                 container(small_number(format::format_size(Some(file.size), units)))
                     .width(Length::Fixed(FILE_SIZE_WIDTH))
@@ -814,7 +816,7 @@ pub(super) fn segment<'a>(options: Vec<(&'a str, bool, Message)>) -> Element<'a,
                 .padding([0.0, size::SPACE_2])
                 .style(theme::sidebar_item(selected))
                 .on_press(message);
-        line = line.push(focusable(face, Kind::Button).selected(selected));
+        line = line.push(focusable(face, Kind::Button).selected(selected).radio(selected));
     }
     group(line).into()
 }
@@ -874,6 +876,7 @@ where
             .style(theme::text_field)
             .into();
     }
+    let value = selected.to_string();
     let face = iced::widget::pick_list(options, Some(selected), on_select)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
@@ -881,17 +884,18 @@ where
         .width(Length::Fill)
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).into()
+    focusable(face, Kind::Choice).value(value).into()
 }
 
 fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
+    let value = selected.to_string();
     let face = iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
         .font(theme::FONT_UI)
         .text_size(size::TEXT_BODY)
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).into()
+    focusable(face, Kind::Choice).value(value).into()
 }
 
 /// 設定頁的「做種限制」（qBittorrent「選項 → BitTorrent → 做種限制」）。
@@ -1305,7 +1309,7 @@ fn settings<'a>(app: &'a App, form: &'a SettingsForm) -> Element<'a, Message> {
         .padding([0.0, size::SPACE_2])
         .style(theme::sidebar_item(selected))
         .on_press(Message::Settings(SettingsMessage::Page(page)));
-        pages = pages.push(focusable(face, Kind::Button).selected(selected).ring_inside());
+        pages = pages.push(focusable(face, Kind::Button).selected(selected).tab().ring_inside());
     }
     let height = content_height(app, SETTINGS_MAX_HEIGHT);
     let nav = column![group(pages), space().height(Length::Fill), note("Ctrl+Tab 換頁")]
@@ -1638,6 +1642,7 @@ fn downloads_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> 
     if f.excluded_enabled {
         excluded = excluded.on_action(|a| msg(D::ExcludedNames(a)));
     }
+    let excluded = multiline(&f.excluded_names.0, excluded);
 
     column![
         adding,
@@ -1904,7 +1909,7 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         .padding([size::SPACE_1 + 2.0, size::SPACE_2])
         .style(theme::pick_list)
         .menu_style(theme::pick_list_menu);
-        focusable(face, Kind::Choice).into()
+        focusable(face, Kind::Choice).value(f.days.label()).into()
     } else {
         text_input("", f.days.label())
             .font(theme::FONT_UI)
@@ -2061,6 +2066,7 @@ fn ip_filter_section<'a>(app: &'a App, f: &'a crate::app::IpFilterForm) -> Eleme
         .height(Length::Fixed(size::CREATOR_EDITOR_HEIGHT))
         .style(theme::text_area)
         .on_action(|a| Message::Settings(SettingsMessage::IpFilter(F::Banned(a))));
+    let banned = multiline(&f.banned.0, banned);
     let mut col = column![
         section_title("IP 過濾"),
         check_box(
@@ -2262,6 +2268,7 @@ fn bittorrent_page(form: &SettingsForm) -> Col<'_, Message> {
         if auto.enabled {
             list = list.on_action(|a| Message::Settings(SettingsMessage::AutoTrackers(A::List(a))));
         }
+        let list = multiline(&auto.list.0, list);
         let mut url = text_input("https://example.org/trackers.txt", &auto.url)
             .on_submit(Message::DialogSubmit)
             .font(theme::FONT_MONO)

@@ -8,12 +8,13 @@
 use iced::widget::{button, container, row, space, tooltip, Row};
 use iced::{Alignment, Element, Length};
 
+use crate::a11y::tree::{Info, Role};
 use crate::app::{App, Message};
 use crate::format;
 use crate::model::{ConnectionStatus, StatusGroup};
 use crate::theme::{self, size, IconTone, Surface};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{described, focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{small, small_number, tip, vline};
 
@@ -53,11 +54,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ConnectionStatus::Firewalled => (Icon::Warning, StatusGroup::Stalled),
         ConnectionStatus::Disconnected => (Icon::WifiOff, StatusGroup::Error),
     };
-    let connection = tip(
+    let connection_text = format!("連線狀態：{}", s.connection_status.label());
+    let connection = described(
         container(icon(glyph, size::ICON_SMALL, IconTone::Status(status))).padding([0.0, size::SPACE_1]),
-        format!("連線狀態：{}", s.connection_status.label()),
-        tooltip::Position::Top,
-    );
+        Info::new(Role::Status),
+    )
+    .name(connection_text.clone());
+    let connection = tip(connection, connection_text, tooltip::Position::Top);
 
     // 替代速率：圖示＋「開啟／關閉」文字，不只靠顏色。
     let alt = flat(

@@ -256,7 +256,9 @@ fn rule_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
                         .size(size::ICON)
                         .style(theme::check),
                     Kind::Check
-                ),
+                )
+                .checked(rule.enabled)
+                .name(format!("啟用「{}」", rule.name)),
                 tip(face, hint, tooltip::Position::Right),
             ]
             .spacing(size::SPACE_1)
@@ -422,7 +424,8 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
                 .font(theme::FONT_UI)
                 .style(theme::check),
             Kind::Check
-        ),
+        )
+        .checked(rule.smart_filter),
         note("依標題裡的集數（例如 S01E05、2017.01.31）避免重複下載同一集；認不出集數的文章不下載。"),
         small(format!("{last_match}・已下載的集數：{episodes} 集")).style(theme::text_secondary),
         row![secondary_button("清除已下載的集數…", (episodes > 0).then(|| msg(RuleMessage::ClearEpisodes)))],
@@ -442,7 +445,8 @@ fn definition<'a>(editor: &'a RuleEditor) -> Element<'a, Message> {
                     .font(theme::FONT_UI)
                     .style(theme::check),
                 Kind::Check
-            ),
+            )
+            .checked(rule.use_regex),
             must,
             must_not,
             note(pattern_help),
@@ -492,7 +496,8 @@ fn feed_list<'a>(app: &'a App, editor: &'a RuleEditor) -> Element<'a, Message> {
                 .font(theme::FONT_UI)
                 .style(theme::check),
             Kind::Check,
-        );
+        )
+        .checked(on);
         // 鍵盤游標所在的 feed：選取底色（同其他清單的游標列）。
         let item = container(item).width(Length::Fill).padding([2.0, size::SPACE_1]).style(theme::cursor_row(cursor));
         list = list.push(tip(item, format!("{name}\n{url}"), tooltip::Position::Left));
