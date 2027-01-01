@@ -269,6 +269,8 @@ pub struct App {
     pub window: Option<window::Id>,
     /// 正從其他程式拖東西到視窗上（見 drops.rs）。
     drop_hovered: bool,
+    /// 網頁介面的伺服器；丟掉就停止。
+    web: Option<crate::web::Server>,
     /// 螢幕的縮放比例：無障礙樹的座標要換算成實際的像素。
     window_scale: f32,
     /// 鍵盤焦點在按鈕之類的元件上（不是側欄、列表、詳細面板）。見 focus.rs。
@@ -431,6 +433,7 @@ impl App {
             startup_select: options.select,
             window: None,
             drop_hovered: false,
+            web: None,
             window_scale: 1.0,
             widget_focus: false,
             dialog_was_open: false,
@@ -633,6 +636,9 @@ impl App {
             tasks.push(app.update(Message::AddLoadFiles));
         }
         tasks.push(app.next_queued_add());
+        if let Some(port) = options.webui {
+            tasks.push(app.start_web(port));
+        }
         if startup_menu.is_some() {
             tasks.push(Task::perform(async { tokio::time::sleep(Duration::from_millis(800)).await }, |_| {
                 Message::Rss(RssMessage::OpenContextMenu)
@@ -836,6 +842,7 @@ impl App {
             self.ticks(),
             keyboard::listen().map(Message::Keyboard),
             crate::a11y::subscription().map(Message::A11y),
+            crate::web::subscription().map(Message::Web),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
             window::close_requests().map(Message::WindowCloseRequested),
@@ -1498,6 +1505,19 @@ impl App {
                 self.widget_focus |= !target.press;
                 return self.describe(Some(target));
             }
+            Message::Web(crate::web::Event::Shutdown) => return self.exit(),
+            Message::WebStarted(result) => match result.take() {
+                Some(Ok(server)) => {
+                    let address = server.address;
+                    crate::log::log_msg(format!("網頁介面：http://{address}"), crate::log::MsgType::Normal);
+                    self.web = Some(server);
+                }
+                Some(Err(why)) => {
+                    crate::log::log_msg(why.clone(), crate::log::MsgType::Critical);
+                    self.notice = Some(why);
+                }
+                None => {}
+            },
             Message::WidgetFocus(focused) => self.widget_focus = focused,
             // 照焦點不在元件上時的方式處理，例如移動列表的選取。
             Message::NotInGroup { key, focused } => {

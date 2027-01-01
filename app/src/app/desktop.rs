@@ -181,6 +181,22 @@ impl App {
         iced::exit()
     }
 
+    /// 開啟網頁介面，只聽這台電腦。密碼是隨機的，寫在 stderr（同 qbittorrent-nox 第一次啟動）。
+    pub(super) fn start_web(&self, port: u16) -> Task<Message> {
+        let Some(password) = crate::web::random_text(12) else { return Task::none() };
+        let Some(secret) = crate::password::generate(&password) else { return Task::none() };
+        eprintln!("網頁介面：http://127.0.0.1:{port}　帳號 admin　這次執行的密碼 {password}");
+        let settings = crate::web::Settings {
+            address: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            username: "admin".into(),
+            password: secret,
+            api_key: None,
+            domains: Vec::new(),
+        };
+        let backend = std::sync::Arc::clone(&self.backend);
+        Task::perform(crate::web::start(settings, backend), |result| Message::WebStarted(WebStarted::new(result)))
+    }
+
     /// 主視窗的設定。關閉鈕由 App 處理（可能只是縮到通知區域）。
     pub(super) fn window_settings(&self) -> window::Settings {
         window::Settings {

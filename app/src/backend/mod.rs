@@ -539,6 +539,20 @@ pub struct AddRequest {
     pub merge_trackers: MergeTrackers,
 }
 
+/// 新增時順便設定的其他項目（qBittorrent `AddTorrentParams` 的其餘欄位；介面上沒有，WebUI API 有）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddExtras {
+    /// 顯示的名稱；`None` 用 torrent 自己的。
+    pub name: Option<String>,
+    pub sequential: bool,
+    pub first_last_piece: bool,
+    /// 強制開始。
+    pub forced: bool,
+    /// bytes/s；0 是不限。
+    pub download_limit: u64,
+    pub upload_limit: u64,
+}
+
 /// torrent 的內容配置（qBittorrent `TorrentContentLayout`）：檔案要不要放在自己的資料夾裡。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContentLayout {
@@ -738,6 +752,7 @@ pub enum Command {
     QueueDown(Vec<TorrentId>),
     QueueBottom(Vec<TorrentId>),
     Add(AddRequest),
+    AddWith(AddRequest, AddExtras),
     RemoveCategory(String),
     /// 只建立標籤，不套用到 torrent（側欄標籤選單的「新增標籤…」）。
     CreateTag(String),
@@ -958,6 +973,21 @@ pub trait TorrentBackend: Send + Sync {
     /// 取得 `since` 之後有變動的資料。`since` 為 0 時回傳全部 torrent。
     fn poll(&self, since: Revision) -> Delta;
 
+    /// 同 `poll`，但不取走 `errors` 與 `duplicates`：那是給桌面介面的，網頁介面也會讀，不能搶走。
+    fn peek(&self, since: Revision) -> Delta {
+        Delta { errors: Vec::new(), duplicates: Vec::new(), ..self.poll(since) }
+    }
+
+    /// 每個分塊是否已完成（`details` 的是降採樣過的）；沒有 metadata 是空的。
+    fn pieces(&self, id: &TorrentId) -> Vec<bool> {
+        self.details(id).map(|d| d.pieces).unwrap_or_default()
+    }
+
+    /// .torrent 檔的內容與建議的檔名。
+    fn torrent_file(&self, _id: &TorrentId) -> Result<(String, Vec<u8>), BackendError> {
+        Err(BackendError::unsupported("匯出 .torrent 檔"))
+    }
+
     /// 「一般」分頁的補充資料。
     fn details(&self, id: &TorrentId) -> Option<TorrentDetails>;
 
@@ -1087,6 +1117,11 @@ pub trait TorrentBackend: Send + Sync {
 
     /// 執行指令。
     fn execute(&self, command: Command) -> Result<(), BackendError>;
+}
+
+/// 可以當分類名稱（qBittorrent `Session::isValidCategoryName`）；`/` 表示子分類。
+pub fn valid_category_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('\\') && !name.starts_with('/') && !name.ends_with('/') && !name.contains("//")
 }
 
 /// 能當檔名的名稱（qBittorrent `Utils::Fs::toValidFileName`，pad 是「_」）：連續的保留字元換成一個

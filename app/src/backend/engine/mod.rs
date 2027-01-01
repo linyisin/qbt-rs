@@ -51,10 +51,11 @@ use super::queue::{self, QueueEntry, QueueMove, QueueSettings};
 use super::rate::Rates;
 use super::store::{MetadataStore, TimesRow, TorrentMeta};
 use super::{
-    valid_file_name, AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command, ConnectionLimits,
-    ConnectionSettings, Delta, DiskStatistics, DoneFuture, DownloadSettings, EncryptionMode, IpFilterSettings,
-    MergeTrackers, PeerProtocol, PreviewFile, PreviewFuture, ProxyKind, ProxySettings, Revision, ScheduleDays,
-    SpeedSchedule, SpeedSettings, Statistics, TorrentBackend, TorrentFileDelete, TorrentPreview, UploadSlots,
+    valid_file_name, AddExtras, AddRequest, AddSource, AutoTrackers, BackendError, Capabilities, Command,
+    ConnectionLimits, ConnectionSettings, Delta, DiskStatistics, DoneFuture, DownloadSettings, EncryptionMode,
+    IpFilterSettings, MergeTrackers, PeerProtocol, PreviewFile, PreviewFuture, ProxyKind, ProxySettings, Revision,
+    ScheduleDays, SpeedSchedule, SpeedSettings, Statistics, TorrentBackend, TorrentFileDelete, TorrentPreview,
+    UploadSlots,
 };
 use crate::format::MAX_ETA_SECS;
 use crate::model::share_limits::{self, Limit, ShareLimitAction, ShareLimits, ShareLimitsMode, ShareStatus};
@@ -231,6 +232,7 @@ impl LibrqbitBackend {
             settings_changed: false,
             clock: 0.0,
             revision: 0,
+            polled: 0,
             labels_revision: 0,
             errors,
             last_tick: None,
@@ -341,7 +343,7 @@ impl LibrqbitBackend {
                         task.spawn_tracker_list_updater();
                         task.apply_ip_filter();
                         for request in pending {
-                            if let Err(error) = task.add(request) {
+                            if let Err(error) = task.add(request.0, request.1) {
                                 task.lock().push_error(error);
                             }
                         }
@@ -411,6 +413,8 @@ impl TorrentBackend for LibrqbitBackend {
         !engine.session.has_changed_torrents()
             && self.shared.touched.lock().is_ok_and(|touched| touched.is_empty())
             && state.is_quiet(Instant::now())
+            // 網頁介面讀過（`peek`）、桌面還沒有的。
+            && state.polled == state.revision
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -430,6 +434,35 @@ impl TorrentBackend for LibrqbitBackend {
     }
 
     fn poll(&self, since: Revision) -> Delta {
+        let delta = self.peek(since);
+        let mut state = self.shared.lock();
+        let (errors, duplicates) = (std::mem::take(&mut state.errors), std::mem::take(&mut state.duplicates));
+        state.polled = delta.revision;
+        Delta { errors, duplicates, ..delta }
+    }
+
+    fn pieces(&self, id: &TorrentId) -> Vec<bool> {
+        let Ok((engine, handle)) = self.handle(id) else { return Vec::new() };
+        match engine.api.api_dump_haves(TorrentIdOrHash::Hash(handle.info_hash())) {
+            Ok((bits, len)) => bits.iter().by_vals().take(len as usize).collect(),
+            // 還在檢查：不知道有哪些，當作都沒有。還沒有 metadata 的才是空的。
+            Err(_) => {
+                handle.with_metadata(|m| vec![false; m.info.lengths().total_pieces() as usize]).unwrap_or_default()
+            }
+        }
+    }
+
+    fn torrent_file(&self, id: &TorrentId) -> Result<(String, Vec<u8>), BackendError> {
+        let (_, handle) = self.handle(id)?;
+        let name = handle.name().unwrap_or_else(|| handle.info_hash().as_string());
+        let bytes = handle.export_torrent_bytes().map_err(|e| {
+            BackendError::new("無法匯出這個 torrent", "還沒有 metadata 的磁力連結要等收到之後才能匯出")
+                .with_detail(format!("{e:#}"))
+        })?;
+        Ok((format!("{}.torrent", crate::backend::valid_file_name(&name)), bytes.to_vec()))
+    }
+
+    fn peek(&self, since: Revision) -> Delta {
         let mut state = self.shared.lock();
         if let Some(engine) = self.shared.engine.get() {
             self.refresh(engine, &mut state);
@@ -448,8 +481,8 @@ impl TorrentBackend for LibrqbitBackend {
             },
             session: self.session_stats(&state),
             labels_changed: state.labels_revision > since,
-            errors: std::mem::take(&mut state.errors),
-            duplicates: std::mem::take(&mut state.duplicates),
+            errors: Vec::new(),
+            duplicates: Vec::new(),
         }
     }
 

@@ -32,6 +32,7 @@ mod tray;
 mod ui;
 mod ui_state;
 mod watch;
+mod web;
 
 use std::path::PathBuf;
 
@@ -55,6 +56,7 @@ const USAGE: &str = "\
   --no-upnp               不用 UPnP 自動在路由器上轉送連接埠
   --no-dht                關閉 DHT（不靠 tracker 尋找使用者的網路）
   --no-lsd                關閉區域網路的使用者探索（LSD）
+  --webui <連接埠>        （開發中）在 127.0.0.1 開啟 WebUI API，密碼是臨時的，寫在 stderr
   --no-tray               不在通知區域（系統匣）顯示圖示；關閉視窗就結束程式
   --mock-count <數量>     假資料的 torrent 數量（會改用 mock）
   --seed <數字>           假資料的亂數種子（會改用 mock）
@@ -122,6 +124,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "librqbit" => BackendChoice::Librqbit(engine_config(&options)),
                     other => return Err(format!("不認得後端「{other}」，請改用 librqbit 或 mock")),
                 };
+            }
+            "--webui" => {
+                let raw = value()?;
+                let port = raw.parse().map_err(|_| format!("「{raw}」不是正確的連接埠，請用 1 到 65535 的數字"))?;
+                options.webui = Some(port);
             }
             "--download-dir" | "--data-dir" | "--port" => {
                 let raw = value()?;

@@ -105,6 +105,8 @@ pub struct Options {
     pub tray: bool,
     /// 除錯用：啟動時顯示的分頁。
     pub page: Page,
+    /// 這次執行在 127.0.0.1 的這個連接埠開啟網頁介面，用臨時的密碼（寫在 stderr）。
+    pub webui: Option<u16>,
 }
 
 /// 要用的後端。
@@ -160,6 +162,7 @@ impl Default for Options {
             settings_page: SettingsPage::Behavior,
             tray: false,
             page: Page::Transfers,
+            webui: None,
         }
     }
 }
