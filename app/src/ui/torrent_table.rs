@@ -21,7 +21,7 @@ use crate::app::{App, ColumnState, Message, TABLE_BODY_ID, TABLE_HEADER_ID};
 use crate::model::{Align, Column, StatusGroup, TorrentSnapshot};
 use crate::theme::{self, size, IconTone, Surface};
 
-use super::focusable::{focusable, group, Kind};
+use super::focusable::{focusable, group, quiet, Kind};
 use super::icons::{icon, Icon};
 use super::torrent_rows::{Look, Shared, TorrentRows};
 use super::widgets::{ellipsize, hline, label, number, small, tip, vline};
@@ -170,7 +170,7 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
         }
         list = list.push(check);
     }
-    container(
+    let menu = container(
         scrollable(list)
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
@@ -179,8 +179,8 @@ fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
     )
     .width(Length::Fixed(size::MENU_WIDTH))
     .max_height(420.0)
-    .style(theme::elevated)
-    .into()
+    .style(theme::elevated);
+    quiet(menu).into()
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────

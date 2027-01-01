@@ -28,6 +28,7 @@ use crate::app::{
 use crate::format::UnitSystem;
 use crate::theme::{self, size, IconTone};
 
+use super::focusable::quiet;
 use super::icons::{icon, Icon};
 use super::widgets::{hline, label, small, text_width};
 
@@ -727,7 +728,7 @@ pub fn context_panel(app: &App) -> Element<'_, Message> {
 }
 
 pub fn context_panel_for(app: &App, menu: MenuId) -> Element<'_, Message> {
-    panel(&entries(app, menu), None, None, false)
+    quiet(panel(&entries(app, menu), None, None, false)).into()
 }
 
 /// 側欄裡選取的分類那一列的位置（側欄沒有記錄捲動位置，假設沒有捲動），照 `ui::root` 與

@@ -272,13 +272,20 @@ pub fn group<'a>(content: impl Into<Element<'a, Message>>) -> container::Contain
 /// 主畫面。上面蓋著選單或對話框時（`covered`）不收鍵盤，不然底下有焦點的按鈕會先收走 Enter。
 /// `on_press`：按下滑鼠時通知一聲。
 pub fn shield<'a>(content: impl Into<Element<'a, Message>>, covered: bool, on_press: Option<Message>) -> Shield<'a> {
-    Shield { content: content.into(), covered, on_press }
+    Shield { content: content.into(), covered, on_press, quiet: false }
+}
+
+/// 交給 `iced_aw::ContextMenu` 的選單一定要包上這個：選單開著時，它用底下那個元件的排版走訪選單裡的元件，
+/// 排版對不上就會當掉。不讓任何 operation 走進去。
+pub fn quiet<'a>(content: impl Into<Element<'a, Message>>) -> Shield<'a> {
+    Shield { content: content.into(), covered: false, on_press: None, quiet: true }
 }
 
 pub struct Shield<'a> {
     content: Element<'a, Message>,
     covered: bool,
     on_press: Option<Message>,
+    quiet: bool,
 }
 
 impl Widget<Message, Theme, Renderer> for Shield<'_> {
@@ -307,7 +314,9 @@ impl Widget<Message, Theme, Renderer> for Shield<'_> {
     }
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+        if !self.quiet {
+            self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+        }
     }
 
     fn update(
