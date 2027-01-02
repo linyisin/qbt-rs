@@ -819,6 +819,20 @@ async fn folders_can_be_listed() {
     assert_eq!(status(site.get("app/getDirectoryContent?dirPath=x")).await, 400);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_excluded_name_does_not_block_other_settings() {
+    let backend = mock(1);
+    let site = Site::signed_in(backend.clone()).await;
+    let bad = json!({ "excluded_file_names": "[abc", "add_stopped_enabled": true }).to_string();
+    site.fails("app/setPreferences", &[("json", &bad)], 400).await;
+    assert!(!backend.download_settings().unwrap().add_stopped);
+    let mut old = backend.download_settings().unwrap();
+    old.excluded_names = vec!["[abc".into()];
+    backend.execute(Command::SetDownloadSettings(old)).unwrap();
+    site.run("app/setPreferences", &[("json", r#"{"add_stopped_enabled":true}"#)]).await;
+    assert!(backend.download_settings().unwrap().add_stopped);
+}
+
 /// 存著的密碼不給出來，換了伺服器也不會被寄到新的那一台。
 #[tokio::test(flavor = "multi_thread")]
 async fn stored_passwords_stay_here() {

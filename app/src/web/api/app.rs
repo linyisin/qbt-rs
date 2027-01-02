@@ -444,6 +444,8 @@ pub fn set_preferences(call: &Call) -> Answer {
         if let Some(bad) = d
             .excluded_names
             .iter()
+            // 以前就存著的不擋：不然別的設定也不能改。
+            .filter(|w| !old.excluded_names.contains(w))
             .find(|w| regex::RegexBuilder::new(&crate::rss::rule::wildcard_to_regex(w)).build().is_err())
         {
             return Err(ApiError::bad_params(format!("排除的檔名「{bad}」不是正確的萬用字元樣式")));
