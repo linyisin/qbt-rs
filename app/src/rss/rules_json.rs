@@ -14,11 +14,11 @@ use super::parser::parse_date;
 use super::rule::Rule;
 
 /// RFC 2822 日期（同 Qt::RFC2822Date）。
-fn rfc2822(ms: i64) -> String {
+pub fn rfc2822(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|d| d.to_rfc2822()).unwrap_or_default()
 }
 
-fn rule_to_json(rule: &Rule) -> Value {
+pub fn rule_to_json(rule: &Rule) -> Value {
     let stopped = match rule.add_stopped {
         Some(v) => Value::Bool(v),
         None => Value::Null,
@@ -74,7 +74,7 @@ fn optional_bool(value: Option<&Value>) -> Option<bool> {
     value.and_then(Value::as_bool)
 }
 
-fn rule_from_json(name: &str, obj: &Map<String, Value>) -> Rule {
+pub fn rule_from_json(name: &str, obj: &Map<String, Value>) -> Rule {
     let text = |key: &str| obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let int =
         |key: &str| obj.get(key).and_then(Value::as_i64).unwrap_or(0).clamp(i32::MIN.into(), i32::MAX.into()) as i32;

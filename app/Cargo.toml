@@ -58,6 +58,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
 form_urlencoded = "1"
+percent-encoding = "2"
 # multipart/form-data（上傳 .torrent 檔）。
 multer = "3"
 

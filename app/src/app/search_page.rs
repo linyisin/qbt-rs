@@ -98,6 +98,16 @@ pub struct SearchJob {
 }
 
 impl SearchJob {
+    /// 停止搜尋；已經找到的留著。
+    pub fn stop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+        if self.status == JobStatus::Running {
+            self.status = JobStatus::Aborted;
+        }
+    }
+
     /// 篩選與排序後要顯示的結果（索引）。
     pub fn visible(&self) -> Vec<usize> {
         let words: Vec<String> = {
@@ -377,6 +387,61 @@ impl App {
         self.open_dialog(dialog)
     }
 
+    /// 開一個新的搜尋，回傳它的編號。桌面與網頁共用，所以不切換分頁。
+    pub(crate) fn start_search(
+        &mut self,
+        pattern: String,
+        category: String,
+        sources: &[String],
+    ) -> Result<(u64, Task<Message>), String> {
+        self.search_engine.readiness()?;
+        if sources.is_empty() {
+            return Err("沒有啟用的搜尋來源，請按「搜尋來源…」加入或啟用".into());
+        }
+        // 同 qBittorrent `updateHistory`：新的關鍵字放到最後，超過長度丟掉最舊的。
+        if self.search_settings.history_length > 0 {
+            storage::add_to_history(&mut self.search_history, &pattern, self.search_settings.history_length);
+            if let Some(dir) = &self.search_data_dir {
+                if let Err(e) = storage::save_history(dir, &self.search_history) {
+                    eprintln!("無法儲存搜尋紀錄：{e}");
+                }
+            }
+        }
+        let category = if category.is_empty() { "all".into() } else { category };
+        let id = self.search_page.next_id;
+        self.search_page.next_id += 1;
+        let (task, handle) = Task::run(self.search_engine.search(sources, category, pattern.clone()), move |e| {
+            Message::Search(SearchMessage::Event(id, e))
+        })
+        .abortable();
+        self.search_page.jobs.push(SearchJob {
+            id,
+            pattern,
+            results: Vec::new(),
+            status: JobStatus::Running,
+            selected: None,
+            filter: JobFilter::default(),
+            sort: (SearchColumn::Seeders, true),
+            handle: Some(handle.abort_on_drop()),
+        });
+        self.save_search_session();
+        Ok((id, task))
+    }
+
+    /// 關掉第 `index` 個搜尋（還在搜的會停止）。
+    pub(crate) fn close_search(&mut self, index: usize) {
+        if index >= self.search_page.jobs.len() {
+            return;
+        }
+        self.search_page.jobs.remove(index); // 丟掉 handle 就會停止搜尋
+                                             // 關掉的在前面：還是看同一個。
+        if index < self.search_page.active {
+            self.search_page.active -= 1;
+        }
+        self.search_page.active = self.search_page.active.min(self.search_page.jobs.len().saturating_sub(1));
+        self.save_search_session();
+    }
+
     pub(super) fn update_search(&mut self, message: SearchMessage) -> Task<Message> {
         match message {
             SearchMessage::QueryChanged(text) => self.search_page.query = text,
@@ -395,55 +460,20 @@ impl App {
                     self.notice = Some("請先輸入要搜尋的關鍵字".into());
                     return Task::none();
                 }
-                if let Err(reason) = self.search_engine.readiness() {
-                    self.notice = Some(reason);
-                    return Task::none();
-                }
+                let category = self.search_page.category.clone();
                 let sources = self.selected_sources();
-                if sources.is_empty() {
-                    self.notice = Some("沒有啟用的搜尋來源，請按「搜尋來源…」加入或啟用".into());
-                    return Task::none();
-                }
-                // 同 qBittorrent `updateHistory`：新的關鍵字放到最後，超過長度丟掉最舊的。
-                if self.search_settings.history_length > 0 {
-                    storage::add_to_history(&mut self.search_history, &pattern, self.search_settings.history_length);
-                    if let Some(dir) = &self.search_data_dir {
-                        if let Err(e) = storage::save_history(dir, &self.search_history) {
-                            eprintln!("無法儲存搜尋紀錄：{e}");
-                        }
+                match self.start_search(pattern, category, &sources) {
+                    Ok((_, task)) => {
+                        self.search_page.active = self.search_page.jobs.len() - 1;
+                        self.save_search_session();
+                        return task;
                     }
+                    Err(reason) => self.notice = Some(reason),
                 }
-                let category =
-                    if self.search_page.category.is_empty() { "all".into() } else { self.search_page.category.clone() };
-                let id = self.search_page.next_id;
-                self.search_page.next_id += 1;
-                let (task, handle) =
-                    Task::run(self.search_engine.search(&sources, category, pattern.clone()), move |e| {
-                        Message::Search(SearchMessage::Event(id, e))
-                    })
-                    .abortable();
-                self.search_page.jobs.push(SearchJob {
-                    id,
-                    pattern,
-                    results: Vec::new(),
-                    status: JobStatus::Running,
-                    selected: None,
-                    filter: JobFilter::default(),
-                    sort: (SearchColumn::Seeders, true),
-                    handle: Some(handle.abort_on_drop()),
-                });
-                self.search_page.active = self.search_page.jobs.len() - 1;
-                self.save_search_session();
-                return task;
             }
             SearchMessage::Stop => {
                 if let Some(job) = self.search_page.current_mut() {
-                    if let Some(handle) = job.handle.take() {
-                        handle.abort();
-                    }
-                    if job.status == JobStatus::Running {
-                        job.status = JobStatus::Aborted;
-                    }
+                    job.stop();
                 }
             }
             SearchMessage::Event(id, event) => {
@@ -470,16 +500,7 @@ impl App {
                     self.save_search_session();
                 }
             }
-            SearchMessage::CloseTab(index) => {
-                if index < self.search_page.jobs.len() {
-                    self.search_page.jobs.remove(index); // 丟掉 handle 就會停止搜尋
-                    let len = self.search_page.jobs.len();
-                    if self.search_page.active >= len {
-                        self.search_page.active = len.saturating_sub(1);
-                    }
-                    self.save_search_session();
-                }
-            }
+            SearchMessage::CloseTab(index) => self.close_search(index),
             SearchMessage::History(pattern) => self.search_page.query = pattern,
             SearchMessage::CycleCategory(forward) => {
                 let list = self.search_categories();
@@ -768,7 +789,7 @@ impl App {
     }
 
     /// 設定對話框按下完成：套用搜尋設定。
-    pub(super) fn apply_search_settings(&mut self, settings: SearchSettings) -> Result<(), BackendError> {
+    pub(crate) fn apply_search_settings(&mut self, settings: SearchSettings) -> Result<(), BackendError> {
         let changed_tabs = settings.store_tabs != self.search_settings.store_tabs;
         self.search_settings = settings;
         let excess = self.search_history.len().saturating_sub(self.search_settings.history_length);

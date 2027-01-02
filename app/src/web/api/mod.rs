@@ -4,7 +4,10 @@
 // 路徑、參數與狀態碼對照 qBittorrent（commit d9aae7f）src/webui/。做了什麼、沒做什麼見 docs/web-api.md。
 
 mod app;
+pub mod creator;
 mod log;
+mod rss;
+mod search;
 mod torrents;
 mod transfer;
 
@@ -234,6 +237,7 @@ pub static ACTIONS: &[Action] = &[
     read("app/preferences", app::preferences),
     write("app/setPreferences", app::set_preferences),
     write("app/shutdown", app::shutdown),
+    read("app/getDirectoryContent", app::directory_content),
     read("log/main", log::main),
     read("log/peers", log::peers),
     read("sync/maindata", torrents::maindata),
@@ -285,6 +289,8 @@ pub static ACTIONS: &[Action] = &[
     write("torrents/toggleSequentialDownload", torrents::toggle_sequential),
     write("torrents/toggleFirstLastPiecePrio", torrents::toggle_first_last),
     write("torrents/setSuperSeeding", torrents::set_super_seeding),
+    // qbt-rs 才有的。
+    write("torrents/setPeerDiscovery", torrents::set_peer_discovery),
     write("torrents/topPrio", torrents::queue_top),
     write("torrents/increasePrio", torrents::queue_up),
     write("torrents/decreasePrio", torrents::queue_down),
@@ -300,6 +306,40 @@ pub static ACTIONS: &[Action] = &[
     write("transfer/setSpeedLimitsMode", transfer::set_mode),
     write("transfer/toggleSpeedLimitsMode", transfer::toggle_mode),
     write("transfer/banPeers", transfer::ban_peers),
+    read("rss/items", rss::items),
+    write("rss/addFolder", rss::add_folder),
+    write("rss/addFeed", rss::add_feed),
+    write("rss/setFeedURL", rss::set_feed_url),
+    write("rss/setFeedRefreshInterval", rss::set_feed_interval),
+    write("rss/removeItem", rss::remove_item),
+    write("rss/moveItem", rss::move_item),
+    write("rss/markAsRead", rss::mark_read),
+    write("rss/refreshItem", rss::refresh),
+    read("rss/rules", rss::rules),
+    write("rss/setRule", rss::set_rule),
+    write("rss/renameRule", rss::rename_rule),
+    write("rss/cloneRule", rss::clone_rule),
+    write("rss/removeRule", rss::remove_rule),
+    read("rss/exportRules", rss::export),
+    write("rss/importRules", rss::import),
+    read("rss/matchingArticles", rss::matching_articles),
+    write("search/start", search::start),
+    write("search/stop", search::stop),
+    read("search/status", search::status),
+    read("search/results", search::results),
+    write("search/delete", search::delete),
+    write("search/downloadTorrent", search::download),
+    read("search/plugins", search::plugins),
+    write("search/enablePlugin", search::enable),
+    write("search/installPlugin", search::install),
+    write("search/uninstallPlugin", search::uninstall),
+    // qbt-rs 才有的。
+    write("search/addTorznab", search::add_torznab),
+    write("search/testPlugin", search::test),
+    write("torrentcreator/addTask", creator::add),
+    read("torrentcreator/status", creator::status),
+    read("torrentcreator/torrentFile", creator::file),
+    write("torrentcreator/deleteTask", creator::delete),
 ];
 
 /// 沒有內容的成功。

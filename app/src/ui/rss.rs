@@ -21,9 +21,9 @@ use crate::a11y::tree::Info;
 use crate::app::{App, Message, Page, RssMessage, RssSelection, RSS_ARTICLE_LIST_ID, RSS_FEED_LIST_ID};
 use crate::format::format_timestamp;
 use crate::model::StatusGroup;
-use crate::rss::html;
 use crate::rss::session::{relative_name, Node};
 use crate::theme::{self, size, IconTone, Surface};
+use qbt_core::html;
 
 use super::context_area::context_area;
 use super::drag_list::{drag_list, Rows};

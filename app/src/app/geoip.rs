@@ -52,7 +52,7 @@ impl App {
     }
 
     /// 設定對話框送出：「解析 peer 的國家」有改就存起來。
-    pub(super) fn apply_resolve_countries(&mut self, enabled: bool) -> Result<(), BackendError> {
+    pub(crate) fn apply_resolve_countries(&mut self, enabled: bool) -> Result<(), BackendError> {
         if enabled == self.resolve_countries {
             return Ok(());
         }

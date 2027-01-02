@@ -9,18 +9,24 @@
 //
 // 和 qBittorrent 不同：
 //   - 只有 qbt-rs 有的設定；不認得的名稱不理會。
-//   - 不給密碼（proxy、電子郵件）。
+//   - 不給密碼（proxy、電子郵件），只說有沒有設定（`…_password_set`）；可以換新的。換伺服器或改成不加密時，沒有一起
+//     給新的密碼就清掉：不然拿到網頁密碼的人可以把存著的密碼寄到他的伺服器。
 //   - 「加入時、完成時執行的外部程式」與網頁介面自己的設定只能看，不能從這裡改：不讓拿到
 //     網頁密碼的人直接在這台電腦上執行程式。
 
 use chrono::Timelike;
+use iced::Task;
+use qbt_core::web_api;
 use serde_json::{json, Value};
 
 use super::super::serialize::{self, object, Object};
 use super::{done, Answer, ApiError, Call, Reply};
+use crate::app::App;
 use crate::backend::*;
+use crate::mail::{MailSettings, SmtpEncryption};
 use crate::model::share_limits::{Limit, ShareLimitAction, ShareLimitsMode};
 use crate::model::speed_schedule::ScheduleDays;
+use crate::search::storage::MAX_HISTORY_LENGTH;
 
 pub fn version(_: &Call) -> Answer {
     Ok(Reply::Text(super::QBITTORRENT_VERSION.into()))
@@ -116,6 +122,17 @@ pub fn preferences(call: &Call) -> Answer {
             "announce_to_all_trackers": d.announce_all_trackers,
             "announce_to_all_tiers": d.announce_all_tiers,
             "torrent_file_size_limit": d.torrent_file_size_limit(),
+            "mail_notification_enabled": d.mail.enabled,
+            "mail_notification_sender": d.mail.sender,
+            "mail_notification_email": d.mail.recipients,
+            "mail_notification_smtp": d.mail.server,
+            "mail_notification_encryption_type": mail_encryption(d.mail.encryption),
+            "mail_notification_auth_enabled": d.mail.auth,
+            "mail_notification_username": d.mail.username,
+            "mail_notification_password_set": !d.mail.password.is_empty(),
+            // 名稱與格式和 qBittorrent 的 `scan_dirs` 不同：它沒有子資料夾與分類。
+            "watched_folders": serde_json::from_str::<Value>(&crate::watch::to_json(&d.watched_folders))
+                .unwrap_or_default(),
         })));
     }
     if let Some(s) = b.speed_settings() {
@@ -143,6 +160,17 @@ pub fn preferences(call: &Call) -> Answer {
             "lsd": c.lsd,
             "anonymous_mode": c.anonymous,
             "max_active_checking_torrents": c.max_checking,
+            "proxy_type": proxy_type(c.proxy.kind),
+            "proxy_ip": c.proxy.host,
+            "proxy_port": c.proxy.port,
+            "proxy_auth_enabled": c.proxy.auth,
+            "proxy_username": c.proxy.username,
+            "proxy_password_set": !c.proxy.password.is_empty(),
+            "proxy_hostname_lookup": c.proxy.hostname_lookup,
+            "proxy_bittorrent": c.proxy.bittorrent,
+            "proxy_peer_connections": c.proxy.peers,
+            "proxy_rss": c.proxy.rss,
+            "proxy_misc": c.proxy.general,
         })));
     }
     if let Some(q) = b.queue_settings() {
@@ -191,7 +219,115 @@ pub fn preferences(call: &Call) -> Answer {
     if let Some(e) = b.encryption() {
         all.insert("encryption".into(), EncryptionMode::ALL.iter().position(|m| *m == e).unwrap_or(0).into());
     }
+    // 桌面程式沒有回應時，其他的還是給。
+    if let Ok(more) = call.on_desktop(|app| (desktop_preferences(app), Task::none())) {
+        all.extend(more);
+    }
     Ok(Reply::Json(all.into()))
+}
+
+/// 由桌面程式保管的設定。
+fn desktop_preferences(app: &App) -> Object {
+    let (rss, search) = (&app.rss.settings, &app.search_settings);
+    object(json!({
+        "rss_processing_enabled": rss.processing_enabled,
+        "rss_refresh_interval": rss.refresh_interval_min,
+        "rss_fetch_delay": rss.fetch_delay_secs,
+        "rss_max_articles_per_feed": rss.max_articles,
+        "rss_auto_downloading_enabled": rss.auto_download,
+        "rss_download_repack_proper_episodes": rss.download_repacks,
+        "rss_smart_episode_filters": rss.smart_filters.join("\n"),
+        "resolve_peer_countries": app.resolve_countries,
+        "search_history_length": search.history_length,
+        "search_store_tabs": search.store_tabs,
+        "search_store_results": search.store_results,
+    }))
+}
+
+/// 改 `desktop_preferences` 裡的；沒有給的不變。
+fn set_desktop_preferences(app: &mut App, c: &Changes) -> Result<(), BackendError> {
+    let whole = |name: &str, old: u32, least: u32| match c.number(name) {
+        None => Ok(old),
+        Some(value) => u32::try_from(value)
+            .ok()
+            .filter(|v| *v >= least)
+            .ok_or_else(|| BackendError::new(format!("{name} 的值不正確"), format!("請輸入 {least} 以上的整數"))),
+    };
+    let mut rss = app.rss.settings.clone();
+    let mut search = app.search_settings.clone();
+    rss.refresh_interval_min = whole("rss_refresh_interval", rss.refresh_interval_min, 1)?;
+    rss.fetch_delay_secs = whole("rss_fetch_delay", rss.fetch_delay_secs, 0)?;
+    rss.max_articles = whole("rss_max_articles_per_feed", rss.max_articles, 0)?;
+    search.history_length = whole("search_history_length", search.history_length as u32, 0)? as usize;
+    if search.history_length > MAX_HISTORY_LENGTH {
+        return Err(BackendError::new("搜尋紀錄的筆數太多", format!("請輸入 0 到 {MAX_HISTORY_LENGTH}")));
+    }
+    let was_processing = (rss.auto_download, rss.smart_filters.clone());
+    c.bool("rss_processing_enabled", &mut rss.processing_enabled);
+    c.bool("rss_auto_downloading_enabled", &mut rss.auto_download);
+    c.bool("rss_download_repack_proper_episodes", &mut rss.download_repacks);
+    c.lines("rss_smart_episode_filters", &mut rss.smart_filters);
+    if let Some(bad) = rss.smart_filters.iter().find(|f| regex::Regex::new(f).is_err()) {
+        return Err(BackendError::new(format!("集數的正規表示式「{bad}」不正確"), "請檢查括號有沒有成對"));
+    }
+    c.bool("search_store_tabs", &mut search.store_tabs);
+    c.bool("search_store_results", &mut search.store_results);
+    search.store_results &= search.store_tabs;
+    let mut countries = app.resolve_countries;
+    c.bool("resolve_peer_countries", &mut countries);
+
+    if rss != app.rss.settings {
+        let process = rss.auto_download && was_processing != (true, rss.smart_filters.clone());
+        app.rss.apply_settings(rss)?;
+        if process {
+            app.rss_process_unread();
+        }
+    }
+    if search != app.search_settings {
+        app.apply_search_settings(search)?;
+    }
+    app.apply_resolve_countries(countries)
+}
+
+fn proxy_type(kind: ProxyKind) -> &'static str {
+    match kind {
+        ProxyKind::None => "None",
+        ProxyKind::Socks5 => "SOCKS5",
+        ProxyKind::Http => "HTTP",
+    }
+}
+
+fn mail_encryption(encryption: SmtpEncryption) -> &'static str {
+    match encryption {
+        SmtpEncryption::None => "None",
+        SmtpEncryption::StartTls => "STARTTLS",
+        SmtpEncryption::Smtps => "SMTPS",
+    }
+}
+
+/// 列出資料夾的內容（完整路徑）；給路徑欄位選。
+pub fn directory_content(call: &Call) -> Answer {
+    /// 再多就不適合用選的了。
+    const MOST: usize = 5000;
+    let path = std::path::Path::new(call.params.need("dirPath")?);
+    if !path.is_absolute() {
+        return Err(ApiError::bad_params("要是完整的路徑"));
+    }
+    let (folders, files) = match call.params.get("mode").unwrap_or("all") {
+        "dirs" => (true, false),
+        "files" => (false, true),
+        "all" => (true, true),
+        _ => return Err(ApiError::bad_params("mode 要是 all、dirs 或 files")),
+    };
+    let entries = std::fs::read_dir(path).map_err(|_| ApiError::not_found("讀不到這個資料夾"))?;
+    let wanted = |e: &std::fs::DirEntry| {
+        // 連結看它指到的。
+        std::fs::metadata(e.path()).is_ok_and(|m| (m.is_dir() && folders) || (m.is_file() && files))
+    };
+    let mut names: Vec<String> =
+        entries.flatten().filter(wanted).take(MOST).map(|e| e.path().display().to_string()).collect();
+    names.sort();
+    Ok(Reply::Json(names.into()))
 }
 
 /// 要改的設定。型別不對的就當作沒有（同 qBittorrent 的 `QVariant` 轉換，只是不會變成 0）。
@@ -298,6 +434,20 @@ pub fn set_preferences(call: &Call) -> Answer {
         if let Some(size) = c.number("torrent_file_size_limit") {
             d.torrent_file_size_limit_mib = (size.max(0) as u64).div_ceil(1024 * 1024).max(1);
         }
+        set_mail(&c, &old.mail, &mut d.mail)?;
+        if let Some(list) = c.0.get("watched_folders").filter(|v| v.is_array()) {
+            d.watched_folders = crate::watch::from_json(&list.to_string());
+            if d.watched_folders != old.watched_folders {
+                crate::watch::validate(&d.watched_folders)?;
+            }
+        }
+        if let Some(bad) = d
+            .excluded_names
+            .iter()
+            .find(|w| regex::RegexBuilder::new(&crate::rss::rule::wildcard_to_regex(w)).build().is_err())
+        {
+            return Err(ApiError::bad_params(format!("排除的檔名「{bad}」不是正確的萬用字元樣式")));
+        }
         if d != old {
             commands.push(Command::SetDownloadSettings(d));
         }
@@ -344,6 +494,7 @@ pub fn set_preferences(call: &Call) -> Answer {
         if let Some(n) = c.number("max_active_checking_torrents").and_then(|n| u32::try_from(n).ok()) {
             s.max_checking = n.max(1);
         }
+        set_proxy(&c, &old.proxy, &mut s.proxy)?;
         if s != old {
             commands.push(Command::SetConnectionSettings(s));
         }
@@ -380,7 +531,7 @@ pub fn set_preferences(call: &Call) -> Answer {
         c.limit("max_ratio_enabled", "max_ratio", &mut l.ratio, |v| v.as_f64().filter(|v| *v >= 0.0));
         c.limit("max_seeding_time_enabled", "max_seeding_time", &mut l.seeding_minutes, minutes);
         c.limit("max_inactive_seeding_time_enabled", "max_inactive_seeding_time", &mut l.inactive_minutes, minutes);
-        if let Some(mode) = c.0.get("share_limits_mode").and_then(Value::as_str).and_then(parse_mode) {
+        if let Some(mode) = c.0.get("share_limits_mode").and_then(Value::as_str).and_then(web_api::parse_limits_mode) {
             if mode != ShareLimitsMode::Default {
                 l.mode = mode;
             }
@@ -429,20 +580,64 @@ pub fn set_preferences(call: &Call) -> Answer {
             commands.push(Command::SetEncryption(new));
         }
     }
+    // 只有桌面程式有的先改：不正確時其他的還沒動。
+    const ON_DESKTOP: [&str; 3] = ["rss_", "search_", "resolve_peer_countries"];
+    if c.0.keys().any(|name| ON_DESKTOP.iter().any(|start| name.starts_with(start))) {
+        call.on_desktop(move |app| (set_desktop_preferences(app, &c), Task::none()))?
+            .map_err(|e| ApiError::bad_params(e.message()))?;
+    }
     for command in commands {
         b.execute(command)?;
     }
     done()
 }
 
-pub fn parse_mode(text: &str) -> Option<ShareLimitsMode> {
-    use ShareLimitsMode::*;
-    [Default, MatchAny, MatchAll].into_iter().find(|m| serialize::limits_mode(*m) == text)
+fn set_proxy(c: &Changes, old: &ProxySettings, p: &mut ProxySettings) -> Result<(), ApiError> {
+    if let Some(kind) = c.0.get("proxy_type").and_then(Value::as_str) {
+        let known = ProxyKind::ALL.into_iter().find(|k| proxy_type(*k) == kind);
+        p.kind = known.ok_or_else(|| ApiError::bad_params("proxy_type 要是 None、SOCKS5 或 HTTP"))?;
+    }
+    c.text("proxy_ip", &mut p.host);
+    p.host = p.host.trim().to_string();
+    if let Some(port) = c.number("proxy_port") {
+        let port = u16::try_from(port).ok().filter(|p| *p > 0);
+        p.port = port.ok_or_else(|| ApiError::bad_params("Proxy 的連接埠要在 1 到 65535 之間"))?;
+    }
+    if p.kind != ProxyKind::None && p.host.is_empty() {
+        return Err(ApiError::bad_params("沒有填 proxy 伺服器的主機"));
+    }
+    c.bool("proxy_auth_enabled", &mut p.auth);
+    c.text("proxy_username", &mut p.username);
+    c.bool("proxy_hostname_lookup", &mut p.hostname_lookup);
+    c.bool("proxy_bittorrent", &mut p.bittorrent);
+    c.bool("proxy_peer_connections", &mut p.peers);
+    c.bool("proxy_rss", &mut p.rss);
+    c.bool("proxy_misc", &mut p.general);
+    if (&p.host, p.port) != (&old.host, old.port) {
+        p.password.clear();
+    }
+    c.text("proxy_password", &mut p.password);
+    Ok(())
 }
 
-pub fn parse_action(text: &str) -> Option<ShareLimitAction> {
-    use ShareLimitAction::*;
-    [Default, Stop, Remove, RemoveWithContent, EnableSuperSeeding]
-        .into_iter()
-        .find(|a| serialize::limit_action(*a) == text)
+fn set_mail(c: &Changes, old: &MailSettings, m: &mut MailSettings) -> Result<(), ApiError> {
+    c.bool("mail_notification_enabled", &mut m.enabled);
+    c.text("mail_notification_sender", &mut m.sender);
+    c.text("mail_notification_email", &mut m.recipients);
+    c.text("mail_notification_smtp", &mut m.server);
+    if let Some(name) = c.0.get("mail_notification_encryption_type").and_then(Value::as_str) {
+        let known = SmtpEncryption::ALL.into_iter().find(|e| mail_encryption(*e) == name);
+        m.encryption = known.ok_or_else(|| ApiError::bad_params("加密方式要是 None、STARTTLS 或 SMTPS"))?;
+    }
+    c.bool("mail_notification_auth_enabled", &mut m.auth);
+    c.text("mail_notification_username", &mut m.username);
+    let less_safe = m.encryption == SmtpEncryption::None && old.encryption != SmtpEncryption::None;
+    if m.server != old.server || less_safe {
+        m.password.clear();
+    }
+    c.text("mail_notification_password", &mut m.password);
+    if m.enabled && m != old {
+        m.check().map_err(ApiError::bad_params)?;
+    }
+    Ok(())
 }

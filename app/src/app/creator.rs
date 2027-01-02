@@ -222,15 +222,23 @@ fn total_size(path: &Path) -> u64 {
 
 /// 檢查表單，回傳（來源, 存檔位置）或「發生什麼事＋怎麼處理」。
 fn validate(form: &CreatorForm) -> Result<(PathBuf, PathBuf), String> {
-    let source = PathBuf::from(form.path.trim());
-    if form.path.trim().is_empty() {
+    Ok((check_source(&form.path)?, check_output(&form.output)?))
+}
+
+pub fn check_source(path: &str) -> Result<PathBuf, String> {
+    let source = PathBuf::from(path.trim());
+    if path.trim().is_empty() {
         return Err("還沒有選要分享的檔案或資料夾，請輸入它的完整路徑".into());
     }
     if !source.exists() {
         return Err(format!("找不到「{}」，請確認路徑是否正確", source.display()));
     }
-    let output = PathBuf::from(form.output.trim());
-    if form.output.trim().is_empty() || !output.is_absolute() {
+    Ok(source)
+}
+
+pub fn check_output(path: &str) -> Result<PathBuf, String> {
+    let output = PathBuf::from(path.trim());
+    if path.trim().is_empty() || !output.is_absolute() {
         return Err(format!("存檔位置要是完整的路徑，例如「{}」", crate::platform::example_path("下載/名稱.torrent")));
     }
     if output.exists() {
@@ -239,7 +247,7 @@ fn validate(form: &CreatorForm) -> Result<(PathBuf, PathBuf), String> {
     if output.parent().is_some_and(|p| !p.is_dir()) {
         return Err("存檔位置的資料夾不存在，請先建立資料夾或換一個位置".into());
     }
-    Ok((source, output))
+    Ok(output)
 }
 
 fn friendly_error(raw: &str) -> String {
@@ -258,6 +266,28 @@ fn friendly_error(raw: &str) -> String {
     }
 }
 
+pub fn write_torrent(output: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(output, bytes).map_err(|e| {
+        eprintln!("寫入 torrent 檔失敗：{e}");
+        "無法寫入 torrent 檔，請確認存檔的資料夾可以寫入、磁碟還有空間".to_string()
+    })
+}
+
+/// 計算雜湊（在背景執行緒執行）；回傳 .torrent 的內容與 piece 數。
+pub fn hash_blocking(
+    source: &Path,
+    options: &TorrentCreatorOptions,
+    job: &CreatorJob,
+) -> Result<(bytes::Bytes, u64), String> {
+    job.total.store(total_size(source), Ordering::Relaxed);
+    let created = create_torrent_file(source, options, &job.hashed, &job.cancel).map_err(|e| {
+        let raw = format!("{e:#}");
+        eprintln!("製作 torrent 失敗：{raw}");
+        friendly_error(&raw)
+    })?;
+    Ok((created.bytes, created.piece_count))
+}
+
 /// 計算雜湊並寫出 .torrent 檔（在背景執行緒執行）。
 fn create_blocking(
     source: &Path,
@@ -266,18 +296,10 @@ fn create_blocking(
     job: &CreatorJob,
     format: TorrentFormat,
 ) -> Result<Created, String> {
-    job.total.store(total_size(source), Ordering::Relaxed);
-    let created = create_torrent_file(source, options, &job.hashed, &job.cancel).map_err(|e| {
-        let raw = format!("{e:#}");
-        eprintln!("製作 torrent 失敗：{raw}");
-        friendly_error(&raw)
-    })?;
-    std::fs::write(output, &created.bytes).map_err(|e| {
-        eprintln!("寫入 torrent 檔失敗：{e}");
-        "無法寫入 torrent 檔，請確認存檔的資料夾可以寫入、磁碟還有空間".to_string()
-    })?;
+    let (bytes, piece_count) = hash_blocking(source, options, job)?;
+    write_torrent(output, &bytes)?;
     let save_path = source.parent().map(Path::to_path_buf).unwrap_or_default();
-    Ok(Created { output: output.to_path_buf(), save_path, piece_count: created.piece_count, format })
+    Ok(Created { output: output.to_path_buf(), save_path, piece_count, format })
 }
 
 impl App {

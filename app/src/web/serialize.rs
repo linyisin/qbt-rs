@@ -12,10 +12,11 @@ use serde_json::{json, Map, Value};
 
 use super::view::Item;
 use crate::backend::{category_paths::CategoryDownloadPath, category_paths::CategoryPaths, ShareLimits};
-use crate::model::share_limits::{Limit, ShareLimitAction, ShareLimitsMode};
 use crate::model::{TorrentSnapshot, TorrentState, TrackerEntry, TrackerState, MAX_RATIO};
 
-pub use qbt_core::web_api::{priority_code as priority, state_name, Object};
+pub use qbt_core::web_api::{
+    limit_action, limits_mode, minutes_limit, priority_code as priority, ratio_limit, state_name, Object,
+};
 
 /// `json!({…})` 的內容。
 pub fn object(value: Value) -> Object {
@@ -34,40 +35,6 @@ fn ratio(value: f64) -> f64 {
         -1.0
     } else {
         value
-    }
-}
-
-pub fn ratio_limit(limit: Limit<f64>) -> f64 {
-    match limit {
-        Limit::Default => -2.0,
-        Limit::Unlimited => -1.0,
-        Limit::Set(value) => value,
-    }
-}
-
-pub fn minutes_limit(limit: Limit<u32>) -> i64 {
-    match limit {
-        Limit::Default => -2,
-        Limit::Unlimited => -1,
-        Limit::Set(value) => value.into(),
-    }
-}
-
-pub fn limits_mode(mode: ShareLimitsMode) -> &'static str {
-    match mode {
-        ShareLimitsMode::Default => "Default",
-        ShareLimitsMode::MatchAny => "MatchAny",
-        ShareLimitsMode::MatchAll => "MatchAll",
-    }
-}
-
-pub fn limit_action(action: ShareLimitAction) -> &'static str {
-    match action {
-        ShareLimitAction::Default => "Default",
-        ShareLimitAction::Stop => "Stop",
-        ShareLimitAction::Remove => "Remove",
-        ShareLimitAction::RemoveWithContent => "RemoveWithContent",
-        ShareLimitAction::EnableSuperSeeding => "EnableSuperSeeding",
     }
 }
 
@@ -171,6 +138,10 @@ pub fn torrent(item: &Item) -> Object {
         "share_limit_action": limit_action(t.share_limits.action),
         "seen_complete": t.last_seen_complete.unwrap_or(-1),
         "auto_tmm": t.auto_managed,
+        // qbt-rs 才有的：這個 torrent 停用了哪些找使用者的方法。
+        "dht_disabled": t.dht_disabled,
+        "pex_disabled": t.pex_disabled,
+        "lsd_disabled": t.lsd_disabled,
         "time_active": t.active_time_secs,
         "seeding_time": t.seeding_time_secs,
         "last_activity": last_activity(t),

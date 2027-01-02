@@ -1539,6 +1539,7 @@ impl App {
                 return self.describe(Some(target));
             }
             Message::Web(crate::web::Event::Shutdown) => return self.exit(),
+            Message::Web(crate::web::Event::Job(job)) => return job.run(self),
             Message::OpenWebPage => {
                 if let crate::web::Status::Running(url) = &self.web_status {
                     if crate::platform::open_url(url).is_err() {

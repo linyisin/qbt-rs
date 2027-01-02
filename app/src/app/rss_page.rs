@@ -303,7 +303,7 @@ impl App {
     }
 
     /// 每秒的 Tick：抓該更新的 feed。
-    pub(super) fn rss_tick(&mut self) -> Task<Message> {
+    pub(crate) fn rss_tick(&mut self) -> Task<Message> {
         let due = self.rss.due_feeds(unix_ms());
         Task::batch(due.into_iter().map(|(uid, url)| {
             Task::perform(fetch::fetch(url), move |result| Message::Rss(RssMessage::Fetched(uid, result)))
@@ -510,7 +510,7 @@ impl App {
     }
 
     /// 刪除確認對話框按下確定。
-    pub(super) fn rss_remove_item(&mut self, path: &str) -> Result<(), BackendError> {
+    pub(crate) fn rss_remove_item(&mut self, path: &str) -> Result<(), BackendError> {
         self.rss.remove(path)?;
         if self.rss_page.article.as_ref().is_some_and(|(uid, _)| self.rss.session.feed(uid).is_none()) {
             self.rss_page.article = None;
@@ -573,7 +573,7 @@ impl App {
     }
 
     /// 自動下載規則改變或開啟自動下載時，重新套用到所有未讀文章。
-    pub(super) fn rss_process_unread(&mut self) {
+    pub(crate) fn rss_process_unread(&mut self) {
         let (adds, error) = self.rss.process_all_unread();
         if let Some(error) = error {
             self.report(&error);

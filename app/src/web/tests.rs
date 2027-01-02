@@ -20,6 +20,10 @@ struct Site {
 
 impl Site {
     async fn open(backend: Arc<dyn TorrentBackend>) -> Site {
+        Site::open_with(backend, no_desktop()).await
+    }
+
+    async fn open_with(backend: Arc<dyn TorrentBackend>, events: UnboundedSender<Event>) -> Site {
         static SECRET: OnceLock<String> = OnceLock::new();
         let settings = Settings {
             address: "127.0.0.1:0".parse().unwrap(),
@@ -29,18 +33,40 @@ impl Site {
             domains: Vec::new(),
             tls: None,
         };
-        let server = start(settings, backend).await.unwrap();
+        let server = start(settings, backend, events).await.unwrap();
         Site { server, http: reqwest::Client::builder().no_proxy().build().unwrap(), cookie: String::new() }
     }
 
     async fn signed_in(backend: Arc<dyn TorrentBackend>) -> Site {
-        let mut site = Site::open(backend).await;
+        Site::open(backend).await.sign_in().await
+    }
+
+    /// 連同桌面程式（假資料），才有 RSS 與搜尋。
+    async fn with_desktop() -> Site {
+        let (sender, mut events) = unbounded_channel();
+        let (ready, backend) = std::sync::mpsc::channel();
+        let runtime = tokio::runtime::Handle::current();
+        // `App` 不能換執行緒，同真的程式：它在自己的執行緒上處理訊息。
+        std::thread::spawn(move || {
+            let _inside = runtime.enter();
+            let mut app = crate::app::App::boot(crate::app::Options { mock_count: 3, ..Default::default() }).0;
+            ready.send(app.backend.clone()).unwrap();
+            while let Some(event) = events.blocking_recv() {
+                let _ = app.update(crate::app::Message::Web(event));
+            }
+        });
+        let backend = tokio::task::spawn_blocking(move || backend.recv().unwrap()).await.unwrap();
+        Site::open_with(backend, sender).await.sign_in().await
+    }
+
+    async fn sign_in(mut self) -> Site {
+        let site = &mut self;
         let answer = site.post("auth/login", &[("username", "admin"), ("password", "密碼")]).send().await.unwrap();
         assert_eq!(answer.status(), 200);
         let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_string();
         site.cookie = cookie.split(';').next().unwrap().to_string();
         assert_eq!(answer.text().await.unwrap(), "Ok.");
-        site
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -73,6 +99,11 @@ impl Site {
     async fn fails(&self, path: &str, form: &[(&str, &str)], status: u16) {
         assert_eq!(self.post(path, form).send().await.unwrap().status(), status, "{path} {form:?}");
     }
+}
+
+/// 沒有桌面程式在聽。
+fn no_desktop() -> UnboundedSender<Event> {
+    unbounded_channel().0
 }
 
 fn mock(count: usize) -> Arc<MockBackend> {
@@ -143,7 +174,8 @@ async fn tools_can_use_a_key() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_action_answers() {
-    let site = Site::signed_in(mock(5)).await;
+    let site = Site::with_desktop().await;
+    let folder = form_urlencoded::byte_serialize(std::env::temp_dir().to_str().unwrap().as_bytes()).collect::<String>();
     let hash = site.json("torrents/info").await[0]["hash"].as_str().unwrap().to_string();
     for action in api::ACTIONS {
         let path = action.name();
@@ -155,8 +187,11 @@ async fn every_action_answers() {
             let code = status(site.post(path, &[])).await;
             assert!(matches!(code.as_u16(), 400 | 409) || path == "transfer/toggleSpeedLimitsMode", "{path}：{code}");
         } else {
-            let code = status(site.get(&format!("{path}?hash={hash}&hashes={hash}&path=/"))).await;
-            assert!(code == 200 || path == "torrents/export", "{path}：{code}");
+            let code =
+                status(site.get(&format!("{path}?hash={hash}&hashes={hash}&path=/&dirPath={folder}&ruleName=x&id=1")))
+                    .await;
+            let may_fail = ["torrents/export", "torrentcreator/torrentFile"].contains(&path);
+            assert!(code == 200 || may_fail, "{path}：{code}");
         }
     }
     assert_eq!(status(site.get("torrents/nothing")).await, 404);
@@ -174,10 +209,12 @@ async fn torrents_have_the_fields_of_qbittorrent() {
         share_limit_action seen_complete last_activity total_size auto_tmm time_active seeding_time availability reannounce \
         comment private has_metadata connections_count connections_limit total_wasted pieces_num piece_size pieces_have \
         created_by creation_date has_tracker_warning has_tracker_error has_other_announce_error";
+    // 網頁用的，qBittorrent 沒有。
+    let extra = ["dht_disabled", "pex_disabled", "lsd_disabled"];
     let site = Site::signed_in(mock(5)).await;
     let list = site.json("torrents/info").await;
     let ours: BTreeSet<&str> = list[0].as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(ours, fields.split_whitespace().collect());
+    assert_eq!(ours, fields.split_whitespace().chain(extra).collect());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -359,6 +396,15 @@ async fn adding_links() {
 
 struct TempDir(PathBuf);
 
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let path = std::env::temp_dir().join(format!("qbt-web-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        TempDir(path)
+    }
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -469,6 +515,9 @@ fn the_page_shows_what_the_desktop_shows() {
             assert_eq!(show(&read), show(&desktop), "{}：{column:?}", t.name);
         }
         assert_eq!((read.state, read.sequential, &read.tags), (t.state, t.sequential, &t.tags));
+        assert_eq!(read.share_limits, t.share_limits);
+        let ways = |t: &crate::model::TorrentSnapshot| (t.dht_disabled, t.pex_disabled, t.lsd_disabled);
+        assert_eq!(ways(&read), ways(t));
     }
 }
 
@@ -590,7 +639,7 @@ async fn https_with_a_certificate_of_ones_own() {
     assert!(swapped.server().is_err());
 
     let settings = Settings { address: "127.0.0.1:0".parse().unwrap(), ..saved.server().unwrap().unwrap() };
-    let server = start(settings, mock(1)).await.unwrap();
+    let server = start(settings, mock(1), no_desktop()).await.unwrap();
     let root = reqwest::Certificate::from_pem(made.cert.pem().as_bytes()).unwrap();
     let http = reqwest::Client::builder().no_proxy().tls_certs_only([root]).build().unwrap();
     let port = server.address.port();
@@ -606,4 +655,218 @@ async fn https_with_a_certificate_of_ones_own() {
     assert!(answer.headers()["set-cookie"].to_str().unwrap().contains("; Secure"), "只在加密的連線送 cookie");
     assert!(http.get(format!("http://localhost:{port}/")).send().await.is_err(), "不接受沒有加密的連線");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ───────────────────────────── RSS、搜尋、製作 torrent ─────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feeds_and_folders() {
+    let site = Site::with_desktop().await;
+    site.fails("rss/addFeed", &[("url", "file:///etc/passwd"), ("path", "")], 409).await;
+    site.run("rss/addFolder", &[("path", "新聞")]).await;
+    site.run("rss/addFeed", &[("url", "http://127.0.0.1:9/rss"), ("path", "新聞\\一"), ("refreshInterval", "600")])
+        .await;
+    site.fails("rss/addFolder", &[("path", "新聞")], 409).await;
+    let items = site.json("rss/items").await;
+    assert_eq!(items["新聞"]["一"]["url"], "http://127.0.0.1:9/rss");
+    assert_eq!(items["新聞"]["一"]["refreshInterval"], 600);
+    assert!(items["新聞"]["一"].get("articles").is_none());
+
+    site.run("rss/moveItem", &[("itemPath", "新聞\\一"), ("destPath", "二")]).await;
+    site.run("rss/setFeedURL", &[("path", "二"), ("url", "http://127.0.0.1:9/other")]).await;
+    site.run("rss/removeItem", &[("path", "新聞")]).await;
+    let items = site.json("rss/items?withData=true").await;
+    assert!(items.get("新聞").is_none());
+    assert_eq!(
+        (&items["二"]["url"], &items["二"]["refreshInterval"]),
+        (&json!("http://127.0.0.1:9/other"), &json!(600))
+    );
+
+    // 範例的 feed：標成已讀。
+    fn unread(value: &Value) -> usize {
+        match value.get("articles").and_then(Value::as_array) {
+            Some(list) => list.iter().filter(|a| a["isRead"] != true).count(),
+            None => value.as_object().into_iter().flatten().map(|(_, v)| unread(v)).sum(),
+        }
+    }
+    assert!(unread(&items) > 0);
+    site.run("rss/markAsRead", &[("itemPath", "")]).await;
+    assert_eq!(unread(&site.json("rss/items?withData=true").await), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_rules() {
+    let site = Site::with_desktop().await;
+    let rule = json!({ "enabled": false, "mustContain": "1080p", "affectedFeeds": ["http://a.example/"] }).to_string();
+    site.run("rss/setRule", &[("ruleName", "一"), ("ruleDef", &rule)]).await;
+    site.run("rss/cloneRule", &[("sourceName", "一"), ("cloneName", "二")]).await;
+    site.fails("rss/cloneRule", &[("sourceName", "一"), ("cloneName", "二")], 409).await;
+    site.fails("rss/renameRule", &[("ruleName", "一"), ("newRuleName", "二")], 409).await;
+    site.run("rss/renameRule", &[("ruleName", "一"), ("newRuleName", "三")]).await;
+    let rules = site.json("rss/rules").await;
+    assert!(rules.get("一").is_none());
+    for name in ["二", "三"] {
+        assert_eq!((&rules[name]["mustContain"], &rules[name]["enabled"]), (&json!("1080p"), &json!(false)));
+    }
+    site.fails("rss/setRule", &[("ruleName", "壞"), ("ruleDef", r#"{"useRegex":true,"mustContain":"("}"#)], 409).await;
+    site.run("rss/removeRule", &[("ruleName", "二")]).await;
+    assert!(site.json("rss/rules").await.get("二").is_none());
+
+    // 匯出的可以再匯入。
+    let exported = site.get("rss/exportRules").send().await.unwrap().text().await.unwrap();
+    site.run("rss/removeRule", &[("ruleName", "三")]).await;
+    let body = format!(
+        "--edge\r\ncontent-disposition: form-data; name=\"rules\"; filename=\"r.json\"\r\n\r\n{exported}\r\n--edge--\r\n"
+    );
+    let request = site.http.post(site.url("rss/importRules")).header("cookie", &site.cookie);
+    let request = request.header("content-type", "multipart/form-data; boundary=edge").body(body);
+    assert_eq!(status(request).await, 200);
+    assert_eq!(site.json("rss/rules").await["三"]["mustContain"], "1080p");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_and_their_sources() {
+    let site = Site::with_desktop().await;
+    let jobs = site.json("search/status").await;
+    let id = jobs[0]["id"].as_u64().unwrap();
+    assert!(id > 0, "0 是全部");
+    let all = site.json(&format!("search/results?id={id}")).await;
+    let total = all["total"].as_u64().unwrap();
+    assert_eq!(all["results"].as_array().unwrap().len() as u64, total);
+    let last = site.json(&format!("search/results?id={id}&offset=-1&limit=5")).await;
+    assert_eq!(last["results"][0], all["results"][total as usize - 1]);
+    assert_eq!(status(site.get(&format!("search/results?id={id}&offset=999"))).await, 409);
+    assert_eq!(status(site.get("search/results?id=999")).await, 404);
+
+    // 假資料模式不連網路。
+    site.fails("search/start", &[("pattern", "x"), ("category", "all"), ("plugins", "enabled")], 409).await;
+    // 不能用來抓任意的位址，也不讀這台電腦的檔案。
+    site.fails("search/downloadTorrent", &[("torrentUrl", "http://127.0.0.1:1/"), ("pluginName", "demo")], 404).await;
+    site.fails("search/installPlugin", &[("sources", "/etc/passwd")], 409).await;
+
+    site.run("search/enablePlugin", &[("names", "demo"), ("enable", "false")]).await;
+    let plugins = site.json("search/plugins").await;
+    let demo = plugins.as_array().unwrap().iter().find(|p| p["name"] == "demo").unwrap();
+    assert_eq!(demo["enabled"], false);
+    assert_eq!(demo["supportedCategories"][0]["id"], "all");
+    let built_in = plugins.as_array().unwrap().iter().find(|p| p["builtIn"] == true).unwrap();
+    site.fails("search/uninstallPlugin", &[("names", built_in["name"].as_str().unwrap())], 409).await;
+    site.run("search/uninstallPlugin", &[("names", "demo")]).await;
+
+    site.run("search/delete", &[("id", &id.to_string())]).await;
+    assert_eq!(site.json("search/status").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn torrents_can_be_made() {
+    let folder = TempDir::new("creator");
+    let source = folder.0.join("內容");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a.txt"), vec![7; 100_000]).unwrap();
+    let (source, output) = (source.to_str().unwrap(), folder.0.join("out"));
+    let backend = mock(1);
+    let site = Site::signed_in(backend.clone()).await;
+    site.fails("torrentcreator/addTask", &[("sourcePath", "/沒有/這個")], 409).await;
+    site.fails("torrentcreator/addTask", &[("sourcePath", source), ("pieceSize", "1000")], 400).await;
+    let form = [
+        ("sourcePath", source),
+        ("torrentFilePath", output.to_str().unwrap()),
+        ("format", "v1"),
+        ("private", "true"),
+        ("trackers", "http%3A%2F%2Fa.example%2Fannounce||udp%3A%2F%2Fb.example%3A1"),
+        ("comment", "註解"),
+    ];
+    let answer = site.post("torrentcreator/addTask", &form).send().await.unwrap().text().await.unwrap();
+    let id = serde_json::from_str::<Value>(&answer).unwrap()["taskID"].as_str().unwrap().to_string();
+    let done = loop {
+        let list = site.json(&format!("torrentcreator/status?taskID={id}")).await;
+        match list[0]["status"].as_str().unwrap() {
+            "Queued" | "Running" => tokio::time::sleep(Duration::from_millis(20)).await,
+            _ => break list[0].clone(),
+        }
+    };
+    assert_eq!(done["status"], "Finished", "{done}");
+    let file =
+        site.get(&format!("torrentcreator/torrentFile?taskID={id}")).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(std::fs::read(folder.0.join("out.torrent")).unwrap(), file, "檔名補上 .torrent");
+    let torrent = librqbit::torrent_from_bytes(&file).unwrap();
+    assert!(torrent.info.data.private);
+    let tiers: Vec<usize> = torrent.announce_list.iter().map(Vec::len).collect();
+    assert_eq!(tiers, [1, 1], "空的是下一層");
+    // 已經有的檔案不蓋掉。
+    site.fails("torrentcreator/addTask", &form, 409).await;
+    site.run("torrentcreator/deleteTask", &[("taskID", &id)]).await;
+    assert_eq!(site.json("torrentcreator/status").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_can_be_listed() {
+    let folder = TempDir::new("folders");
+    std::fs::create_dir(folder.0.join("b")).unwrap();
+    std::fs::write(folder.0.join("a"), "").unwrap();
+    let site = Site::signed_in(mock(1)).await;
+    let list = async |mode: &str| {
+        let path: String = form_urlencoded::byte_serialize(folder.0.to_str().unwrap().as_bytes()).collect();
+        let request = site.get(&format!("app/getDirectoryContent?dirPath={path}&mode={mode}"));
+        let names: Vec<String> = serde_json::from_str(&request.send().await.unwrap().text().await.unwrap()).unwrap();
+        names
+            .iter()
+            .map(|n| std::path::Path::new(n).file_name().unwrap().to_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list("all").await, ["a", "b"]);
+    assert_eq!(list("dirs").await, ["b"]);
+    assert_eq!(status(site.get("app/getDirectoryContent?dirPath=x")).await, 400);
+}
+
+/// 存著的密碼不給出來，換了伺服器也不會被寄到新的那一台。
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_passwords_stay_here() {
+    let backend = mock(1);
+    let site = Site::signed_in(backend.clone()).await;
+    let set = async |value: Value| site.run("app/setPreferences", &[("json", &value.to_string())]).await;
+    let mail = || backend.download_settings().unwrap().mail.password;
+    let proxy = || backend.connection_settings().unwrap().proxy.password;
+    set(json!({ "mail_notification_smtp": "smtp.example.com", "mail_notification_password": "秘密一" })).await;
+    set(json!({ "proxy_type": "SOCKS5", "proxy_ip": "10.0.0.1", "proxy_port": 1080, "proxy_password": "秘密二" }))
+        .await;
+    let text = site.get("app/preferences").send().await.unwrap().text().await.unwrap();
+    assert!(!text.contains("秘密"));
+    let all: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((&all["mail_notification_password_set"], &all["proxy_password_set"]), (&json!(true), &json!(true)));
+
+    set(json!({ "mail_notification_username": "u", "proxy_username": "u" })).await;
+    assert_eq!((mail().as_str(), proxy().as_str()), ("秘密一", "秘密二"));
+    set(json!({ "mail_notification_smtp": "evil.example", "proxy_ip": "10.6.6.6" })).await;
+    assert_eq!((mail(), proxy()), Default::default());
+
+    set(json!({ "mail_notification_password": "秘密一" })).await;
+    set(json!({ "mail_notification_encryption_type": "None" })).await;
+    assert!(mail().is_empty(), "改成不加密也要重新輸入");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_of_the_desktop_program() {
+    let site = Site::with_desktop().await;
+    let change = json!({ "rss_refresh_interval": 45, "rss_processing_enabled": false, "search_history_length": 7, "dl_limit": 1024 });
+    site.run("app/setPreferences", &[("json", &change.to_string())]).await;
+    let all = site.json("app/preferences").await;
+    for (name, value) in change.as_object().unwrap() {
+        assert_eq!(&all[name], value, "{name}");
+    }
+    // 有一項不正確：全部不改。
+    let bad = json!({ "rss_refresh_interval": 0, "dl_limit": 2048 }).to_string();
+    site.fails("app/setPreferences", &[("json", &bad)], 400).await;
+    assert_eq!(site.json("app/preferences").await["dl_limit"], 1024);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ways_to_find_peers_can_be_turned_off() {
+    let site = Site::signed_in(mock(2)).await;
+    let id = site.json("torrents/info").await[0]["hash"].as_str().unwrap().to_string();
+    let before = site.json("torrents/info").await[0].clone();
+    site.run("torrents/setPeerDiscovery", &[("hashes", &id), ("dhtDisabled", "true")]).await;
+    let after = site.json("torrents/info").await;
+    let after = after.as_array().unwrap().iter().find(|t| t["hash"] == id.as_str()).unwrap();
+    assert_eq!((&after["dht_disabled"], &after["pex_disabled"]), (&json!(true), &before["pex_disabled"]));
 }
