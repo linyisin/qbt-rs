@@ -14,6 +14,7 @@ use qbt_core::model::{Align, Column, StatusGroup};
 use qbt_core::size;
 
 use crate::icons::{self, icon};
+use crate::menu::MenuKind;
 use crate::store::{Row, Store, UNITS};
 use crate::toolbar;
 
@@ -184,7 +185,7 @@ pub fn Table() -> impl IntoView {
                 (place.left() + 24.0, place.bottom())
             }
         };
-        store.menu.set(Some(at));
+        store.menu.set(Some((MenuKind::Torrent, at.0, at.1)));
     };
 
     view! {
@@ -217,6 +218,39 @@ pub fn Table() -> impl IntoView {
                     "沒有符合條件的 torrent"
                 }}</p>
             })}
+        </div>
+    }
+}
+
+/// 窄的畫面沒有欄位標題：用選的排序。
+#[component]
+pub fn SortBar() -> impl IntoView {
+    let store = expect_context::<Store>();
+    let change = move |e| {
+        let wanted = event_target_value(&e);
+        if let Some(column) = Column::ALL.into_iter().find(|c| c.index().to_string() == wanted) {
+            store.sort.update(|s| {
+                if s.column != column {
+                    *s = s.toggled(column)
+                }
+            });
+        }
+    };
+    let descending = move || store.sort.with(|s| s.descending);
+    view! {
+        <div class="sort-bar">
+            <label class="inline">"排序"
+                <select on:change=change>
+                    {Column::ALL.map(|c| view! {
+                        <option value=c.index() selected=move || store.sort.with(|s| s.column == c)>{c.title()}</option>
+                    })}
+                </select>
+            </label>
+            <button
+                class="tool" title=move || if descending() { "由大到小" } else { "由小到大" } aria-label="由大到小"
+                aria-pressed=move || descending().to_string()
+                on:click=move |_| store.sort.update(|s| *s = s.toggled(s.column))
+            >{move || icon(if descending() { icons::CHEVRON_DOWN } else { icons::CHEVRON_UP })}</button>
         </div>
     }
 }

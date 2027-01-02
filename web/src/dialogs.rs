@@ -1,24 +1,35 @@
 // qbt-rs 網頁 — 對話框
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// 用瀏覽器的 <dialog>：焦點留在裡面、Esc 關閉、螢幕閱讀器知道後面的不能用，都是內建的。
+// 外框與共用的欄位在 forms.rs；比較大的對話框各自一個檔案。
 
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
+use qbt_core::format::{format_micros, format_ratio, format_size};
 use qbt_core::model::Column;
 
 use crate::api;
+use crate::forms::{heading, hint, show_modal, Modal};
 use crate::icons::{self, icon};
-use crate::menu::focus_table;
-use crate::store::{Row, Store};
+use crate::store::{Row, Store, UNITS};
+use crate::{creator, options, rss, search, settings};
 
 #[derive(Clone)]
 pub enum Dialog {
     Add,
     Columns,
+    Settings,
+    Statistics,
+    Creator,
+    SearchSources,
+    RssRules,
+    ShareLimits,
+    TorrentOptions,
+    /// 編輯分類。
+    Category(String),
     /// 給使用者自己複製的文字。
     Text {
         title: &'static str,
@@ -73,9 +84,57 @@ fn common(rows: &[Row], value: impl Fn(&Row) -> String) -> String {
     }
 }
 
+/// 輸入一段文字；空白的不送出。
+pub fn ask_text(
+    store: Store,
+    title: &'static str,
+    label: &'static str,
+    value: String,
+    hint: &'static str,
+    run: impl Fn(String) + Send + Sync + 'static,
+) {
+    let run = move |text: String| {
+        if !text.trim().is_empty() {
+            run(text);
+        }
+    };
+    open(store, Input { hint, ..ask(title, label, value, run) });
+}
+
+/// 輸入或從 `choices` 挑一個；可以是空的。
+pub fn ask_choice(
+    store: Store,
+    title: &'static str,
+    label: &'static str,
+    value: String,
+    hint: &'static str,
+    choices: Vec<String>,
+    run: impl Fn(String) + Send + Sync + 'static,
+) {
+    open(store, Input { hint, choices, ..ask(title, label, value, run) });
+}
+
+pub fn ask_number(
+    store: Store,
+    title: &'static str,
+    label: &'static str,
+    value: String,
+    hint: &'static str,
+    run: impl Fn(String) + Send + Sync + 'static,
+) {
+    open(store, Input { hint, kind: Kind::Number, ..ask(title, label, value, run) });
+}
+
 thread_local! {
-    /// 拖進來的檔案：交給新增對話框。
+    /// 拖進來的檔案、要加入的連結：交給新增對話框。
     static DROPPED: std::cell::RefCell<Vec<web_sys::File>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LINK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// 開啟新增對話框，填好連結。
+pub fn add_link(store: Store, link: String) {
+    LINK.set(link);
+    add(store, None);
 }
 
 fn file_list(files: &web_sys::FileList) -> Vec<web_sys::File> {
@@ -238,6 +297,14 @@ pub fn Dialogs() -> impl IntoView {
         store.dialog.get().map(|dialog| match dialog {
             Dialog::Add => view! { <Add/> }.into_any(),
             Dialog::Columns => view! { <ColumnList/> }.into_any(),
+            Dialog::Settings => view! { <settings::Settings/> }.into_any(),
+            Dialog::Statistics => view! { <Statistics/> }.into_any(),
+            Dialog::Creator => view! { <creator::Creator/> }.into_any(),
+            Dialog::SearchSources => view! { <search::Sources/> }.into_any(),
+            Dialog::RssRules => view! { <rss::Rules/> }.into_any(),
+            Dialog::ShareLimits => view! { <options::ShareLimitsDialog/> }.into_any(),
+            Dialog::TorrentOptions => view! { <options::TorrentOptions/> }.into_any(),
+            Dialog::Category(name) => view! { <options::CategoryOptions name/> }.into_any(),
             Dialog::Text { title, text } => view! {
                 <Modal title>
                     <textarea readonly rows="6" aria-label=title autofocus>{text}</textarea>
@@ -265,33 +332,6 @@ pub fn Dialogs() -> impl IntoView {
                 .into_any()
             }
         })
-    }
-}
-
-/// 對話框的外框。送出表單時先關閉再執行 `on_submit`。
-#[component]
-fn Modal(title: &'static str, #[prop(optional)] on_submit: Option<Callback<()>>, children: Children) -> impl IntoView {
-    let store = expect_context::<Store>();
-    let dialog = NodeRef::<html::Dialog>::new();
-    Effect::new(move |_| {
-        if let Some(dialog) = dialog.get() {
-            let _ = dialog.show_modal();
-        }
-    });
-    on_cleanup(focus_table);
-    view! {
-        <dialog node_ref=dialog aria-label=title on:close=move |_| store.dialog.set(None)>
-            <form on:submit=move |e| {
-                e.prevent_default();
-                if let Some(run) = on_submit {
-                    run.run(());
-                }
-                store.dialog.set(None);
-            }>
-                <h2>{title}</h2>
-                {children()}
-            </form>
-        </dialog>
     }
 }
 
@@ -327,6 +367,47 @@ fn Ask(input: Input) -> impl IntoView {
     }
 }
 
+/// 桌面「檢視 → 統計」的內容，跟著同步更新。
+#[component]
+fn Statistics() -> impl IntoView {
+    let store = expect_context::<Store>();
+    let now = Memo::new(move |_| {
+        store.tick.track();
+        store.statistics()
+    });
+    let row = move |label: &'static str, value: fn(&qbt_core::web_api::Statistics) -> String| {
+        view! { <div><dt>{label}</dt><dd class="number">{move || now.with(value)}</dd></div> }
+    };
+    view! {
+        <Modal title="統計">
+            {heading("使用者統計")}
+            <dl class="figures">
+                {row("歷來上傳量", |s| format_size(Some(s.all_time_upload), UNITS))}
+                {row("歷來下載量", |s| format_size(Some(s.all_time_download), UNITS))}
+                {row("歷來分享率", |s| {
+                    let both = s.all_time_download > 0 && s.all_time_upload > 0;
+                    format_ratio(both.then_some(s.all_time_upload as f64 / s.all_time_download as f64))
+                })}
+                {row("這次浪費的量", |s| format_size(Some(s.session_waste), UNITS))}
+                {row("連線中的使用者", |s| s.connected_peers.to_string())}
+            </dl>
+            {heading("效能統計")}
+            <dl class="figures">
+                {row("寫入超載", |s| format!("{:.1}%", s.write_overload))}
+                {row("讀取超載", |s| format!("{:.1}%", s.read_overload))}
+                {row("緩衝區大小", |s| format_size(Some(s.buffered), UNITS))}
+                {row("等待寫入的資料", |s| format_size(Some(s.queued), UNITS))}
+                {row("佇列中的磁碟工作", |s| s.queued_jobs.to_string())}
+                {row("每個工作的平均時間", |s| format_micros(s.average_job_micros))}
+                {row("要求的延遲", |s| format_micros(s.request_latency_micros))}
+                {row("正在宣告的 tracker", |s| s.queued_announces.to_string())}
+            </dl>
+            {hint("「超載」是連線中的使用者有幾成在等磁碟；經常不是 0%，表示磁碟跟不上。")}
+            <footer><button class="primary" type="submit" autofocus>"關閉"</button></footer>
+        </Modal>
+    }
+}
+
 #[component]
 fn ColumnList() -> impl IntoView {
     let store = expect_context::<Store>();
@@ -357,12 +438,8 @@ fn Add() -> impl IntoView {
     let (error, busy) = (RwSignal::new(String::new()), RwSignal::new(false));
     let form = NodeRef::<html::Form>::new();
     let dialog = NodeRef::<html::Dialog>::new();
-    Effect::new(move |_| {
-        if let Some(dialog) = dialog.get() {
-            let _ = dialog.show_modal();
-        }
-    });
-    on_cleanup(focus_table);
+    show_modal(dialog);
+    let link = LINK.take();
     let chosen = move |e| {
         let input = event_target::<web_sys::HtmlInputElement>(&e);
         files.set_value(input.files().as_ref().map(file_list).unwrap_or_default());
@@ -419,7 +496,7 @@ fn Add() -> impl IntoView {
                     <input type="file" accept=".torrent,application/x-bittorrent" multiple on:change=chosen/>
                 </label>
                 <p class="hint">{names}</p>
-                <label>"連結（磁力或網址，一行一個）"<textarea name="urls" rows="4" autofocus></textarea></label>
+                <label>"連結（磁力或網址，一行一個）"<textarea name="urls" rows="4" autofocus>{link}</textarea></label>
                 <label>"儲存路徑"<input name="savepath" placeholder="使用預設的資料夾"/></label>
                 <label>"分類"
                     <select name="category">

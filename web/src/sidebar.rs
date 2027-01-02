@@ -4,7 +4,7 @@
 use leptos::prelude::*;
 use qbt_core::model::{StatusFilter, StatusGroup, TorrentFilter};
 
-use crate::dialogs;
+use crate::dialogs::{self, Dialog};
 use crate::icons::{self, icon};
 use crate::store::Store;
 use crate::toolbar::ThemePicker;
@@ -97,6 +97,13 @@ pub fn Sidebar() -> impl IntoView {
             <For each=move || categories.get() key=|name| name.clone() let:name>
                 <div class="side-row">
                     {by_category(name.clone(), Some(name.clone()))}
+                    <button
+                        class="plain second" title="編輯分類" aria-label=format!("編輯分類「{name}」")
+                        on:click={
+                            let name = name.clone();
+                            move |_| store.dialog.set(Some(Dialog::Category(name.clone())))
+                        }
+                    >{icon(icons::PENCIL)}</button>
                     <button
                         class="plain" title="移除分類" aria-label=format!("移除分類「{name}」")
                         on:click=move |_| dialogs::remove_category(store, name.clone())

@@ -47,7 +47,7 @@
 
 **遠端操作**
 
-- 網頁介面（預設關閉）：用瀏覽器或手機操作，版面同桌面；相容 qBittorrent WebUI API v2，可以接支援它的工具。
+- 網頁介面（預設關閉）：用瀏覽器或手機操作，包含設定、搜尋、RSS 與製作 torrent；相容 qBittorrent WebUI API v2，可以接支援它的工具。
 
 **RSS 與搜尋**
 
@@ -101,7 +101,7 @@ qbt-rs --help                        # 所有命令列選項
 
 ## 和 qBittorrent 的差異
 
-- **網頁介面比較精簡**：可以從瀏覽器或 Sonarr 之類的工具操作 torrent，但網頁上還不能改程式的設定，也沒有 RSS 與搜尋（見[說明](docs/web-api.md)）。
+- **有些設定只能在桌面改**：「執行外部程式」、網頁介面自己的設定與桌面視窗的外觀，不能從網頁改（見[說明](docs/web-api.md#安全)）。
 - **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。
 
 其他細節上的差異寫在[開發紀錄](docs/progress.md)各功能的「和 qBittorrent 不同」。

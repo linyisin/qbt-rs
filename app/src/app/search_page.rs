@@ -15,6 +15,8 @@ use iced::Task;
 
 use super::{App, Dialog, Message};
 use crate::backend::BackendError;
+use crate::model::search::visible;
+pub use crate::model::search::{JobFilter, SearchColumn};
 use crate::search::storage::{self, SearchSettings, StoredTab, MAX_HISTORY_LENGTH};
 use crate::search::{Fetched, SearchEvent, SearchOutcome, SearchResult, Torznab};
 
@@ -57,32 +59,6 @@ pub enum JobStatus {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchColumn {
-    Name,
-    Size,
-    Seeders,
-    Leechers,
-    Engine,
-    Published,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JobFilter {
-    /// 只顯示名稱包含查詢每個詞的結果（qBittorrent 預設「Torrent names only」）。
-    pub names_only: bool,
-    pub min_seeds: String,
-    /// MiB。
-    pub min_size: String,
-    pub max_size: String,
-}
-
-impl Default for JobFilter {
-    fn default() -> Self {
-        JobFilter { names_only: true, min_seeds: String::new(), min_size: String::new(), max_size: String::new() }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct SearchJob {
     pub id: u64,
@@ -110,45 +86,7 @@ impl SearchJob {
 
     /// 篩選與排序後要顯示的結果（索引）。
     pub fn visible(&self) -> Vec<usize> {
-        let words: Vec<String> = {
-            let p = self.pattern.trim();
-            if p.len() > 2 && p.starts_with('"') && p.ends_with('"') {
-                vec![p[1..p.len() - 1].to_lowercase()]
-            } else {
-                p.split(' ').filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
-            }
-        };
-        let min_seeds: i64 = self.filter.min_seeds.trim().parse().unwrap_or(0);
-        let mib = |s: &str| s.trim().parse::<f64>().ok().filter(|v| *v > 0.0).map(|v| (v * 1024.0 * 1024.0) as i64);
-        let (min_size, max_size) = (mib(&self.filter.min_size), mib(&self.filter.max_size));
-        let mut list: Vec<usize> = (0..self.results.len())
-            .filter(|&i| {
-                let r = &self.results[i];
-                let name = r.name.to_lowercase();
-                (!self.filter.names_only || words.iter().all(|w| name.contains(w)))
-                    && (min_seeds <= 0 || r.seeders >= min_seeds)
-                    && min_size.is_none_or(|m| r.size >= m)
-                    && max_size.is_none_or(|m| r.size <= m)
-            })
-            .collect();
-        let (column, descending) = self.sort;
-        list.sort_by(|&a, &b| {
-            let (x, y) = (&self.results[a], &self.results[b]);
-            let order = match column {
-                SearchColumn::Name => x.name.to_lowercase().cmp(&y.name.to_lowercase()),
-                SearchColumn::Size => x.size.cmp(&y.size),
-                SearchColumn::Seeders => x.seeders.cmp(&y.seeders),
-                SearchColumn::Leechers => x.leechers.cmp(&y.leechers),
-                SearchColumn::Engine => x.engine.cmp(&y.engine),
-                SearchColumn::Published => x.pub_date.cmp(&y.pub_date),
-            };
-            if descending {
-                order.reverse()
-            } else {
-                order
-            }
-        });
-        list
+        visible(&self.results, &self.pattern, &self.filter, self.sort)
     }
 
     pub fn status_text(&self) -> String {

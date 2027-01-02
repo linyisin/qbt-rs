@@ -223,8 +223,10 @@ pub fn set_rule(call: &Call) -> Answer {
         return Err(ApiError::bad_params("ruleDef 要是一個物件"));
     };
     let rule = rule_from_json(&name, &definition);
-    for text in [&rule.must_contain, &rule.must_not_contain] {
-        crate::rss::rule::validate_expression(text, rule.use_regex).map_err(ApiError::conflict)?;
+    for (field, text) in [("標題要包含", &rule.must_contain), ("標題不能包含", &rule.must_not_contain)] {
+        if crate::rss::rule::validate_expression(text, rule.use_regex).is_err() {
+            return Err(ApiError::conflict(format!("「{field}」的寫法不正確，請檢查括號有沒有成對")));
+        }
     }
     if !crate::rss::rule::is_valid_episode_filter(&rule.episode_filter) {
         return Err(ApiError::conflict("集數篩選的格式不正確，例如：1x2;8-15;5;30-;"));

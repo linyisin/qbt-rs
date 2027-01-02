@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use crate::model::search::SearchResult;
 use crate::model::share_limits::{Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 use crate::model::{
     ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, TorrentId, TorrentSnapshot, TorrentState, TrackerEntry,
@@ -353,6 +354,59 @@ fn server(fields: &Object) -> Server {
     }
 }
 
+/// 統計（`server_state` 裡桌面「統計」顯示的部分）。時間是微秒、超載是百分比。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Statistics {
+    pub all_time_upload: u64,
+    pub all_time_download: u64,
+    pub session_waste: u64,
+    pub connected_peers: u32,
+    pub write_overload: f64,
+    pub read_overload: f64,
+    pub buffered: u64,
+    pub queued: u64,
+    pub queued_jobs: u32,
+    pub average_job_micros: u64,
+    pub request_latency_micros: u64,
+    pub queued_announces: u32,
+}
+
+fn statistics(fields: &Object) -> Statistics {
+    let f = Fields(fields);
+    let percent = |name| f.text(name).parse().unwrap_or(0.0);
+    Statistics {
+        all_time_upload: f.size("alltime_ul"),
+        all_time_download: f.size("alltime_dl"),
+        session_waste: f.size("total_wasted_session"),
+        connected_peers: f.small("total_peer_connections"),
+        write_overload: percent("write_cache_overload"),
+        read_overload: percent("read_cache_overload"),
+        buffered: f.size("total_buffers_size"),
+        queued: f.size("total_queued_size"),
+        queued_jobs: f.small("queued_io_jobs"),
+        average_job_micros: f.size("average_time_queue"),
+        request_latency_micros: f.size("request_latency"),
+        queued_announces: f.small("queued_tracker_announces"),
+    }
+}
+
+/// `search/results` 的一筆。
+pub fn search_result(fields: &Object) -> SearchResult {
+    let f = Fields(fields);
+    SearchResult {
+        file_url: f.text("fileUrl"),
+        name: f.text("fileName"),
+        size: f.int("fileSize"),
+        seeders: f.int("nbSeeders"),
+        leechers: f.int("nbLeechers"),
+        engine: f.text("engineFullName"),
+        source: f.text("engineName"),
+        site_url: f.text("siteUrl"),
+        desc_link: f.text("descrLink"),
+        pub_date: f.time("pubDate"),
+    }
+}
+
 /// 把 `sync/…` 的差異套用到手上的資料：物件逐欄合併。
 pub fn merge(into: &mut Object, changes: &Object) {
     for (name, value) in changes {
@@ -448,6 +502,15 @@ impl Mirror {
 
     pub fn categories(&self) -> Vec<String> {
         self.categories.keys().cloned().collect()
+    }
+
+    pub fn statistics(&self) -> Statistics {
+        statistics(&self.server)
+    }
+
+    /// 一個分類的設定（路徑與分享限制）。
+    pub fn category(&self, name: &str) -> Object {
+        self.categories.get(name).and_then(Value::as_object).cloned().unwrap_or_default()
     }
 
     pub fn server(&self) -> Server {

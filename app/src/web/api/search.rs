@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // 對照 qBittorrent（commit d9aae7f）src/webui/api/searchcontroller.cpp：
+//   Copyright (C) 2024  Vladimir Golovnev <glassez@yandex.ru>
 //   Copyright (C) 2018  Thomas Piccirello <thomas@piccirello.com>
 //   授權：GPL-2.0-or-later（附 OpenSSL 連結例外）
 //
