@@ -19,3 +19,4 @@ Thumbs.db
 
 # tools/build-web 產生的網頁檔。
 /web/dist/
+/vendor/winit/Cargo.lock

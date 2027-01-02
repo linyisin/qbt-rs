@@ -6,7 +6,8 @@
 //   - 都不是：用第一個開啟「製作 torrent」。
 //   - 「製作 torrent」開著時：第一個當作來源。
 //
-// Windows、macOS、X11 由 winit 通知，一個檔案一個事件；Wayland 見 drop_wayland.rs。
+// Windows、macOS、X11 由 winit 通知：一個檔案一個事件；連結與文字也是同一種事件，「路徑」就是內容
+// （vendor/winit 的修改）。Wayland 見 drop_wayland.rs。
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,13 +28,12 @@ pub enum DropEvent {
     Left,
     /// 放開了：檔案的路徑或連結。
     Dropped(Vec<String>),
-    /// 放開了一個檔案，可能還有別的。
+    /// 放開了一個檔案，可能還有別的；不是完整路徑的是連結或一段文字。
     DroppedFile(PathBuf),
     /// 放開了，但讀不到內容。
     Failed,
 }
 
-#[cfg(target_os = "linux")]
 /// 拖進來的內容是哪些檔案或連結。`uri_list`：text/uri-list（RFC 2483，# 開頭的是註解），否則是純文字，一行一個。
 pub fn dropped_sources(data: &[u8], uri_list: bool) -> Vec<String> {
     String::from_utf8_lossy(data)
@@ -51,8 +51,14 @@ impl App {
             DropEvent::Hovered | DropEvent::Left => Task::none(),
             DropEvent::Dropped(sources) => self.accept_drop(sources),
             DropEvent::DroppedFile(path) => {
-                self.dropped.push(path.to_string_lossy().into_owned());
-                let count = self.dropped.len();
+                let text = path.to_string_lossy();
+                if path.is_absolute() {
+                    self.dropped.push(text.into_owned());
+                } else {
+                    self.dropped.extend(dropped_sources(text.as_bytes(), false));
+                }
+                self.drops += 1;
+                let count = self.drops;
                 Task::perform(async { tokio::time::sleep(COLLECT_FOR).await }, move |()| Message::DropCollected(count))
             }
             DropEvent::Failed => {
@@ -64,10 +70,14 @@ impl App {
 
     /// 過了 `COLLECT_FOR`；那之後又有新的檔案就等下一次。
     pub(super) fn drop_collected(&mut self, count: usize) -> Task<Message> {
-        if count != self.dropped.len() {
+        if count != self.drops {
             return Task::none();
         }
+        self.drops = 0;
         let sources = std::mem::take(&mut self.dropped);
+        if sources.is_empty() {
+            return Task::none();
+        }
         self.accept_drop(sources)
     }
 

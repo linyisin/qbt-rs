@@ -24,6 +24,10 @@ pub struct Info {
     pub value: Option<String>,
     pub checked: Option<bool>,
     pub selected: Option<bool>,
+    /// 下拉選單有沒有展開。
+    pub expanded: Option<bool>,
+    /// 展開的清單：屬於前面那個展開的下拉選單，焦點在它目前的那一項上。
+    pub popup: bool,
     pub disabled: bool,
     /// 可以取得鍵盤焦點。
     pub focusable: bool,
@@ -45,6 +49,8 @@ impl Info {
             value: None,
             checked: None,
             selected: None,
+            expanded: None,
+            popup: false,
             disabled: false,
             focusable: false,
             current: false,
@@ -98,6 +104,10 @@ pub struct Collect {
     focus: Option<usize>,
     current: Option<usize>,
     dialog: Option<usize>,
+    /// 展開的下拉選單，與它的清單裡目前的那一項。
+    expanded: Option<usize>,
+    in_popup: bool,
+    popup_current: Option<usize>,
     /// 前面緊接著的文字：沒有名稱的輸入框與選單用它當名稱（欄位名稱都在欄位前面）。
     before: Option<String>,
     target: Option<Target>,
@@ -120,6 +130,9 @@ impl Collect {
             focus: None,
             current: None,
             dialog: None,
+            expanded: None,
+            in_popup: false,
+            popup_current: None,
             before: None,
             target,
             scale,
@@ -202,6 +215,9 @@ impl Operation<TreeUpdate> for Collect {
         if let Some(checked) = info.checked {
             node.set_toggled(Toggled::from(checked));
         }
+        if let Some(expanded) = info.expanded {
+            node.set_expanded(expanded);
+        }
         if let Some(selected) = info.selected {
             node.set_selected(selected);
         }
@@ -213,8 +229,10 @@ impl Operation<TreeUpdate> for Collect {
             node.set_disabled();
         } else {
             // 只有容器或訊息的不能按。
-            if !matches!(info.role, Role::ListBox | Role::Menu | Role::Alert | Role::Status | Role::MultilineTextInput)
-            {
+            if !matches!(
+                info.role,
+                Role::ListBox | Role::Menu | Role::Alert | Role::Status | Role::Image | Role::MultilineTextInput
+            ) {
                 node.add_action(Action::Click);
             }
             if info.focusable {
@@ -232,9 +250,18 @@ impl Operation<TreeUpdate> for Collect {
         if !matches!(info.role, Role::CheckBox | Role::ComboBox) {
             self.before = None;
         }
+        if info.popup {
+            self.in_popup = true;
+            self.here.item = self.expanded.unwrap_or(self.here.item);
+        }
         let index = self.add(node, info.key, bounds);
         self.items[index].takes_text = !matches!(info.role, Role::ListBox | Role::Menu);
-        if info.current {
+        if info.expanded == Some(true) {
+            self.expanded = Some(index);
+        }
+        if info.current && self.in_popup {
+            self.popup_current = Some(index);
+        } else if info.current {
             self.current = Some(index);
         }
         info.press = self.target.is_some_and(|t| t.press && t.node == self.items[index].id);
@@ -285,7 +312,11 @@ impl Operation<TreeUpdate> for Collect {
     }
 
     fn finish(&self) -> Outcome<TreeUpdate> {
-        let focus = self.focus.or(if self.dialog.is_some() { self.dialog } else { self.current }).unwrap_or(0);
+        let focus = self
+            .popup_current
+            .or(self.focus)
+            .or(if self.dialog.is_some() { self.dialog } else { self.current })
+            .unwrap_or(0);
         let nodes = self.items.iter().enumerate().map(|(index, item)| {
             let mut node = item.node.clone();
             if !item.texts.is_empty() && node.label().is_none() {
@@ -363,6 +394,29 @@ mod tests {
         let update = finish(&tree);
         assert_eq!(update.focus, named(&update, "設定").0);
         assert_eq!(named(&update, "設定").1.role(), Role::Dialog);
+    }
+
+    /// 展開的清單畫在最上層，但是屬於下拉選單，而且螢幕閱讀器要讀的是裡面的那一項。
+    #[test]
+    fn an_open_list_belongs_to_its_dropdown() {
+        let mut tree = Collect::new("視窗".into(), 1.0, None);
+        let mut face = Info { expanded: Some(true), ..Info::new(Role::ComboBox) };
+        tree.text(None, AREA, "分類");
+        tree.custom(None, AREA, &mut face);
+        tree.focusable(None, AREA, &mut Field(true));
+        tree.traverse(&mut |_| {});
+        tree.custom(None, AREA, &mut Info { popup: true, ..Info::new(Role::ListBox) });
+        tree.traverse(&mut |tree| {
+            item(tree, &mut Info::row(true, false), "全部");
+            item(tree, &mut Info::row(false, true), "影片");
+        });
+        let update = finish(&tree);
+        let (face, node) = named(&update, "分類");
+        assert_eq!((node.role(), node.is_expanded()), (Role::ComboBox, Some(true)));
+        let (list, _) = update.nodes.iter().find(|(_, n)| n.role() == Role::ListBox).unwrap();
+        assert_eq!(node.children(), [*list]);
+        assert_ne!(update.focus, face);
+        assert_eq!(update.focus, named(&update, "影片").0);
     }
 
     #[test]

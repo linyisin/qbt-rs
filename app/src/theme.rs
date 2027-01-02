@@ -747,11 +747,6 @@ pub fn chart_grid(t: &Tokens) -> Color {
     t.border_subtle
 }
 
-/// iced_aw 右鍵選單的背景（不遮暗畫面）。
-pub fn context_menu(_theme: &Theme, _status: iced_aw::style::Status) -> iced_aw::style::context_menu::Style {
-    iced_aw::style::context_menu::Style { background: Background::Color(Color::TRANSPARENT) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

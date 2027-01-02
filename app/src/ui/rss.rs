@@ -16,7 +16,6 @@
 use iced::mouse::Interaction;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, text_input, tooltip, Column, Row};
 use iced::{Alignment, Element, Length};
-use iced_aw::ContextMenu;
 
 use crate::a11y::tree::Info;
 use crate::app::{App, Message, Page, RssMessage, RssSelection, RSS_ARTICLE_LIST_ID, RSS_FEED_LIST_ID};
@@ -26,6 +25,7 @@ use crate::rss::html;
 use crate::rss::session::{relative_name, Node};
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::context_area::context_area;
 use super::drag_list::{drag_list, Rows};
 use super::focusable::{described, focusable, group, named, Kind};
 use super::icons::{icon, Icon};
@@ -229,7 +229,7 @@ fn feed_entry<'a>(
     .padding([0.0, size::SPACE_2])
     .style(theme::drop_target(selected, drop_here))
     .on_press_maybe(message.clone());
-    // 右鍵先選取這一項，再由外層的 ContextMenu 開啟選單（同 qBittorrent 與傳輸分頁）。
+    // 右鍵先選取這一項，再由外層的 `context_area` 開啟選單（同 qBittorrent 與傳輸分頁）。
     let mut face = mouse_area(face);
     if let Some(message) = message {
         face = face.on_right_press(message);
@@ -326,9 +326,7 @@ fn feed_list(app: &App) -> Element<'_, Message> {
         dragging.then_some(if drop_folder.is_some() { Interaction::Grabbing } else { Interaction::NotAllowed });
     let list = drag_list(list, rows, cursor, |event| rss(RssMessage::Drag(event)));
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_FEED_LIST_ID);
-    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssFeed))
-        .style(theme::context_menu)
-        .into()
+    context_area(body, MenuId::RssFeed)
 }
 
 /// 拖曳時跟著滑鼠的說明：搬什麼、放開會搬到哪裡。
@@ -421,9 +419,7 @@ fn article_list(app: &App) -> Element<'_, Message> {
         list = list.push(tip(row, hint, tooltip::Position::Right));
     }
     let body = scrollable(list).height(Length::Fill).style(theme::scrollbar).id(RSS_ARTICLE_LIST_ID);
-    ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::RssArticle))
-        .style(theme::context_menu)
-        .into()
+    context_area(body, MenuId::RssArticle)
 }
 
 fn feed_name(app: &App, uid: &str) -> String {

@@ -14,12 +14,12 @@
 // 左右鍵切換選單或開關子選單，Enter／空白鍵執行，Esc 關閉。
 //
 // torrent 列表的右鍵選單（[`MenuId::Torrent`]）也用同一份資料與同一套鍵盤操作：
-// 滑鼠右鍵由 iced_aw 的 ContextMenu 顯示在游標位置；列表有焦點時按 Menu 鍵或 Shift+F10
-// （Windows 與 Qt 開啟右鍵選單的慣例）則由 `ui::root` 疊在目前列的下方。
+// 滑鼠右鍵（`context_area`）開在游標位置；列表有焦點時按 Menu 鍵或 Shift+F10
+// （Windows 與 Qt 開啟右鍵選單的慣例）開在目前列的下方。都由 `ui::root` 疊在最上層。
 // 這樣右鍵選單裡的操作（複製雜湊值、分類、標籤等）不必用滑鼠也能完成（WCAG 2.1.1）。
 
-use iced::widget::{button, column, container, mouse_area, row, space, Column as Col, Row};
-use iced::{Alignment, Element, Length, Padding, Rectangle, Size};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, Column as Col, Id, Row};
+use iced::{Alignment, Element, Length, Padding, Point, Rectangle, Size};
 
 use crate::a11y::tree::{Info, Role};
 use crate::app::{
@@ -27,11 +27,15 @@ use crate::app::{
     ThemePref,
 };
 use crate::format::UnitSystem;
+use crate::model::Column;
 use crate::theme::{self, size, IconTone};
 
-use super::focusable::{described, quiet};
+use super::focusable::described;
 use super::icons::{icon, Icon};
 use super::widgets::{hline, label, small, text_width};
+
+/// 視窗放不下、可以捲動的選單。
+pub const MENU_SCROLL_ID: Id = Id::new("menu");
 
 /// 選單列上的五個選單，加上 torrent 列表的右鍵選單。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +61,8 @@ pub enum MenuId {
     Trackers,
     /// 執行紀錄的右鍵選單（`ExecutionLogWidget::displayContextMenu`）。
     Log,
+    /// 表頭的右鍵選單：要顯示的欄位。
+    Columns,
 }
 
 impl MenuId {
@@ -77,6 +83,7 @@ impl MenuId {
             MenuId::Peers => "peers",
             MenuId::Trackers => "trackers",
             MenuId::Log => "log",
+            MenuId::Columns => "columns",
         }
     }
 
@@ -96,7 +103,8 @@ impl MenuId {
             | MenuId::Tag
             | MenuId::Peers
             | MenuId::Trackers
-            | MenuId::Log => "",
+            | MenuId::Log
+            | MenuId::Columns => "",
         }
     }
 
@@ -244,6 +252,12 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
                     ),
                 ],
             },
+            // qBittorrent 只能在表頭按右鍵；放進選單，鍵盤也開得到。
+            Entry::action(
+                "顯示的欄位…",
+                "",
+                (app.page == crate::app::Page::Transfers).then_some(Message::OpenColumnMenu),
+            ),
             Entry::check("減少動態效果", settings.reduce_motion, Message::SetReduceMotion(!settings.reduce_motion)),
             Entry::Separator,
             // qBittorrent「檢視 → 執行紀錄」：顯示分頁，以及要顯示哪幾類訊息（分頁關閉時停用）。
@@ -313,6 +327,7 @@ pub fn entries(app: &App, menu: MenuId) -> Vec<Entry> {
         MenuId::Peers => peer_entries(app),
         MenuId::Trackers => tracker_entries(app),
         MenuId::Log => log_entries(app),
+        MenuId::Columns => column_entries(app),
         MenuId::RssArticle => rss_article_entries(app),
     }
 }
@@ -405,6 +420,21 @@ fn tag_entries(app: &App) -> Vec<Entry> {
         ),
     ]);
     list
+}
+
+/// 要顯示哪些欄位。名稱欄不能隱藏。
+fn column_entries(app: &App) -> Vec<Entry> {
+    let entry = |state: &crate::app::ColumnState| {
+        let column = state.column;
+        Entry::Action {
+            title: if column == Column::QueuePosition { "#（佇列位置）" } else { column.title() },
+            shortcut: "",
+            message: column.can_hide().then_some(Message::ToggleColumn(column)),
+            checked: Some(state.visible),
+            icon: None,
+        }
+    };
+    app.columns.iter().map(entry).collect()
 }
 
 /// 「檢視 → 執行紀錄」的子選單。
@@ -723,13 +753,23 @@ fn current_row_bounds(app: &App) -> Rectangle {
     Rectangle { x: view.x, y: top, width: view.width, height: size::ROW_HEIGHT }
 }
 
-/// 滑鼠右鍵開啟的右鍵選單內容（由 iced_aw 的 ContextMenu 放在游標位置）。
-pub fn context_panel(app: &App) -> Element<'_, Message> {
-    context_panel_for(app, MenuId::Torrent)
+/// 滑鼠右鍵開啟的選單：左上角在游標，放不下就往左、往上移。
+pub fn place_at(at: Point, menu: Size, window: Size) -> (f32, f32) {
+    ((at.x).min(window.width - menu.width).max(0.0), (at.y).min(window.height - menu.height).max(0.0))
 }
 
-pub fn context_panel_for(app: &App, menu: MenuId) -> Element<'_, Message> {
-    quiet(panel(&entries(app, menu), None, None, false)).into()
+/// 視窗放不下的選單，鍵盤停的那一項看不到時要捲到哪裡。
+pub fn scroll_to_show(list: &[Entry], state: &MenuState, window: Size) -> Option<f32> {
+    let view = window.height - size::SPACE_1 * 2.0;
+    let index = state.highlight.filter(|_| panel_size(list).height > window.height && state.sub.is_none())?;
+    let (top, bottom) = (entry_offset(list, index), entry_offset(list, index + 1));
+    if top < state.scroll {
+        Some(top)
+    } else if bottom > state.scroll + view {
+        Some(bottom - view)
+    } else {
+        None
+    }
 }
 
 /// 側欄裡選取的分類那一列的位置（側欄沒有記錄捲動位置，假設沒有捲動），照 `ui::root` 與
@@ -811,7 +851,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// 開著的下拉選單（含子選單），已經放在正確的位置上；由 `ui::root` 疊在最上層。
 pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
     let list = entries(app, state.root);
-    let (x, y) = if state.root == MenuId::Torrent {
+    let (x, y) = if let Some(at) = state.at {
+        place_at(at, panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Columns {
+        let header = app.table_viewport.map_or(0.0, |view| view.y);
+        place_at(Point::new(current_row_bounds(app).x + size::SPACE_4, header), panel_size(&list), app.window_size)
+    } else if state.root == MenuId::Torrent {
         place_below_row(current_row_bounds(app), panel_size(&list), app.window_size)
     } else if state.root == MenuId::RssFeed {
         let mut order = vec![RssSelection::All, RssSelection::Unread];
@@ -882,27 +927,57 @@ pub fn dropdown(app: &App, state: MenuState) -> Element<'_, Message> {
         (dropdown_x(state.root), size::MENU_BAR_HEIGHT)
     };
 
-    let mut layers: Row<'_, Message> = row![panel(&list, state.highlight, state.sub.map(|s| s.0), false)];
+    let too_tall = panel_size(&list).height > app.window_size.height - y;
+    // 右邊留給捲軸，才不會蓋住快捷鍵。
+    let bar_width = if too_tall { size::SCROLLBAR } else { 0.0 };
+    let x = x.min(app.window_size.width - size::MENU_WIDTH - bar_width).max(0.0);
+    let menu = panel(&list, state.highlight, state.sub.map(|s| s.0), false, bar_width);
+    let menu: Element<'_, Message> = if too_tall {
+        let bar = scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0);
+        let menu = scrollable(menu)
+            .id(MENU_SCROLL_ID)
+            .direction(scrollable::Direction::Vertical(bar))
+            .on_scroll(|view| Message::MenuScrolled(view.absolute_offset().y))
+            .style(theme::scrollbar);
+        mouse_area(menu).on_move(|_| Message::MenuPointerMoved).into()
+    } else {
+        menu
+    };
+    let (mut x, mut layers) = (x, row![menu]);
     if let Some((index, sub_highlight)) = state.sub {
         if let Some(Entry::Submenu { entries: sub, .. }) = list.get(index) {
-            // 子選單接在父選單右邊，上緣對齊觸發的那一項。
-            let top = entry_offset(&list, index);
-            layers =
-                layers.push(container(panel(sub, sub_highlight, None, true)).padding(Padding { top, ..Padding::ZERO }));
+            // 子選單接在父選單右邊（放不下就放左邊），上緣對齊觸發的那一項，不超出視窗底部。
+            let lowest = app.window_size.height - panel_size(sub).height - y;
+            let top = (entry_offset(&list, index) - state.scroll).min(lowest).max(0.0);
+            let sub = container(panel(sub, sub_highlight, None, true, 0.0)).padding(Padding { top, ..Padding::ZERO });
+            if x + size::MENU_WIDTH * 2.0 > app.window_size.width && x >= size::MENU_WIDTH {
+                x -= size::MENU_WIDTH;
+                layers = row![sub].push(layers);
+            } else {
+                layers = layers.push(sub);
+            }
         }
     }
     container(layers).padding(Padding { top: y, left: x, ..Padding::ZERO }).into()
 }
 
 /// 一個選單面板。
-fn panel<'a>(list: &[Entry], highlight: Option<usize>, open_sub: Option<usize>, is_sub: bool) -> Element<'a, Message> {
+fn panel<'a>(
+    list: &[Entry],
+    highlight: Option<usize>,
+    open_sub: Option<usize>,
+    is_sub: bool,
+    bar_width: f32,
+) -> Element<'a, Message> {
     let mut items: Col<'a, Message> = column![];
     for (index, entry) in list.iter().enumerate() {
         let active = highlight == Some(index) || open_sub == Some(index);
         items = items.push(item(entry.clone(), index, active, is_sub));
     }
-    let menu =
-        container(items).width(Length::Fixed(size::MENU_WIDTH)).padding([size::SPACE_1, 0.0]).style(theme::elevated);
+    let menu = container(items)
+        .width(Length::Fixed(size::MENU_WIDTH + bar_width))
+        .padding(Padding { right: bar_width, ..Padding::ZERO.vertical(size::SPACE_1) })
+        .style(theme::elevated);
     described(menu, Info::new(Role::Menu)).into()
 }
 
@@ -1020,6 +1095,27 @@ mod tests {
         assert_eq!(place_below_row(row(300.0), tall, window).1, 10.0, "上下都放不下：貼齊視窗底部");
         let narrow = Size::new(300.0, 800.0);
         assert_eq!(place_below_row(row(100.0), menu, narrow).0, 300.0 - size::MENU_WIDTH, "不超出視窗右邊");
+    }
+
+    #[test]
+    fn a_right_click_menu_stays_in_the_window() {
+        let (window, menu) = (Size::new(1000.0, 800.0), Size::new(size::MENU_WIDTH, 300.0));
+        assert_eq!(place_at(Point::new(100.0, 200.0), menu, window), (100.0, 200.0));
+        assert_eq!(place_at(Point::new(990.0, 790.0), menu, window), (1000.0 - size::MENU_WIDTH, 500.0));
+        assert_eq!(place_at(Point::new(10.0, 10.0), Size::new(size::MENU_WIDTH, 900.0), window), (10.0, 0.0));
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_window_follows_the_keyboard() {
+        let list: Vec<Entry> = (0..40).map(|_| Entry::action("a", "", Some(Message::Noop))).collect();
+        let window = Size::new(800.0, 400.0);
+        let show = |highlight, scroll| {
+            scroll_to_show(&list, &MenuState { highlight, scroll, ..MenuState::new(MenuId::Columns) }, window)
+        };
+        assert_eq!(show(Some(3), 0.0), None);
+        assert_eq!(show(Some(39), 0.0), Some(40.0 * size::MENU_ITEM_HEIGHT - 392.0));
+        assert_eq!(show(Some(0), 500.0), Some(0.0));
+        assert_eq!(scroll_to_show(&list[..5], &MenuState::new(MenuId::Edit), window), None, "放得下");
     }
 
     #[test]

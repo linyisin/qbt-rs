@@ -17,18 +17,21 @@
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry};
 use iced::widget::{
-    button, column, container, pick_list, progress_bar, row, scrollable, space, text_input, tooltip, Column as Col, Row,
+    button, column, container, progress_bar, row, scrollable, space, text_input, tooltip, Column as Col, Row,
 };
 use iced::{mouse, Alignment, Element, Length, Rectangle, Renderer, Size, Theme};
 
-use crate::a11y::tree::Info;
+use crate::a11y::tree::{Info, Role};
 use crate::app::{App, DetailTab, Message, WebSeedMessage, WEB_SEED_INPUT_ID};
 use crate::format::{self, UnitSystem};
 use crate::model::{DownloadPriority, FileColumn, FileSort, StatusGroup, TorrentSnapshot, TrackerState, WebSeedState};
 use crate::theme::{self, size, IconTone, Surface, Tokens};
 
+use super::choice::choice;
+use super::context_area::context_area;
 use super::focusable::{described, focusable, group, Kind};
 use super::icons::{icon, Icon};
+use super::menu_bar::MenuId;
 use super::speed_graph;
 use super::widgets::{
     ellipsize, file_header_cell, hline, icon_button, label, number, primary_button, secondary_button, small, tip,
@@ -182,10 +185,12 @@ fn general<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
 
     // 進度：分塊圖＋百分比。沒有分塊資料（例如還沒有 metadata）時用一般進度條。
     let pieces: Element<'a, Message> = match details.filter(|d| !d.pieces.is_empty()) {
-        Some(d) => Canvas::new(PiecesBar { pieces: &d.pieces, group })
-            .width(Length::Fill)
-            .height(Length::Fixed(size::SPACE_3))
-            .into(),
+        Some(d) => {
+            let bar = Canvas::new(PiecesBar { pieces: &d.pieces, group })
+                .width(Length::Fill)
+                .height(Length::Fixed(size::SPACE_3));
+            described(bar, Info::new(Role::Image)).name(format!("分塊圖，共 {} 塊", d.pieces.len())).into()
+        }
         None => progress_bar(0.0..=1.0, t.progress as f32)
             .girth(Length::Fixed(size::SPACE_3))
             .length(Length::Fill)
@@ -511,7 +516,7 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
                 .spacing(size::SPACE_1 + 2.0)
                 .align_y(Alignment::Center);
             let secs = |s: Option<u64>| s.map(format::format_duration).unwrap_or_else(|| format::NO_DATA.to_string());
-            // 可以選取（多選同 qBittorrent）；右鍵先選取，再由外層的 ContextMenu 開選單。
+            // 可以選取（多選同 qBittorrent）；右鍵先選取，再由外層的 `context_area` 開選單。
             let key = tr.url.clone();
             let selected = app.tracker_list.selected.contains(&key);
             let cursor = focused && app.tracker_list.anchor.as_ref() == Some(&key);
@@ -542,11 +547,7 @@ fn trackers<'a>(app: &'a App, t: &'a TorrentSnapshot) -> Element<'a, Message> {
         })
         .collect();
     let body = table(&c, rows, "這個 torrent 沒有 tracker（只靠 DHT／PEX 尋找使用者）。按右鍵可以新增。");
-    iced_aw::ContextMenu::new(body, move || {
-        super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Trackers)
-    })
-    .style(theme::context_menu)
-    .into()
+    context_area(body, MenuId::Trackers)
 }
 
 // ───────────────────────────── HTTP 來源 ─────────────────────────────
@@ -705,7 +706,7 @@ fn peers(app: &App) -> Element<'_, Message> {
                 text_cell(c[10], format::format_size(Some(p.total_uploaded), u), true),
                 text_cell(c[11], percent(p.relevance), true),
             ]);
-            // 可以選取（同 qBittorrent 的 ExtendedSelection）；右鍵先選取，再由外層的 ContextMenu 開選單。
+            // 可以選取（同 qBittorrent 的 ExtendedSelection）；右鍵先選取，再由外層的 `context_area` 開選單。
             let key = p.address();
             let selected = app.peer_list.selected.contains(&key);
             let cursor = focused && app.peer_list.anchor.as_ref() == Some(&key);
@@ -720,9 +721,7 @@ fn peers(app: &App) -> Element<'_, Message> {
         })
         .collect();
     let body = table(columns, rows, "目前沒有連線中的使用者");
-    iced_aw::ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, crate::ui::menu_bar::MenuId::Peers))
-        .style(theme::context_menu)
-        .into()
+    context_area(body, MenuId::Peers)
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────
@@ -768,20 +767,16 @@ fn content(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center);
             let index = f.index;
             let priority: Element<'_, Message> = if editable && f.priority != DownloadPriority::Mixed {
-                let pick =
-                    pick_list(DownloadPriority::SELECTABLE, Some(f.priority), move |p| Message::FilePriority(index, p))
-                        .on_open(Message::FileMenu(true))
-                        .on_close(Message::FileMenu(false))
-                        .text_size(size::TEXT_TABLE)
-                        .font(theme::FONT_UI)
-                        .padding([2.0, size::SPACE_2])
-                        .width(Length::Fill)
-                        .style(theme::pick_list)
-                        .menu_style(theme::pick_list_menu);
-                focusable(pick, Kind::ChoiceInList)
-                    .name(format!("{}的下載優先度", f.path))
-                    .value(f.priority.label())
-                    .into()
+                choice(
+                    DownloadPriority::SELECTABLE,
+                    Some(f.priority),
+                    move |p| Message::FilePriority(index, p),
+                    |face| face.text_size(size::TEXT_TABLE).padding([2.0, size::SPACE_2]).width(Length::Fill),
+                )
+                .name(format!("{}的下載優先度", f.path))
+                .in_list()
+                .on_toggle(Message::FileMenu)
+                .into()
             } else {
                 label(f.priority.label()).into()
             };

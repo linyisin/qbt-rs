@@ -102,7 +102,6 @@ qbt-rs --help                        # 所有命令列選項
 ## 和 qBittorrent 的差異
 
 - **網頁介面比較精簡**：可以從瀏覽器或 Sonarr 之類的工具操作 torrent，但網頁上還不能改程式的設定，也沒有 RSS 與搜尋（見[說明](docs/web-api.md)）。
-- **拖放文字只支援 Wayland**：檔案在每個平台都可以拖進視窗；直接拖磁力連結或網址，在 Windows、macOS、X11 上還不行。
 - **搜尋外掛不相容**：不能使用 qBittorrent 的 Python 外掛，改用 Torznab 與 JSON 設定檔（見[使用說明](docs/usage.md#搜尋引擎)）。
 
 其他細節上的差異寫在[開發紀錄](docs/progress.md)各功能的「和 qBittorrent 不同」。
@@ -136,6 +135,6 @@ qbt-rs 參考或使用了下列作品，詳細的授權與用途見 [NOTICE](NOT
 - [Noto Sans TC](https://github.com/notofonts/noto-cjk)、[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)（SIL OFL 1.1）、[Lucide](https://github.com/lucide-icons/lucide) 圖示（ISC）。
 - [DB-IP](https://db-ip.com/) 的 IP to Country Lite 資料庫（CC BY 4.0），執行時下載。
 
-編進執行檔的 693 個 Rust 套件的授權全文收在 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+編進執行檔的 805 個 Rust 套件的授權全文收在 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
 
 qbt-rs 是獨立的專案，和 qBittorrent 專案沒有關係，也沒有得到它的認可。

@@ -11,18 +11,17 @@
 // 欄位、對齊、預設顯示、排序規則都來自 `model::Column`（翻譯自 qBittorrent）。
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, checkbox, column, container, mouse_area, progress_bar, row, scrollable, space, tooltip, Column as Col, Row,
-};
+use iced::widget::{button, column, container, mouse_area, progress_bar, row, scrollable, space, tooltip, Row};
 use iced::{mouse, Alignment, Color, Element, Length, Padding};
-use iced_aw::ContextMenu;
 
 use crate::app::{App, ColumnState, Message, TABLE_BODY_ID, TABLE_HEADER_ID};
 use crate::model::{Align, Column, StatusGroup, TorrentSnapshot};
 use crate::theme::{self, size, IconTone, Surface};
 
-use super::focusable::{focusable, group, quiet, Kind};
+use super::context_area::context_area;
+use super::focusable::{focusable, group, Kind};
 use super::icons::{icon, Icon};
+use super::menu_bar::MenuId;
 use super::torrent_rows::{Look, Shared, TorrentRows};
 use super::widgets::{ellipsize, hline, label, number, small, tip, vline};
 
@@ -59,9 +58,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Length::Fill);
 
     // 右鍵選單的內容和鍵盤開啟的版本是同一份資料（`menu_bar::entries(app, MenuId::Torrent)`）。
-    let body = ContextMenu::new(body, move || super::menu_bar::context_panel(app)).style(theme::context_menu);
-
-    column![header, hline(), body].into()
+    column![header, hline(), context_area(body, MenuId::Torrent)].into()
 }
 
 // ───────────────────────────── 表頭 ─────────────────────────────
@@ -83,7 +80,7 @@ fn header<'a>(app: &'a App, columns: &[ColumnState]) -> Element<'a, Message> {
     let strip = container(strip).width(Length::Fill).style(theme::surface(Surface::Header));
 
     // 在表頭按右鍵：選擇要顯示的欄位。
-    ContextMenu::new(strip, move || column_menu(app)).style(theme::context_menu).into()
+    context_area(strip, MenuId::Columns)
 }
 
 fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
@@ -149,38 +146,6 @@ fn header_cell<'a>(app: &'a App, state: ColumnState) -> Element<'a, Message> {
         .on_press(Message::ColumnResizeStart(column));
 
     row![focusable(sort_button, Kind::Button).name(column.title()).selected(sorted).ring_inside(), grip].into()
-}
-
-/// 表頭右鍵選單：38 個欄位的顯示開關。
-fn column_menu<'a>(app: &'a App) -> Element<'a, Message> {
-    let mut list: Col<'a, Message> = column![].spacing(size::SPACE_1).padding(size::SPACE_2);
-    for state in &app.columns {
-        let column = state.column;
-        let title = if column == Column::QueuePosition { "#（佇列位置）" } else { column.title() };
-        let mut check = checkbox(state.visible)
-            .label(title)
-            .size(size::ICON_SMALL)
-            .text_size(size::TEXT_TABLE)
-            .font(theme::FONT_UI)
-            .spacing(size::SPACE_2)
-            .style(theme::check);
-        // 名稱欄不能隱藏。
-        if column.can_hide() {
-            check = check.on_toggle(move |_| Message::ToggleColumn(column));
-        }
-        list = list.push(check);
-    }
-    let menu = container(
-        scrollable(list)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(size::SCROLLBAR).scroller_width(size::SCROLLBAR - 4.0).margin(2.0),
-            ))
-            .style(theme::scrollbar),
-    )
-    .width(Length::Fixed(size::MENU_WIDTH))
-    .max_height(420.0)
-    .style(theme::elevated);
-    quiet(menu).into()
 }
 
 // ───────────────────────────── 內容 ─────────────────────────────

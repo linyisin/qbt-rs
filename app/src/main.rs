@@ -218,6 +218,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     "tag" => MenuId::Tag,
                     "peers" => MenuId::Peers,
                     "trackers" => MenuId::Trackers,
+                    "columns" => MenuId::Columns,
                     other => {
                         return Err(format!("不認得選單「{other}」，請改用 file、edit、view、tools、help、torrent、rss-feed、rss-article、category、tag、peers 或 trackers"))
                     }

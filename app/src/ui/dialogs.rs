@@ -23,6 +23,7 @@ use crate::model::{FileColumn, FileSort, StatusGroup, TorrentId};
 use crate::rss::session::relative_name;
 use crate::theme::{self, size, IconTone};
 
+use super::choice::choice;
 use super::focusable::{focusable, group, multiline, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{
@@ -543,13 +544,18 @@ fn add<'a>(app: &'a App, form: &'a AddForm, link: bool) -> Element<'a, Message> 
             row![
                 container(labeled(
                     "內容配置",
-                    choice(ContentLayout::ALL.to_vec(), form.content_layout, Message::DialogContentLayout, true),
+                    choice_or_text(
+                        ContentLayout::ALL.to_vec(),
+                        form.content_layout,
+                        Message::DialogContentLayout,
+                        true
+                    ),
                 ))
                 .width(Length::FillPortion(1)),
                 container(labeled(
                     "停止條件",
                     // 同 qBittorrent：有 metadata 的（.torrent 檔）沒有「收到 metadata 時」；不開始時停用。
-                    choice(
+                    choice_or_text(
                         StopCondition::ALL
                             .into_iter()
                             .filter(|c| link || *c != StopCondition::MetadataReceived)
@@ -858,8 +864,8 @@ fn share_kind_label(kind: ShareLimitKind) -> &'static str {
     }
 }
 
-/// 下拉選單；`enabled` 為 false 時改成停用的文字框（iced 的 pick_list 沒有停用狀態）。
-fn choice<'a, T>(
+/// 下拉選單；`enabled` 為 false 時改成停用的文字框（下拉選單沒有停用狀態）。
+fn choice_or_text<'a, T>(
     options: Vec<T>,
     selected: T,
     on_select: impl Fn(T) -> Message + 'a,
@@ -876,26 +882,11 @@ where
             .style(theme::text_field)
             .into();
     }
-    let value = selected.to_string();
-    let face = iced::widget::pick_list(options, Some(selected), on_select)
-        .font(theme::FONT_UI)
-        .text_size(size::TEXT_BODY)
-        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-        .width(Length::Fill)
-        .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).value(value).into()
+    choice(options, Some(selected), on_select, |face| face.width(Length::Fill)).into()
 }
 
 fn action_pick<'a>(options: Vec<ShareLimitAction>, selected: ShareLimitAction) -> Element<'a, Message> {
-    let value = selected.to_string();
-    let face = iced::widget::pick_list(options, Some(selected), Message::ShareLimitAction)
-        .font(theme::FONT_UI)
-        .text_size(size::TEXT_BODY)
-        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-        .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu);
-    focusable(face, Kind::Choice).value(value).into()
+    choice(options, Some(selected), Message::ShareLimitAction, |face| face).into()
 }
 
 /// 設定頁的「做種限制」（qBittorrent「選項 → BitTorrent → 做種限制」）。
@@ -1433,7 +1424,7 @@ fn file_log_section<'a>(app: &'a App, f: &'a crate::app::FileLogForm) -> Element
         row![
             toggle("刪除超過", f.delete_old, on, C::DeleteOld),
             number(&f.age, on && f.delete_old, C::Age),
-            container(choice(AgeType::ALL.to_vec(), f.age_type, |v| msg(C::AgeType(v)), on && f.delete_old))
+            container(choice_or_text(AgeType::ALL.to_vec(), f.age_type, |v| msg(C::AgeType(v)), on && f.delete_old))
                 .width(Length::Fixed(size::SETTINGS_UNIT_WIDTH)),
             unit("的備份"),
         ]
@@ -1593,12 +1584,17 @@ fn downloads_page<'a>(app: &'a App, form: &'a SettingsForm) -> Col<'a, Message> 
         row![
             container(labeled(
                 "內容配置",
-                choice(ContentLayout::ALL.to_vec(), f.content_layout, |v| msg(D::ContentLayout(v)), true),
+                choice_or_text(ContentLayout::ALL.to_vec(), f.content_layout, |v| msg(D::ContentLayout(v)), true),
             ))
             .width(Length::FillPortion(1)),
             container(labeled(
                 "停止條件",
-                choice(StopCondition::ALL.to_vec(), f.stop_condition, |v| msg(D::StopCondition(v)), !f.add_stopped),
+                choice_or_text(
+                    StopCondition::ALL.to_vec(),
+                    f.stop_condition,
+                    |v| msg(D::StopCondition(v)),
+                    !f.add_stopped
+                ),
             ))
             .width(Length::FillPortion(1)),
         ]
@@ -1750,7 +1746,7 @@ fn mail_section(f: &crate::app::DownloadsForm) -> Element<'_, Message> {
             .width(Length::Fill),
             container(labeled(
                 "加密",
-                choice(SmtpEncryption::ALL.to_vec(), m.encryption, |v| msg(D::MailEncryption(v)), on)
+                choice_or_text(SmtpEncryption::ALL.to_vec(), m.encryption, |v| msg(D::MailEncryption(v)), on)
             ))
             .width(Length::Fixed(size::SETTINGS_CHOICE_WIDTH)),
         ]
@@ -1900,17 +1896,10 @@ fn speed_page<'a>(form: &'a SettingsForm) -> Col<'a, Message> {
         }
         Element::from(input)
     };
-    // pick_list 沒有停用狀態：排程關閉時改用停用的文字框顯示目前的選擇（同時間欄位）。
+    // 下拉選單沒有停用狀態：排程關閉時改用停用的文字框顯示目前的選擇（同時間欄位）。
     let days: Element<'a, Message> = if f.scheduler {
-        let face = iced::widget::pick_list(ScheduleDays::ALL, Some(f.days), |d| {
-            Message::Settings(SettingsMessage::Speed(S::Days(d)))
-        })
-        .font(theme::FONT_UI)
-        .text_size(size::TEXT_BODY)
-        .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-        .style(theme::pick_list)
-        .menu_style(theme::pick_list_menu);
-        focusable(face, Kind::Choice).value(f.days.label()).into()
+        let on_select = |d| Message::Settings(SettingsMessage::Speed(S::Days(d)));
+        choice(ScheduleDays::ALL, Some(f.days), on_select, |face| face).into()
     } else {
         text_input("", f.days.label())
             .font(theme::FONT_UI)

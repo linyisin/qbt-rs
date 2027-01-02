@@ -5,18 +5,24 @@ use super::focus::Step;
 use super::*;
 
 /// 開著的下拉選單。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuState {
     pub root: MenuId,
     /// 鍵盤（或滑鼠）停在第幾項。
     pub highlight: Option<usize>,
     /// 展開的子選單：（父選單裡的第幾項, 子選單裡停在第幾項）。
     pub sub: Option<(usize, Option<usize>)>,
+    /// 滑鼠右鍵按的位置；沒有就放在目前那一列下面。
+    pub at: Option<Point>,
+    /// 視窗放不下、可以捲動的選單捲了多少。
+    pub scroll: f32,
+    /// 剛用鍵盤捲動過：滑鼠沒有動，只是底下換了一項，不算滑鼠移到那一項上。
+    pub by_keyboard: bool,
 }
 
 impl MenuState {
-    pub(super) fn new(root: MenuId) -> Self {
-        MenuState { root, highlight: None, sub: None }
+    pub fn new(root: MenuId) -> Self {
+        MenuState { root, highlight: None, sub: None, at: None, scroll: 0.0, by_keyboard: false }
     }
 }
 
@@ -327,7 +333,8 @@ impl App {
     /// 用鍵盤開啟選單：停在第一個可以選的項目。
     pub(super) fn open_menu_with_keyboard(&mut self, root: MenuId) {
         let list = menu_bar::entries(self, root);
-        self.menu = Some(MenuState { root, highlight: menu_bar::next_focusable(&list, None, true), sub: None });
+        let highlight = menu_bar::next_focusable(&list, None, true);
+        self.menu = Some(MenuState { highlight, ..MenuState::new(root) });
     }
 
     /// 選單開著時的鍵盤操作。其他快捷鍵在選單開著時都不作用。
@@ -387,8 +394,7 @@ impl App {
                 };
                 match chosen {
                     Some(Entry::Action { message: Some(message), .. }) => {
-                        self.menu = None;
-                        return self.update(message);
+                        return self.update(Message::MenuPick(Box::new(message)));
                     }
                     Some(Entry::Submenu { entries, .. }) => {
                         if let Some(index) = state.highlight {
@@ -407,8 +413,15 @@ impl App {
             }
             _ => {}
         }
+        let scroll = menu_bar::scroll_to_show(&list, &next, self.window_size);
+        next.by_keyboard |= scroll.is_some();
         self.menu = Some(next);
-        Task::none()
+        match scroll {
+            Some(y) => {
+                operation::scroll_to(menu_bar::MENU_SCROLL_ID, scrollable::AbsoluteOffset { x: None, y: Some(y) })
+            }
+            None => Task::none(),
+        }
     }
 
     /// 側欄有焦點時，上下鍵在「狀態」篩選之間移動。

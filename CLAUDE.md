@@ -60,7 +60,7 @@ qbt-rs/
 - `SessionOptions::default()` 的 `listen` 是 `None`：會關掉外來連線和做種，一定要自己設定。
 - v8 到 v9 的 API 有重新整理過，不要照抄 v8 時代的範例。
 - librqbit 是 tokio async，iced 要開 `tokio` feature，讓兩邊共用同一個 runtime。
-- iced 對版本很敏感；iced_aw、表格元件的版本要跟 iced 0.14 對齊。
+- iced 對版本很敏感；附加的元件套件要跟 iced 0.14 對齊（目前都自己做，沒有用）。
 - 大量 torrent 時，每秒的 Tick 只更新有變動的資料，列表只畫看得見的列。
 - 新增 torrent 的編號由 persistence store 配發（上游 582a0d9c；fork 原本自己的修法已經拿掉，2026-12-29）。qbt-rs 的 `concurrent_adds_get_distinct_ids` 是回歸測試。
 - fork 的 `tokio::select!`：`Some(Ok(x)) = futs.next()` 這種寫法在結果是 `Err` 時會停用該分支，其他還沒完成的 future 就沒人處理（傳入連線曾因此卡住，session 也無法釋放）；一律先收下結果再判斷。
@@ -86,6 +86,7 @@ qbt-rs/
 - 會搬使用者檔案的改動，先在 `backend/engine/tests/auto_management.rs` 寫清楚「會搬／不會搬」再實作。重新啟動不搬任何檔案；手動管理的 torrent 只有使用者指定位置、或下載完成要離開未完成的資料夾時才搬。
 - tracker 清單一律用 fork 的 `TrackerList`（順序與層級，BEP 12），文字用 `backend/trackers.rs` 轉換（空行分隔層級）；不要改回 `HashSet<Url>`。誰該宣告由 `tracker_comms/src/tracker_tiers.rs` 的 `plan()` 決定，改規則先改它的測試表（2026-12-29）。
 - `--seed`／`--backend mock` 不能和 `--data-dir`、`--no-dht` 等引擎選項一起用（程式會拒絕）：以前後面的選項會默默換回真的引擎，截圖時就連上網路、請路由器開連接埠（2026-12-29）。
+- `vendor/winit` 是改過的 winit（可以拖進連結與文字），升級 winit 時要重新套用（修改的檔案開頭都有說明）。
 - Wayland 的拖放（`app/src/drop_wayland.rs`）借用 winit 的連線：一定要在 `iced::exit()` 之前 `drop_wayland::stop()`，不然會用到已經關閉的連線；桌面還沒同意動作（`wl_data_offer.action`）就送 `finish` 是違反協定，整個連線會被關掉（2026-12-31）。
 - `ui/root.rs` 最外層固定用 `Stack`：外層的元件種類一變，iced 會丟掉底下所有元件的狀態（捲動位置、按著的列）。
 - fork 的 μTP（`librqbit-utp`，2027-01-02）：已經送出去的封包，編號和內容不可以再改（對方可能收到了，只是確認遺失），試探大小失敗也要原樣重送；只有試探的封包可以禁止分片；`flush()` 不等對方確認。改了要跑 engine-bench 的「μTP」情境；同步上游時不要被蓋掉。
@@ -94,7 +95,7 @@ qbt-rs/
 - 沒選的檔案不建立：fork 的 `FilesystemStorage` 照 libtorrent 把邊界 piece 裡屬於沒選檔案的資料存進 `<下載資料夾>/.<info hash>.parts`（`storage/filesystem/part_file.rs`，格式同 libtorrent），選回來時搬進檔案；`TorrentStorage::set_file_wanted()` 要在第一次讀取前呼叫。新的 storage／middleware 要轉發 `set_file_wanted` 與 `will_read`；同步上游時不要被「init 時建立所有檔案」蓋掉（2026-12-29）。
 
 ## iced 版面對應
-選單列 `iced_aw::MenuBar`／側欄篩選／torrent 列表（iced_table 或 iced_table2）＋右鍵 `iced_aw::ContextMenu`／詳細面板 `iced_aw::Tabs`（一般、Tracker、使用者、內容、速度）／上下分隔 `pane_grid`／速度圖 `canvas`／狀態列。
+選單列 `ui/menu_bar.rs`／側欄篩選／torrent 列表（iced_table 或 iced_table2）＋右鍵 `ui/context_area.rs`／詳細面板 `iced_aw::Tabs`（一般、Tracker、使用者、內容、速度）／上下分隔 `pane_grid`／速度圖 `canvas`／狀態列。
 
 ## UI/UX 設計：使用 ui-ux-pro-max skill
 凡是改到介面外觀或互動的工作（配色、字體、間距、狀態顏色、圖示、深淺色主題、無障礙、速度圖），都要先用 ui-ux-pro-max skill 查詢，再寫 iced 程式碼。

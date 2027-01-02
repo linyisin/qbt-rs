@@ -86,6 +86,7 @@
 | `tools/lt-interop/` | 和 libtorrent 互傳的相容性測試（Python，手動執行） |
 | `tools/engine-bench/` | 和 libtorrent 比較引擎、和 qBittorrent 比較整個程式的速度、CPU 與記憶體（手動執行） |
 | `vendor/iced_tiny_skia/` | iced 用 CPU 繪圖的部分（MIT），改成只重畫有變的地方；`Cargo.toml` 的 `[patch.crates-io]` 指到這裡 |
+| `vendor/winit/` | 視窗系統（Apache-2.0），改成可以把連結與文字拖進視窗，也是用 `[patch.crates-io]`；改了什麼寫在 `src/platform_impl/linux/x11/dnd.rs` 開頭。測試：`cargo test --manifest-path vendor/winit/Cargo.toml --target-dir target/winit --lib -- dnd drop_handler window_delegate` |
 | `packaging/` | 各平台安裝用的檔案（.desktop、Info.plist、.ico、install.cmd）與 CI 用的實際執行測試（`smoke-test.*`） |
 | `docs/` | 使用說明、開發紀錄、手動檢查清單、截圖 |
 
@@ -194,7 +195,7 @@ cargo run -- --seed 7 --theme dark --select 0 --tab peers --menu view --screensh
 | `--backend mock`、`--mock-count <n>`、`--seed <n>` | 用假資料（固定的亂數種子，每次畫面一樣）；mock 模式不讀也不存 `ui.json` |
 | `--theme <system\|light\|dark>`、`--size <寬x高>` | 主題、視窗大小 |
 | `--select <列>`、`--tab <分頁>` | 選取第幾列、詳細面板的分頁 |
-| `--menu <選單>` | 開啟選單或右鍵選單（`file`、`torrent`、`category`、`tag`、`peers`、`trackers`…） |
+| `--menu <選單>` | 開啟選單或右鍵選單（`file`、`torrent`、`category`、`tag`、`peers`、`trackers`、`columns`…） |
 | `--page <transfers\|search\|rss\|log>` | 主視窗的分頁 |
 | `--dialog <對話框>`、`--settings-page <頁>` | 開啟對話框（`settings`、`about`、`creator`…）與設定頁 |
 | `--screenshot <路徑>` | 畫面穩定 2.5 秒後存成 PNG 並結束 |

@@ -61,6 +61,8 @@ jobs:
       - name: 測試（改過的 iced 繪圖）
         if: runner.os == 'Linux'
         run: cargo test --locked -p iced_tiny_skia
+      - name: 測試（改過的 winit：拖進視窗的連結與文字）
+        run: cargo test --manifest-path vendor/winit/Cargo.toml --target-dir target/winit --lib -- dnd drop_handler window_delegate
       - name: 網頁介面
         if: runner.os == 'Linux'
         run: |
