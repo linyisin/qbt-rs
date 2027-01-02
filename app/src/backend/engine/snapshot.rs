@@ -127,7 +127,7 @@ pub(super) fn share_limit_reached(
 pub(super) fn run_info(handle: &Handle, t: &TorrentSnapshot, info: Option<&StaticInfo>) -> crate::autorun::RunInfo {
     let output = handle.output_folder();
     let (file_count, single) =
-        handle.with_metadata(|m| (m.file_infos.len(), m.info.info().files.is_none())).unwrap_or((0, true));
+        handle.with_metadata(|m| (m.file_infos.len(), !m.info.info().is_multi_file())).unwrap_or((0, true));
     let first_file = handle.with_metadata(|m| m.file_infos.first().map(|f| f.relative_filename.clone())).ok().flatten();
     // 單一檔案：內容路徑是那個檔案、沒有根目錄；多檔案：兩者都是 torrent 的資料夾。
     let (content_path, root_path) = match (single, first_file) {

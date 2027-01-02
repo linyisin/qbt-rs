@@ -266,6 +266,16 @@ fn friendly_error(raw: &str) -> String {
     }
 }
 
+/// 做種時的儲存路徑。一般是來源的上一層（torrent 有自己的資料夾）；來源是資料夾、做出來卻是單一檔案的
+/// torrent 時是來源本身：v2 沒有記錄「資料夾裡只有一個檔案」，同 libtorrent 當成單一檔案。
+pub fn seed_folder(source: &Path, torrent: &[u8]) -> PathBuf {
+    let has_folder = librqbit::torrent_from_bytes(torrent).is_ok_and(|t| t.info.data.is_multi_file());
+    if source.is_dir() && !has_folder {
+        return source.to_path_buf();
+    }
+    source.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
 pub fn write_torrent(output: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(output, bytes).map_err(|e| {
         eprintln!("寫入 torrent 檔失敗：{e}");
@@ -298,7 +308,7 @@ fn create_blocking(
 ) -> Result<Created, String> {
     let (bytes, piece_count) = hash_blocking(source, options, job)?;
     write_torrent(output, &bytes)?;
-    let save_path = source.parent().map(Path::to_path_buf).unwrap_or_default();
+    let save_path = seed_folder(source, &bytes);
     Ok(Created { output: output.to_path_buf(), save_path, piece_count, format })
 }
 

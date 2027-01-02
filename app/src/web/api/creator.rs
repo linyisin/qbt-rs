@@ -19,7 +19,9 @@ use serde_json::{json, Value};
 
 use super::super::serialize;
 use super::{done, Answer, ApiError, Call, Params, Reply};
-use crate::app::creator::{check_output, check_source, hash_blocking, tracker_tiers, write_torrent, CreatorJob};
+use crate::app::creator::{
+    check_output, check_source, hash_blocking, seed_folder, tracker_tiers, write_torrent, CreatorJob,
+};
 use crate::backend::{AddRequest, AddSource, Command, MergeTrackers, TorrentBackend};
 
 /// 還沒做完的、全部的最多幾個；超過時丟掉最舊的已完成的。
@@ -117,12 +119,12 @@ fn options(p: &Params) -> Result<TorrentCreatorOptions, ApiError> {
     })
 }
 
-/// 做種：資料就在來源的資料夾裡。
+/// 做種：資料就在來源那裡。
 fn seed(backend: &dyn TorrentBackend, source: &std::path::Path, data: Bytes) {
     let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let request = AddRequest {
+        save_path: seed_folder(source, &data).display().to_string(),
         source: AddSource::Bytes { name: format!("{name}.torrent"), data: data.to_vec() },
-        save_path: source.parent().map(|p| p.display().to_string()).unwrap_or_default(),
         auto_managed: None,
         category: String::new(),
         tags: Vec::new(),

@@ -17,11 +17,18 @@ const FILE: &str = "資料.bin";
 
 impl Fixture {
     fn new(name: &str) -> Fixture {
+        Fixture::made_from(name, |file| file.to_path_buf())
+    }
+
+    /// `source`：要做成 torrent 的是檔案，還是它所在的資料夾。
+    fn made_from(name: &str, source: fn(&std::path::Path) -> PathBuf) -> Fixture {
         let root = TempDir::new(name);
         std::fs::create_dir_all(root.0.join("下載")).unwrap();
-        let source = root.0.join(FILE);
+        let file = root.0.join("單集").join(FILE);
         let content: Vec<u8> = (0..128 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
-        std::fs::write(&source, content).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, content).unwrap();
+        let source = source(&file);
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         let torrent = rt.block_on(async {
             let spawner = librqbit::spawn_utils::BlockingSpawner::new(2);
@@ -76,7 +83,7 @@ impl Fixture {
     /// 把內容先放在那個資料夾，加入之後檢查完就是下載好的。
     fn put_content(&self, folder: &str) {
         std::fs::create_dir_all(self.path(folder)).unwrap();
-        std::fs::copy(self.path(FILE), self.path(folder).join(FILE)).unwrap();
+        std::fs::copy(self.path("單集").join(FILE), self.path(folder).join(FILE)).unwrap();
     }
 
     fn add(&self, category: &str, auto_managed: Option<bool>, save_path: &str) -> TorrentId {
@@ -140,7 +147,8 @@ impl Fixture {
         }
         let mut found = Vec::new();
         find(&self.root.0, &mut found);
-        found.retain(|p| p != &self.root.0);
+        // 做成 torrent 的原始檔不算。
+        found.retain(|p| p != &self.path("單集"));
         assert_eq!(found.len(), 1, "檔案要剛好有一份：{found:?}");
         found[0].strip_prefix(&self.root.0).unwrap().to_string_lossy().replace('\\', "/")
     }
@@ -312,7 +320,11 @@ fn choosing_a_location_and_name_conflicts() {
     let error = wait_for("說明為什麼沒搬", 20, || f.backend().poll(0).errors.into_iter().next());
     assert!(error.what.contains("同名的檔案"), "{error:?}");
     assert_eq!(std::fs::read(f.path("下載/書").join(FILE)).unwrap(), "使用者的另一個檔案".as_bytes(), "沒有覆蓋");
-    assert_eq!(std::fs::read(f.path("第三個").join(FILE)).unwrap(), std::fs::read(f.path(FILE)).unwrap(), "還在");
+    assert_eq!(
+        std::fs::read(f.path("第三個").join(FILE)).unwrap(),
+        std::fs::read(f.path("單集").join(FILE)).unwrap(),
+        "還在"
+    );
 }
 
 /// 新增時的位置：自動、手動、照設定，以及未完成的路徑。
@@ -424,4 +436,38 @@ fn finishing_uses_the_latest_category() {
         state.meta.get_mut(&hash).unwrap().completed_on = Some(1);
     }
     assert_eq!(f.settled().save_path, f.text("下載/書"));
+}
+
+/// 2027-01-02 以前，「資料夾裡只有一個檔案」的 torrent 沒有自己的資料夾。已經在清單裡的留在原處：重新啟動、
+/// 換分類都不搬；自己指定位置時照搬，也不會多出一層資料夾。
+#[test]
+fn torrents_from_before_the_folder_rule_stay_where_they_are() {
+    use crate::backend::ContentLayout;
+    let mut f = Fixture::made_from("engine-auto-old-layout", |file| file.parent().unwrap().to_path_buf());
+    let layout = |f: &Fixture, content_layout| {
+        let settings = f.backend().download_settings().unwrap();
+        f.run(Command::SetDownloadSettings(DownloadSettings { content_layout, ..settings }));
+    };
+    // 舊版留下的樣子：沒有自己的資料夾。
+    layout(&f, ContentLayout::NoSubfolder);
+    f.put_content("下載");
+    let id = f.add("", Some(false), "");
+    layout(&f, ContentLayout::Original);
+    for step in ["加入後", "重新啟動後"] {
+        let t = f.settled();
+        assert_eq!((f.file_is_in().as_str(), t.save_path, t.progress), ("下載", f.text("下載"), 1.0), "{step}");
+        f.restart();
+    }
+    f.run(Command::SetCategory { ids: vec![id.clone()], category: "影片".into() });
+    assert_eq!((f.settled().progress, f.file_is_in().as_str()), (1.0, "下載"));
+    f.run(Command::Move { ids: vec![id.clone()], save_path: f.text("別處") });
+    let t = f.settled();
+    assert_eq!((f.file_is_in().as_str(), t.save_path, t.progress), ("別處", f.text("別處"), 1.0));
+
+    // 新加入的在自己的資料夾裡。
+    f.run(Command::Remove { ids: vec![id], delete_files: true });
+    f.put_content("下載/單集");
+    f.add("", Some(false), "");
+    let t = f.settled();
+    assert_eq!((f.file_is_in().as_str(), t.save_path, t.progress), ("下載/單集", f.text("下載"), 1.0));
 }
