@@ -23,7 +23,7 @@ use quick_xml::encoding::DecodingReader;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use super::entities;
+use qbt_core::entities;
 
 /// 解析出來的一篇文章。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

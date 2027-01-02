@@ -16,8 +16,8 @@ use super::super::view::{Item, View};
 use super::{app, done, split, transfer, Answer, ApiError, Call, Params, Reply};
 use crate::backend::category_paths::{self, CategoryDownloadPath, CategoryPaths};
 use crate::backend::*;
-use crate::model::share_limits::Limit;
 use crate::model::{DownloadPriority, StatusFilter, TorrentId};
+use qbt_core::web_api;
 
 fn view(call: &Call) -> Arc<View> {
     call.context.view.view().0
@@ -318,22 +318,6 @@ pub fn upload_limit(call: &Call) -> Answer {
 // ───────────────────────────── 新增 ─────────────────────────────
 
 /// 新增時的分享限制：沒有或看不懂的是預設。
-fn ratio(value: Option<f64>) -> Limit<f64> {
-    match value {
-        Some(v) if v >= 0.0 && v.is_finite() => Limit::Set(v),
-        Some(-1.0) => Limit::Unlimited,
-        _ => Limit::Default,
-    }
-}
-
-fn minutes(value: Option<i64>) -> Limit<u32> {
-    match value {
-        Some(-1) => Limit::Unlimited,
-        Some(v) => u32::try_from(v).map_or(Limit::Default, Limit::Set),
-        None => Limit::Default,
-    }
-}
-
 /// 磁力連結的 torrent 編號（網址要下載了才知道）。
 fn magnet_id(link: &str) -> Option<String> {
     librqbit::Magnet::parse(link).ok()?.as_id20().map(|id| id.as_string())
@@ -357,11 +341,11 @@ pub fn add(call: &Call) -> Answer {
             .unwrap_or_else(|| call.context.backend.download_settings().is_some_and(|d| d.add_stopped)),
         only_files: None,
         share_limits: ShareLimits {
-            ratio: ratio(p.number("ratioLimit")),
-            seeding_minutes: minutes(p.number("seedingTimeLimit")),
-            inactive_minutes: minutes(p.number("inactiveSeedingTimeLimit")),
-            mode: app::parse_mode(p.text("shareLimitsMode")).unwrap_or_default(),
-            action: app::parse_action(p.text("shareLimitAction")).unwrap_or_default(),
+            ratio: web_api::ratio(p.number("ratioLimit")),
+            seeding_minutes: web_api::minutes(p.number("seedingTimeLimit")),
+            inactive_minutes: web_api::minutes(p.number("inactiveSeedingTimeLimit")),
+            mode: web_api::parse_limits_mode(p.text("shareLimitsMode")).unwrap_or_default(),
+            action: web_api::parse_limit_action(p.text("shareLimitAction")).unwrap_or_default(),
         },
         content_layout: text("contentLayout").and_then(app::parse_layout),
         stop_condition: text("stopCondition").and_then(app::parse_stop),
@@ -567,21 +551,21 @@ fn share_limits(p: &Params, mut limits: ShareLimits) -> Result<ShareLimits, ApiE
     let bad = |name: &str| ApiError::bad_params(format!("參數 {name} 的值不正確"));
     if p.get("ratioLimit").is_some() {
         let value = p.number::<f64>("ratioLimit").filter(|v| v.is_finite() && (*v >= 0.0 || *v == -1.0 || *v == -2.0));
-        limits.ratio = ratio(Some(value.ok_or_else(|| bad("ratioLimit"))?));
+        limits.ratio = web_api::ratio(Some(value.ok_or_else(|| bad("ratioLimit"))?));
     }
     for (name, to) in
         [("seedingTimeLimit", &mut limits.seeding_minutes), ("inactiveSeedingTimeLimit", &mut limits.inactive_minutes)]
     {
         if p.get(name).is_some() {
             let value = p.number::<i64>(name).filter(|v| *v >= -2 && *v <= u32::MAX.into());
-            *to = minutes(Some(value.ok_or_else(|| bad(name))?));
+            *to = web_api::minutes(Some(value.ok_or_else(|| bad(name))?));
         }
     }
     if let Some(mode) = p.get("shareLimitsMode") {
-        limits.mode = app::parse_mode(mode).ok_or_else(|| bad("shareLimitsMode"))?;
+        limits.mode = web_api::parse_limits_mode(mode).ok_or_else(|| bad("shareLimitsMode"))?;
     }
     if let Some(action) = p.get("shareLimitAction") {
-        limits.action = app::parse_action(action).ok_or_else(|| bad("shareLimitAction"))?;
+        limits.action = web_api::parse_limit_action(action).ok_or_else(|| bad("shareLimitAction"))?;
     }
     Ok(limits)
 }
@@ -597,6 +581,14 @@ pub fn set_share_limits(call: &Call) -> Answer {
         call.context.backend.execute(Command::SetShareLimits { ids, limits })?;
     }
     done()
+}
+
+/// 沒有給的不變。
+pub fn set_peer_discovery(call: &Call) -> Answer {
+    let p = call.params;
+    let (dht_disabled, pex_disabled, lsd_disabled) =
+        (p.bool("dhtDisabled"), p.bool("pexDisabled"), p.bool("lsdDisabled"));
+    apply(call, "hashes", |ids| Command::SetPeerDiscovery { ids, dht_disabled, pex_disabled, lsd_disabled })
 }
 
 fn queue(call: &Call, command: fn(Vec<TorrentId>) -> Command) -> Answer {

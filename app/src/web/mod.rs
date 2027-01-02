@@ -11,6 +11,7 @@
 //   - 連線數、標頭與整個要求都有時間或數量的上限。
 
 pub mod api;
+pub mod desktop;
 pub mod guard;
 mod pages;
 pub mod serialize;
@@ -66,6 +67,8 @@ pub enum Event {
     Shutdown,
     /// 伺服器的狀態變了。
     Status(Status),
+    /// 網頁要桌面程式做的事（RSS、搜尋）。
+    Job(desktop::Job),
 }
 
 type Channel = (UnboundedSender<Event>, Mutex<Option<UnboundedReceiver<Event>>>);
@@ -98,6 +101,7 @@ pub struct Context {
     pub backend: Arc<dyn TorrentBackend>,
     pub view: view::Mirror,
     pub events: UnboundedSender<Event>,
+    pub creator: api::creator::Creator,
 }
 
 /// 伺服器現在怎麼樣（設定頁顯示）。
@@ -133,7 +137,7 @@ impl Manager {
                 Ok(None) => (None, Status::Off),
                 Ok(Some(settings)) => {
                     let scheme = if settings.tls.is_some() { "https" } else { "http" };
-                    match start(settings, backend).await {
+                    match start(settings, backend, channel().0.clone()).await {
                         Ok(server) => {
                             let url = format!("{scheme}://127.0.0.1:{}/", server.address.port());
                             (Some(server), Status::Running(url))
@@ -169,13 +173,18 @@ impl Server {
 }
 
 /// 開始監聽。錯誤是給使用者看的說明。
-pub async fn start(settings: Settings, backend: Arc<dyn TorrentBackend>) -> Result<Server, String> {
+pub async fn start(
+    settings: Settings,
+    backend: Arc<dyn TorrentBackend>,
+    events: UnboundedSender<Event>,
+) -> Result<Server, String> {
     let wanted = settings.address;
     let listener = TcpListener::bind(wanted)
         .await
         .map_err(|e| format!("網頁介面不能使用 {wanted}（{e}），請換一個連接埠，或關閉正在使用它的程式"))?;
     let address = listener.local_addr().unwrap_or(wanted);
-    let context = Arc::new(Context { view: view::Mirror::new(backend.clone()), backend, events: channel().0.clone() });
+    let view = view::Mirror::new(backend.clone());
+    let context = Arc::new(Context { view, backend, events, creator: Default::default() });
     let tls = settings.tls.clone().map(tokio_rustls::TlsAcceptor::from);
     let guard = Arc::new(Guard::new(settings, address));
     let task = tokio::spawn(accept(listener, tls, context, guard));

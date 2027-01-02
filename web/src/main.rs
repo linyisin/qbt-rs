@@ -2,11 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod api;
+mod creator;
 mod details;
 mod dialogs;
+mod forms;
 mod icons;
 mod login;
 mod menu;
+mod options;
+mod rss;
+mod search;
+mod settings;
 mod sidebar;
 mod status_bar;
 mod store;
@@ -17,7 +23,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use store::{Session, Store};
+use store::{Page, Session, Store};
 
 fn main() {
     // 載入前的說明（index.html）換成介面。
@@ -112,17 +118,60 @@ fn Main() -> impl IntoView {
                 })}
             </div>
             <p class="hidden" role="status">{move || store.notice.get()}</p>
-            <div class="body">
-                <Show when=move || store.sidebar_open.get()><sidebar::Sidebar/></Show>
-                <main>
-                    <table::Table/>
-                    <Show when=move || store.details_open.get()><details::Details/></Show>
-                </main>
+            <PageTabs/>
+            <div id="page" role="tabpanel" aria-labelledby=move || format!("page-{}", page_index(store.page.get()))>
+                {move || match store.page.get() {
+                    Page::Transfers => view! {
+                        <div class="body">
+                            <Show when=move || store.sidebar_open.get()><sidebar::Sidebar/></Show>
+                            <main>
+                                <Show when=move || store.narrow.get()><table::SortBar/></Show>
+                                <table::Table/>
+                                <Show when=move || store.details_open.get()><details::Details/></Show>
+                            </main>
+                        </div>
+                    }.into_any(),
+                    Page::Search => view! { <search::Search/> }.into_any(),
+                    Page::Rss => view! { <rss::Rss/> }.into_any(),
+                }}
             </div>
             <status_bar::StatusBar/>
         </div>
         <menu::Menu/>
         <dialogs::Dialogs/>
+    }
+}
+
+const PAGES: [(Page, &str, &str); 3] =
+    [(Page::Transfers, "傳輸", icons::LAYERS), (Page::Search, "搜尋", icons::SEARCH), (Page::Rss, "RSS", icons::RSS)];
+
+fn page_index(page: Page) -> usize {
+    PAGES.iter().position(|p| p.0 == page).unwrap_or(0)
+}
+
+#[component]
+fn PageTabs() -> impl IntoView {
+    let store = expect_context::<Store>();
+    let keys = move |e: web_sys::KeyboardEvent| {
+        if let Some(next) = forms::tab_key(&e, page_index(store.page.get_untracked()), PAGES.len(), "page") {
+            store.page.set(PAGES[next].0);
+        }
+    };
+    view! {
+        <div class="tabs">
+            <div role="tablist" aria-label="分頁" on:keydown=keys>
+                {PAGES.iter().enumerate().map(|(i, (page, label, svg))| {
+                    let chosen = move || store.page.get() == *page;
+                    view! {
+                        <button
+                            id=format!("page-{i}") role="tab" aria-controls="page"
+                            aria-selected=move || chosen().to_string() tabindex=move || if chosen() { "0" } else { "-1" }
+                            on:click=move |_| store.page.set(*page)
+                        >{icons::icon(svg)}{*label}</button>
+                    }
+                }).collect_view()}
+            </div>
+        </div>
     }
 }
 

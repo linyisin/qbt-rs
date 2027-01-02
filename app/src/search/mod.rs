@@ -60,24 +60,7 @@ pub fn category_name(category: &str) -> &str {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SearchResult {
-    pub file_url: String,
-    pub name: String,
-    /// 位元組；-1 表示不知道。
-    pub size: i64,
-    /// -1 表示不知道。
-    pub seeders: i64,
-    pub leechers: i64,
-    /// 顯示的搜尋引擎名稱。
-    pub engine: String,
-    /// 來源的代碼（`Source::id`），下載時用。
-    pub source: String,
-    pub site_url: String,
-    pub desc_link: String,
-    /// Unix 秒。
-    pub pub_date: Option<i64>,
-}
+pub use crate::model::search::SearchResult;
 
 /// 搜尋過程中的事件。
 #[derive(Clone, Debug)]

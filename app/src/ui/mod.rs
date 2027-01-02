@@ -1,6 +1,8 @@
 // qbt-rs — 介面元件
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod choice;
+pub mod context_area;
 pub mod creator;
 pub mod details;
 pub mod dialogs;

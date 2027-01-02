@@ -72,7 +72,7 @@ fn variables() -> String {
         let name = group.name();
         css += &format!(
             ".tone.{name}{{color:var(--{name}-text)}}.tone.{name} .icon{{color:var(--{name}-icon)}}\
-             .fill.{name}{{background:var(--{name}-icon)}}polyline.{name}{{stroke:var(--{name}-icon)}}\n"
+             .fill.{name}{{background:var(--{name}-icon)}}polyline.{name}{{stroke:var(--{name}-icon)}}.pieces.{name}{{fill:var(--{name}-icon)}}\n"
         );
     }
     css

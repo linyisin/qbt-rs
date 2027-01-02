@@ -45,6 +45,19 @@ fn files_reported_one_by_one_are_handled_together() {
     assert_eq!(source_shown(&app), Some(files[1].as_str()));
 }
 
+/// winit 把連結與文字也當成一個「檔案」交出來（vendor/winit）。
+#[test]
+fn links_and_text_from_winit_are_added() {
+    let mut app = app(3);
+    for dropped in ["https://example.org/a%20b.torrent", "說明\r\nmagnet:?xt=urn:btih:1\r\n", " "] {
+        let _ = app.update(Message::Drop(DropEvent::DroppedFile(dropped.into())));
+    }
+    let _ = app.update(Message::DropCollected(3));
+    assert_eq!(source_shown(&app), Some("https://example.org/a%20b.torrent"));
+    let _ = app.update(key(Named::Escape));
+    assert_eq!(source_shown(&app), Some("magnet:?xt=urn:btih:1"));
+}
+
 #[test]
 fn other_files_open_the_torrent_creator() {
     let mut app = app(3);

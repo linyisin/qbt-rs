@@ -8,12 +8,90 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use crate::model::search::SearchResult;
+use crate::model::share_limits::{Limit, ShareLimitAction, ShareLimits, ShareLimitsMode};
 use crate::model::{
     ConnectionStatus, DownloadPriority, FileEntry, PeerInfo, TorrentId, TorrentSnapshot, TorrentState, TrackerEntry,
     TrackerState, MAX_RATIO,
 };
 
 pub type Object = Map<String, Value>;
+
+/// 分享限制的判斷方式（qBittorrent `ShareLimitsMode`）。
+pub fn limits_mode(mode: ShareLimitsMode) -> &'static str {
+    match mode {
+        ShareLimitsMode::Default => "Default",
+        ShareLimitsMode::MatchAny => "MatchAny",
+        ShareLimitsMode::MatchAll => "MatchAll",
+    }
+}
+
+pub fn parse_limits_mode(text: &str) -> Option<ShareLimitsMode> {
+    use ShareLimitsMode::*;
+    [Default, MatchAny, MatchAll].into_iter().find(|m| limits_mode(*m) == text)
+}
+
+/// 達到分享限制時做什麼（qBittorrent `ShareLimitAction`）。
+pub fn limit_action(action: ShareLimitAction) -> &'static str {
+    match action {
+        ShareLimitAction::Default => "Default",
+        ShareLimitAction::Stop => "Stop",
+        ShareLimitAction::Remove => "Remove",
+        ShareLimitAction::RemoveWithContent => "RemoveWithContent",
+        ShareLimitAction::EnableSuperSeeding => "EnableSuperSeeding",
+    }
+}
+
+pub fn parse_limit_action(text: &str) -> Option<ShareLimitAction> {
+    use ShareLimitAction::*;
+    [Default, Stop, Remove, RemoveWithContent, EnableSuperSeeding].into_iter().find(|a| limit_action(*a) == text)
+}
+
+/// -2 是預設、-1 是不限制。
+pub fn ratio(value: Option<f64>) -> Limit<f64> {
+    match value {
+        Some(v) if v >= 0.0 && v.is_finite() => Limit::Set(v),
+        Some(-1.0) => Limit::Unlimited,
+        _ => Limit::Default,
+    }
+}
+
+pub fn minutes(value: Option<i64>) -> Limit<u32> {
+    match value {
+        Some(-1) => Limit::Unlimited,
+        Some(v) => u32::try_from(v).map_or(Limit::Default, Limit::Set),
+        None => Limit::Default,
+    }
+}
+
+pub fn ratio_limit(limit: Limit<f64>) -> f64 {
+    match limit {
+        Limit::Default => -2.0,
+        Limit::Unlimited => -1.0,
+        Limit::Set(value) => value,
+    }
+}
+
+pub fn minutes_limit(limit: Limit<u32>) -> i64 {
+    match limit {
+        Limit::Default => -2,
+        Limit::Unlimited => -1,
+        Limit::Set(value) => value.into(),
+    }
+}
+
+/// 一個 torrent 或分類自己的分享限制。
+pub fn share_limits(fields: &Object) -> ShareLimits {
+    let f = Fields(fields);
+    let number = |name| fields.get(name).and_then(Value::as_i64);
+    ShareLimits {
+        ratio: ratio(fields.get("ratio_limit").and_then(Value::as_f64)),
+        seeding_minutes: minutes(number("seeding_time_limit")),
+        inactive_minutes: minutes(number("inactive_seeding_time_limit")),
+        mode: parse_limits_mode(&f.text("share_limits_mode")).unwrap_or_default(),
+        action: parse_limit_action(&f.text("share_limit_action")).unwrap_or_default(),
+    }
+}
 
 /// 狀態在 API 裡的名稱（qBittorrent `torrentStateToString`）。
 pub fn state_name(state: TorrentState) -> &'static str {
@@ -127,6 +205,10 @@ pub fn torrent(hash: &str, fields: &Object, now: i64) -> TorrentSnapshot {
         save_path: f.text("save_path"),
         download_path: f.text("download_path"),
         auto_managed: f.bool("auto_tmm"),
+        share_limits: share_limits(fields),
+        dht_disabled: f.bool("dht_disabled"),
+        pex_disabled: f.bool("pex_disabled"),
+        lsd_disabled: f.bool("lsd_disabled"),
         info_hash_v1: text("infohash_v1"),
         info_hash_v2: text("infohash_v2"),
         ..TorrentSnapshot::new(TorrentId::from(hash), f.text("name"), state)
@@ -272,6 +354,59 @@ fn server(fields: &Object) -> Server {
     }
 }
 
+/// 統計（`server_state` 裡桌面「統計」顯示的部分）。時間是微秒、超載是百分比。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Statistics {
+    pub all_time_upload: u64,
+    pub all_time_download: u64,
+    pub session_waste: u64,
+    pub connected_peers: u32,
+    pub write_overload: f64,
+    pub read_overload: f64,
+    pub buffered: u64,
+    pub queued: u64,
+    pub queued_jobs: u32,
+    pub average_job_micros: u64,
+    pub request_latency_micros: u64,
+    pub queued_announces: u32,
+}
+
+fn statistics(fields: &Object) -> Statistics {
+    let f = Fields(fields);
+    let percent = |name| f.text(name).parse().unwrap_or(0.0);
+    Statistics {
+        all_time_upload: f.size("alltime_ul"),
+        all_time_download: f.size("alltime_dl"),
+        session_waste: f.size("total_wasted_session"),
+        connected_peers: f.small("total_peer_connections"),
+        write_overload: percent("write_cache_overload"),
+        read_overload: percent("read_cache_overload"),
+        buffered: f.size("total_buffers_size"),
+        queued: f.size("total_queued_size"),
+        queued_jobs: f.small("queued_io_jobs"),
+        average_job_micros: f.size("average_time_queue"),
+        request_latency_micros: f.size("request_latency"),
+        queued_announces: f.small("queued_tracker_announces"),
+    }
+}
+
+/// `search/results` 的一筆。
+pub fn search_result(fields: &Object) -> SearchResult {
+    let f = Fields(fields);
+    SearchResult {
+        file_url: f.text("fileUrl"),
+        name: f.text("fileName"),
+        size: f.int("fileSize"),
+        seeders: f.int("nbSeeders"),
+        leechers: f.int("nbLeechers"),
+        engine: f.text("engineFullName"),
+        source: f.text("engineName"),
+        site_url: f.text("siteUrl"),
+        desc_link: f.text("descrLink"),
+        pub_date: f.time("pubDate"),
+    }
+}
+
 /// 把 `sync/…` 的差異套用到手上的資料：物件逐欄合併。
 pub fn merge(into: &mut Object, changes: &Object) {
     for (name, value) in changes {
@@ -367,6 +502,15 @@ impl Mirror {
 
     pub fn categories(&self) -> Vec<String> {
         self.categories.keys().cloned().collect()
+    }
+
+    pub fn statistics(&self) -> Statistics {
+        statistics(&self.server)
+    }
+
+    /// 一個分類的設定（路徑與分享限制）。
+    pub fn category(&self, name: &str) -> Object {
+        self.categories.get(name).and_then(Value::as_object).cloned().unwrap_or_default()
     }
 
     pub fn server(&self) -> Server {

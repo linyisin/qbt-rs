@@ -15,10 +15,11 @@ use serde_json::Value;
 use qbt_core::format::UnitSystem;
 use qbt_core::model::{tracker_host_of, Column, SortSpec, StatusFilter, TorrentFilter, TorrentId, TorrentSnapshot};
 use qbt_core::size;
-use qbt_core::web_api::{Mirror, Server};
+use qbt_core::web_api::{Mirror, Object, Server, Statistics};
 
 use crate::api::{self, Failure};
 use crate::dialogs::Dialog;
+use crate::menu::MenuKind;
 
 /// 多久同步一次（毫秒），同伺服器建議的 `refresh_interval`。
 const INTERVAL: u32 = 1500;
@@ -31,6 +32,14 @@ pub enum Session {
     Unknown,
     LoggedOut,
     LoggedIn,
+}
+
+/// 主要的分頁，同桌面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Transfers,
+    Search,
+    Rss,
 }
 
 /// 側欄的清單。
@@ -132,8 +141,9 @@ pub struct Store {
     pub sidebar_open: RwSignal<bool>,
     pub details_open: RwSignal<bool>,
     pub dialog: RwSignal<Option<Dialog>>,
-    /// 右鍵選單的位置。
-    pub menu: RwSignal<Option<(f64, f64)>>,
+    /// 開著的選單與它的位置。
+    pub menu: RwSignal<Option<(MenuKind, f64, f64)>>,
+    pub page: RwSignal<Page>,
     pub error: RwSignal<Option<String>>,
     /// 念給螢幕閱讀器聽的通知。
     pub notice: RwSignal<String>,
@@ -196,6 +206,7 @@ impl Store {
             details_open: RwSignal::new(!narrow),
             dialog: RwSignal::new(None),
             menu: RwSignal::new(None),
+            page: RwSignal::new(Page::Transfers),
             error: RwSignal::new(None),
             notice: RwSignal::default(),
             mirror: StoredValue::new(Mirror::default()),
@@ -342,6 +353,14 @@ impl Store {
     /// 伺服器給的、共用模型裡沒有的欄位。
     pub fn field(self, hash: &str, name: &str) -> String {
         self.mirror.with_value(|m| m.field(hash, name))
+    }
+
+    pub fn statistics(self) -> Statistics {
+        self.mirror.with_value(Mirror::statistics)
+    }
+
+    pub fn category(self, name: &str) -> Object {
+        self.mirror.with_value(|m| m.category(name))
     }
 
     pub fn fail(self, failure: Failure) {

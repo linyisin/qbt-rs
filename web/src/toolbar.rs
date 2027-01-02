@@ -4,11 +4,11 @@
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 
-use crate::dialogs::{self, Dialog};
-use crate::store::Store;
-use crate::{api, icons, is_typing, menu, set_theme, store};
+use crate::dialogs;
+use crate::menu::MenuKind;
+use crate::store::{Page, Store};
+use crate::{icons, is_typing, menu, set_theme, store};
 
 const THEMES: [(&str, &str); 3] = [("", "跟隨系統"), ("light", "淺色"), ("dark", "深色")];
 
@@ -34,56 +34,54 @@ pub fn Toolbar() -> impl IntoView {
         }
     });
     on_cleanup(move || keys.remove());
-    let more = move |e: web_sys::MouseEvent| {
+    let show_menu = move |e: web_sys::MouseEvent, menu: MenuKind| {
         let at = event_target::<web_sys::Element>(&e);
         let button = at.closest("button").ok().flatten().unwrap_or(at).get_bounding_client_rect();
-        store.menu.set(Some((button.left(), button.bottom() + 4.0)));
+        store.menu.set(Some((menu, button.left(), button.bottom() + 4.0)));
     };
-    let logout = move |_| {
-        spawn_local(async move {
-            match api::post("auth/logout", &[]).await {
-                Ok(_) => store.logged_out(),
-                Err(failure) => store.fail(failure),
-            }
-        })
-    };
+    let transfers = move || store.page.get() == Page::Transfers;
     view! {
         <header class="toolbar">
             <button
-                class="tool" title="側欄" aria-label="側欄"
+                class="tool" title="側欄" aria-label="側欄" disabled=move || store.page.get() == Page::Search
                 aria-expanded=move || store.sidebar_open.get().to_string()
                 on:click=move |_| store.sidebar_open.update(|o| *o = !*o)
             >{icons::icon(icons::LIST)}</button>
             <button class="tool" title="新增 torrent" aria-label="新增 torrent" on:click=move |_| dialogs::add(store, None)>
                 {icons::icon(icons::PLUS)}
             </button>
-            <span class="gap"></span>
-            {button("開始", icons::PLAY, |s| s.run_selected("torrents/start", vec![]))}
-            {button("停止", icons::PAUSE, |s| s.run_selected("torrents/stop", vec![]))}
-            {button("移除…", icons::TRASH, dialogs::remove)}
-            <button
-                class="tool" title="更多操作" aria-label="更多操作" aria-haspopup="menu" disabled=none on:click=more
-            >{icons::icon(icons::CHEVRON_DOWN)}</button>
-            <label class="search">
-                {icons::icon(icons::SEARCH)}
-                <span class="hidden">"篩選 torrent 名稱"</span>
-                <input
-                    node_ref=search type="search" placeholder="篩選 torrent 名稱…"
-                    prop:value=move || store.search.get()
-                    on:input=move |e| store.search.set(event_target_value(&e))
-                />
-            </label>
-            <button
-                class="tool" title="詳細資料" aria-label="詳細資料"
-                aria-expanded=move || store.details_open.get().to_string()
-                on:click=move |_| store.details_open.update(|o| *o = !*o)
-            >{icons::icon(icons::INFO)}</button>
-            <button
-                class="tool wide-only" title="選擇欄位" aria-label="選擇欄位"
-                on:click=move |_| store.dialog.set(Some(Dialog::Columns))
-            >{icons::icon(icons::SETTINGS)}</button>
+            <Show when=transfers>
+                <span class="gap"></span>
+                {button("開始", icons::PLAY, |s| s.run_selected("torrents/start", vec![]))}
+                {button("停止", icons::PAUSE, |s| s.run_selected("torrents/stop", vec![]))}
+                {button("移除…", icons::TRASH, dialogs::remove)}
+                <button
+                    class="tool" title="更多操作" aria-label="更多操作" aria-haspopup="menu" disabled=none
+                    on:click=move |e| show_menu(e, MenuKind::Torrent)
+                >{icons::icon(icons::CHEVRON_DOWN)}</button>
+            </Show>
+            <span class="push"></span>
+            <Show when=transfers>
+                <label class="search">
+                    {icons::icon(icons::SEARCH)}
+                    <span class="hidden">"篩選 torrent 名稱"</span>
+                    <input
+                        node_ref=search type="search" placeholder="篩選 torrent 名稱…"
+                        prop:value=move || store.search.get()
+                        on:input=move |e| store.search.set(event_target_value(&e))
+                    />
+                </label>
+                <button
+                    class="tool" title="詳細資料" aria-label="詳細資料"
+                    aria-expanded=move || store.details_open.get().to_string()
+                    on:click=move |_| store.details_open.update(|o| *o = !*o)
+                >{icons::icon(icons::INFO)}</button>
+            </Show>
             <span class="wide-only"><ThemePicker/></span>
-            <button class="tool" title="登出" aria-label="登出" on:click=logout>{icons::icon(icons::LOCK)}</button>
+            <button
+                class="tool" title="程式選單：設定、製作 torrent、統計、登出" aria-label="程式選單" aria-haspopup="menu"
+                on:click=move |e| show_menu(e, MenuKind::Program)
+            >{icons::icon(icons::SETTINGS)}</button>
         </header>
     }
 }

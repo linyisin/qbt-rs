@@ -8,6 +8,7 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 
 use qbt_core::format::{format_count, format_duration, format_progress, format_size, format_speed, NO_DATA};
+use qbt_core::model::pieces::piece_runs;
 use qbt_core::model::{Column, DownloadPriority, FileColumn, FileEntry, FileSort, PeerInfo, StatusGroup, TrackerState};
 use qbt_core::web_api::{self, TrackerRow};
 
@@ -187,6 +188,7 @@ fn General(data: Data) -> impl IntoView {
             </span>
             <span class="number">{move || format_progress(progress())}</span>
         </div>
+        <Pieces/>
         <h3>"傳輸"</h3>
         <dl>
             {column(Column::Status)}
@@ -231,6 +233,56 @@ fn General(data: Data) -> impl IntoView {
             {column(Column::SavePath)}
             {pair("註解", move || text("comment"))}
         </dl>
+    }
+}
+
+/// 分塊圖：哪些地方已經有了。有多的分塊時才重讀。
+#[component]
+fn Pieces() -> impl IntoView {
+    const COLUMNS: usize = 400;
+    let store = expect_context::<Store>();
+    // （torrent, 每一塊有沒有）。
+    let pieces = RwSignal::new((String::new(), Vec::<bool>::new()));
+    let wanted = Memo::new(move |_| store.current().map(|t| (t.id.0.clone(), t.completed_size, t.has_metadata)));
+    let (busy, last) = (StoredValue::new(false), StoredValue::new((String::new(), 0)));
+    Effect::new(move |_| {
+        // 跟著同步，但是內容沒變就不讀；上一次還沒回來也先不讀，下次同步再看。
+        store.tick.track();
+        let Some((hash, size, true)) = wanted.get() else { return };
+        if busy.get_value() || last.with_value(|(h, s)| *h == hash && *s == size) {
+            return;
+        }
+        busy.set_value(true);
+        spawn_local(async move {
+            let answer = api::get("torrents/pieceStates", &[("hash", &hash)]).await;
+            if busy.try_set_value(false).is_some() {
+                return;
+            }
+            if let Ok(Value::Array(states)) = answer {
+                last.set_value((hash.clone(), size));
+                pieces.set((hash, states.iter().map(|s| *s == 2).collect()));
+            }
+        });
+    });
+    let shown = move || {
+        let hash = store.cursor.get()?;
+        pieces.with(|(of, list)| (*of == hash && !list.is_empty()).then(|| list.clone()))
+    };
+    move || {
+        shown().map(|list| {
+            let have = list.iter().filter(|p| **p).count();
+            let label = format!("分塊圖：{} 塊裡有 {have} 塊", list.len());
+            let tone = store.current().map_or("", |t| StatusGroup::of(t.state).name());
+            let class = format!("pieces {tone}");
+            let parts = piece_runs(&list, COLUMNS).into_iter().filter(|(_, _, part)| *part > 0.0);
+            view! {
+                <svg class=class viewBox=format!("0 0 {COLUMNS} 1") preserveAspectRatio="none" role="img" aria-label=label>
+                    {parts.map(|(x, width, part)| view! {
+                        <rect x=x y="0" width=width height="1" fill-opacity=part></rect>
+                    }).collect_view()}
+                </svg>
+            }
+        })
     }
 }
 

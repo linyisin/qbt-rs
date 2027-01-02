@@ -46,7 +46,7 @@ fn alt(c: &str) -> Message {
 fn alt_mnemonic_opens_menu_and_enter_runs_the_item() {
     let mut app = app(10);
     let _ = app.update(alt("v"));
-    assert_eq!(app.menu, Some(MenuState { root: MenuId::View, highlight: Some(0), sub: None }));
+    assert_eq!(app.menu, Some(MenuState { highlight: Some(0), ..MenuState::new(MenuId::View) }));
     assert!(app.settings.show_toolbar);
     let _ = app.update(key(Named::Enter));
     assert!(!app.settings.show_toolbar, "「工具列」被取消勾選");
@@ -311,4 +311,41 @@ fn piece_order_menu_follows_qbittorrent() {
     let _ = app.update(message.unwrap());
     app.refresh();
     assert!(app.torrents[&todo].first_last_piece);
+}
+
+/// 對話框裡的下拉選單展開時，Esc 只關清單；同一個 Esc 也會從「被吃掉的 Esc」那邊通知一次。
+#[test]
+fn escape_closes_an_open_list_before_the_dialog() {
+    let mut app = app(3);
+    let _ = app.update(Message::OpenDialog(Box::new(Dialog::About)));
+    let _ = app.update(Message::ListEscaped);
+    let _ = app.update(Message::CapturedEscape);
+    assert!(app.dialog.is_some());
+    let _ = app.update(Message::CapturedEscape);
+    assert!(app.dialog.is_none());
+    // 沒有對話框時不會有第二次通知，不能記著。
+    let _ = app.update(Message::ListEscaped);
+    let _ = app.update(Message::OpenDialog(Box::new(Dialog::About)));
+    let _ = app.update(Message::CapturedEscape);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn right_click_menus_work_with_the_keyboard() {
+    let mut app = app(3);
+    app.selection.clear();
+    let at = Point::new(300.0, 200.0);
+    let _ = app.update(Message::MenuOpenAt(MenuId::Torrent, at));
+    assert!(app.menu.is_none(), "沒有選取就沒有能用的項目");
+
+    let _ = app.update(Message::MenuOpenAt(MenuId::Columns, at));
+    assert_eq!(app.menu.unwrap().at, Some(at));
+    let _ = app.update(key(Named::ArrowDown));
+    let shown = |app: &App| app.columns[0].visible;
+    let before = shown(&app);
+    let _ = app.update(key(Named::Enter));
+    assert_ne!(shown(&app), before);
+    assert!(app.menu.is_some(), "常常要換好幾個欄位，不關");
+    let _ = app.update(key(Named::Escape));
+    assert!(app.menu.is_none());
 }

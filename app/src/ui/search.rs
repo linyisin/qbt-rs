@@ -7,8 +7,7 @@
 // 數字欄位靠右、用等寬數字（CLAUDE.md §6）；搜尋狀態用圖示＋文字，不只靠顏色。
 
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, pick_list, row, scrollable, space, text_input, tooltip, Column,
-    Row,
+    button, checkbox, column, container, mouse_area, row, scrollable, space, text_input, tooltip, Column, Row,
 };
 use iced::{Alignment, Element, Length};
 
@@ -19,6 +18,7 @@ use crate::model::StatusGroup;
 use crate::search::category_name;
 use crate::theme::{self, size, IconTone, Surface};
 
+use super::choice::choice;
 use super::focusable::{described, focusable, group, named, Kind};
 use super::icons::{icon, Icon};
 use super::widgets::{body, ellipsize, icon_button, label, note, number, primary_button, secondary_button, small, tip};
@@ -70,12 +70,6 @@ fn top_bar(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .style(theme::text_field);
     let query = named("搜尋 torrent", query);
-    let category_value = selected_category.as_ref().map(ToString::to_string).unwrap_or_default();
-    let pick = |w: f32| {
-        (w, theme::pick_list as fn(&iced::Theme, iced::widget::pick_list::Status) -> iced::widget::pick_list::Style)
-    };
-    let (cw, cs) = pick(140.0);
-    let (pw, ps) = pick(180.0);
     let action: Element<'_, Message> = if running {
         secondary_button("停止", Some(msg(SearchMessage::Stop)))
     } else {
@@ -86,51 +80,38 @@ fn top_bar(app: &App) -> Element<'_, Message> {
             tip(query, crate::platform::shortcuts("按 Enter 開始搜尋（Ctrl+F 跳到這裡）"), tooltip::Position::Bottom),
             // 搜尋紀錄（qBittorrent 用輸入框的自動完成；iced 沒有，改成下拉選單，新的在上）。
             tip(
-                focusable(
-                    pick_list(app.search_history.iter().rev().cloned().collect::<Vec<_>>(), None::<String>, |p| msg(
-                        SearchMessage::History(p)
-                    ),)
-                    .placeholder(if app.search_history.is_empty() { "沒有搜尋紀錄" } else { "最近的搜尋" })
-                    .text_size(size::TEXT_TABLE)
-                    .font(theme::FONT_UI)
-                    .width(Length::Fixed(cw))
-                    .style(cs)
-                    .menu_style(theme::pick_list_menu),
-                    Kind::Choice
+                choice(
+                    app.search_history.iter().rev().cloned().collect::<Vec<_>>(),
+                    None,
+                    |p| msg(SearchMessage::History(p)),
+                    |face| {
+                        let hint = if app.search_history.is_empty() { "沒有搜尋紀錄" } else { "最近的搜尋" };
+                        face.placeholder(hint).text_size(size::TEXT_TABLE).width(Length::Fixed(140.0))
+                    },
                 )
                 .name("最近的搜尋"),
                 "最近的搜尋",
                 tooltip::Position::Bottom,
             ),
             tip(
-                focusable(
-                    pick_list(categories, selected_category, |c| msg(SearchMessage::Category(c)))
-                        .text_size(size::TEXT_TABLE)
-                        .font(theme::FONT_UI)
-                        .width(Length::Fixed(cw))
-                        .style(cs)
-                        .menu_style(theme::pick_list_menu),
-                    Kind::Choice
+                choice(
+                    categories,
+                    selected_category,
+                    |c| msg(SearchMessage::Category(c)),
+                    |face| face.text_size(size::TEXT_TABLE).width(Length::Fixed(140.0)),
                 )
-                .name("分類")
-                .value(category_value),
+                .name("分類"),
                 crate::platform::shortcuts("分類（鍵盤：Ctrl+↑／↓）"),
                 tooltip::Position::Bottom,
             ),
             tip(
-                focusable(
-                    pick_list(app.search_source_choices(), Some(page.sources.clone()), |p| msg(
-                        SearchMessage::Sources(p)
-                    ))
-                    .text_size(size::TEXT_TABLE)
-                    .font(theme::FONT_UI)
-                    .width(Length::Fixed(pw))
-                    .style(ps)
-                    .menu_style(theme::pick_list_menu),
-                    Kind::Choice
+                choice(
+                    app.search_source_choices(),
+                    Some(page.sources.clone()),
+                    |p| msg(SearchMessage::Sources(p)),
+                    |face| face.text_size(size::TEXT_TABLE).width(Length::Fixed(180.0)),
                 )
-                .name("搜尋來源")
-                .value(page.sources.to_string()),
+                .name("搜尋來源"),
                 crate::platform::shortcuts("搜尋來源（鍵盤：Ctrl+Shift+↑／↓）"),
                 tooltip::Position::Bottom,
             ),

@@ -163,6 +163,10 @@ pub enum Message {
         upload: bool,
     },
     CloseDialog,
+    /// 對話框開著時，被輸入框或下拉選單的清單吃掉的 Esc。
+    CapturedEscape,
+    /// Esc 用來關閉下拉選單的清單了。
+    ListEscaped,
     DialogSource(String),
     DialogSavePath(String),
     DialogCategory(String),
@@ -240,6 +244,13 @@ pub enum Message {
     ToggleAltSpeed,
 
     MenuOpen(MenuId),
+    /// 「檢視 → 顯示的欄位…」。
+    OpenColumnMenu,
+    /// 在這個位置開啟右鍵選單。
+    MenuOpenAt(MenuId, Point),
+    MenuScrolled(f32),
+    /// 滑鼠在可以捲動的選單上移動了。
+    MenuPointerMoved,
     /// 滑鼠移到根項目上：開著選單時切換過去。
     MenuHover(MenuId),
     MenuClose,

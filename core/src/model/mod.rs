@@ -4,6 +4,8 @@
 pub mod column;
 pub mod file_sort;
 pub mod filter;
+pub mod pieces;
+pub mod search;
 pub mod share_limits;
 pub mod speed_schedule;
 pub mod status_group;

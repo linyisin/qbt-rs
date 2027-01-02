@@ -31,3 +31,5 @@ strip = "debuginfo"
 # iced 用 CPU 畫圖的部分，加上矩形的快速路徑（見 vendor/iced_tiny_skia/src/engine.rs 開頭）。
 [patch.crates-io]
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+# 可以把連結和文字拖進視窗（見 vendor/winit/src/platform_impl/linux/x11/dnd.rs 開頭）。
+winit = { path = "vendor/winit" }

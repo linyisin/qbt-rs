@@ -13,9 +13,7 @@
 // 和原版的差異：原版在 .torrent 下載完、真的加入後才把文章標為已讀；這裡交給後端新增時就標為已讀
 // （新增失敗時後端會另外顯示錯誤）。
 
-pub mod entities;
 pub mod fetch;
-pub mod html;
 pub mod icon;
 pub mod parser;
 pub mod rule;
@@ -525,6 +523,12 @@ impl Rss {
         self.session.move_item(path, &dest).map_err(|e| BackendError::new(e, "請換一個資料夾"))?;
         self.save_tree()?;
         Ok(dest)
+    }
+
+    /// 搬到 `dest`（完整的新路徑，可以同時改名）。
+    pub fn move_item(&mut self, path: &str, dest: &str) -> Result<(), BackendError> {
+        self.session.move_item(path, dest).map_err(|e| BackendError::new(e, "請換一個名稱或資料夾"))?;
+        self.save_tree()
     }
 
     /// 所有資料夾的路徑（依名稱）；根資料夾是空字串。

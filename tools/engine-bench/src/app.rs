@@ -260,7 +260,12 @@ fn response(display: &Display, input: Input) -> Result<f64> {
                 break;
             }
             if start.elapsed() > Duration::from_secs(3) {
-                bail!("{}之後畫面沒有變", if input == Input::Click { "點選" } else { "捲動" });
+                let what = if input == Input::Click { "點選" } else { "捲動" };
+                if let Some(shots) = std::env::var_os("APP_BENCH_SHOTS") {
+                    let now = display.capture((0, 0, screen().0, screen().1))?;
+                    std::fs::write(PathBuf::from(shots).join(format!("{what}-沒有變.ppm")), ppm(&now, screen().1))?;
+                }
+                bail!("第 {} 次{what}之後畫面沒有變", i + 1);
             }
         }
         std::thread::sleep(Duration::from_millis(200));

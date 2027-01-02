@@ -10,6 +10,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::dialogs::{self, Dialog};
 use crate::icons::{self, icon};
 use crate::store::{Row, Store};
+use crate::{api, options};
 
 type Run = fn(Store);
 
@@ -28,7 +29,32 @@ fn flag(name: &'static str, on: bool) -> Vec<(&'static str, String)> {
     vec![(name, on.to_string())]
 }
 
-const ENTRIES: &[Entry] = &[
+/// 哪一個選單。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    Torrent,
+    Program,
+}
+
+const PROGRAM: &[Entry] = &[
+    Item("設定…", icons::SETTINGS, |s| s.dialog.set(Some(Dialog::Settings))),
+    Item("製作 torrent…", icons::PLUS, |s| s.dialog.set(Some(Dialog::Creator))),
+    Item("統計…", icons::CHART, |s| s.dialog.set(Some(Dialog::Statistics))),
+    Item("選擇欄位…", icons::LIST, |s| s.dialog.set(Some(Dialog::Columns))),
+    Line,
+    Item("登出", icons::LOCK, logout),
+];
+
+fn logout(store: Store) {
+    spawn_local(async move {
+        match api::post("auth/logout", &[]).await {
+            Ok(_) => store.logged_out(),
+            Err(failure) => store.fail(failure),
+        }
+    });
+}
+
+const TORRENT: &[Entry] = &[
     Item("開始", icons::PLAY, |s| s.run_selected("torrents/start", vec![])),
     Item("強制開始", icons::ZAP, |s| s.run_selected("torrents/setForceStart", flag("value", true))),
     Item("停止", icons::PAUSE, |s| s.run_selected("torrents/stop", vec![])),
@@ -44,8 +70,10 @@ const ENTRIES: &[Entry] = &[
         |s, on| s.run_selected("torrents/setAutoManagement", flag("enable", on)),
     ),
     Line,
+    Item("Torrent 選項…", icons::SETTINGS, options::torrent),
     Item("限制下載速率…", icons::ARROW_DOWN, |s| dialogs::torrent_limit(s, false)),
     Item("限制上傳速率…", icons::ARROW_UP, |s| dialogs::torrent_limit(s, true)),
+    Item("分享限制…", icons::GAUGE, options::share_limits),
     Check("依順序下載", |t| t.sequential, |s, _| s.run_selected("torrents/toggleSequentialDownload", vec![])),
     Check(
         "先下載第一和最後一塊",
@@ -104,11 +132,11 @@ fn export(store: Store) {
 #[component]
 pub fn Menu() -> impl IntoView {
     let store = expect_context::<Store>();
-    move || store.menu.get().map(|(x, y)| view! { <Open x y/> })
+    move || store.menu.get().map(|(kind, x, y)| view! { <Open kind x y/> })
 }
 
 #[component]
-fn Open(x: f64, y: f64) -> impl IntoView {
+fn Open(kind: MenuKind, x: f64, y: f64) -> impl IntoView {
     let store = expect_context::<Store>();
     let list = NodeRef::<html::Div>::new();
     let place = RwSignal::new((x, y));
@@ -152,6 +180,10 @@ fn Open(x: f64, y: f64) -> impl IntoView {
         e.prevent_default();
         let _ = items[next].focus();
     };
+    let (label, entries) = match kind {
+        MenuKind::Torrent => ("torrent 的操作", TORRENT),
+        MenuKind::Program => ("程式選單", PROGRAM),
+    };
     let rows = store.selected_rows();
     let entry = move |entry: &'static Entry| match entry {
         Line => view! { <hr/> }.into_any(),
@@ -184,9 +216,9 @@ fn Open(x: f64, y: f64) -> impl IntoView {
     view! {
         <div class="menu-back" on:click=move |_| close() on:contextmenu=move |e| { e.prevent_default(); close() }></div>
         <div
-            class="menu" role="menu" aria-label="torrent 的操作" node_ref=list on:keydown=on_key
+            class="menu" role="menu" aria-label=label node_ref=list on:keydown=on_key
             style:left=move || format!("{}px", place.get().0) style:top=move || format!("{}px", place.get().1)
-        >{ENTRIES.iter().map(entry).collect_view()}</div>
+        >{entries.iter().map(entry).collect_view()}</div>
     }
 }
 

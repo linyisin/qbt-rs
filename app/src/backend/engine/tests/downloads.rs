@@ -1024,3 +1024,52 @@ fn preview_and_add_only_selected_files() {
     drop(guard);
     rt.shutdown_timeout(Duration::from_secs(2));
 }
+
+/// 「製作 torrent」做好之後立刻做種：來源的資料夾裡只有一個檔案時，也要找得到（三種格式）。
+#[test]
+fn a_torrent_made_from_a_folder_with_one_file_is_seeded() {
+    use librqbit::torrent_creator::{create_torrent_file, TorrentCreatorOptions, TorrentFormat};
+    let root = TempDir::new("engine-one-file");
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let _guard = rt.enter();
+    let backend = LibrqbitBackend::start(EngineConfig {
+        download_dir: root.0.join("下載"),
+        data_dir: root.0.join("資料"),
+        listen_port: Some(free_port()),
+        upnp: false,
+        dht: false,
+        lsd: false,
+    });
+    wait_ready(&backend);
+    let formats = [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid];
+    // 檔案直接在資料夾裡，或再深一層。
+    for (i, (format, inside)) in formats.iter().flat_map(|f| [(*f, "a.bin"), (*f, "b/a.bin")]).enumerate() {
+        let folder = root.0.join("來源").join(format!("作品{i}"));
+        let file = folder.join(inside);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, vec![i as u8 + 1; 100_000]).unwrap();
+        let options = TorrentCreatorOptions { format, ..Default::default() };
+        let made = create_torrent_file(&folder, &options, &Default::default(), &Default::default()).unwrap();
+        let add = AddRequest {
+            source: AddSource::Bytes { name: "x.torrent".into(), data: made.bytes.to_vec() },
+            save_path: crate::app::creator::seed_folder(&folder, &made.bytes).display().to_string(),
+            auto_managed: None,
+            category: String::new(),
+            tags: vec![],
+            stopped: false,
+            only_files: None,
+            share_limits: Default::default(),
+            content_layout: None,
+            stop_condition: None,
+            merge_trackers: crate::backend::MergeTrackers::Auto,
+        };
+        backend.execute(Command::Add(add)).unwrap();
+    }
+    wait_for("六個都在做種", 30, || {
+        assert_eq!(backend.poll(0).errors, vec![]);
+        let shared = backend.shared.lock();
+        let done = shared.snapshots.values().filter(|(t, _)| t.progress >= 1.0 && !t.stopped).count();
+        (done == 6).then_some(())
+    });
+    assert!(!root.0.join("來源").join("a.bin").exists(), "沒有在上一層多出檔案");
+}

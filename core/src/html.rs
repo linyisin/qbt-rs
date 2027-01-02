@@ -5,7 +5,7 @@
 // 排版元件，所以這裡轉成純文字：去掉標籤，段落、換行、清單項目轉成換行，解開字元實體，
 // 不執行任何腳本、不載入圖片或外部資源。
 
-use super::entities;
+use crate::entities;
 
 /// 會造成換行的區塊元素。
 const BLOCK_TAGS: [&str; 16] =

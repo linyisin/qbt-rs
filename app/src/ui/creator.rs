@@ -4,7 +4,7 @@
 // 版面對照 qBittorrent src/gui/torrentcreatordialog.ui：要分享的路徑、設定（格式、piece 大小、
 // 忽略點開頭的檔案、私人、立刻做種）、欄位（tracker、web seed、註解、來源）、進度。
 
-use iced::widget::{column, container, pick_list, progress_bar, row, scrollable, text_editor, text_input, Column};
+use iced::widget::{column, container, progress_bar, row, scrollable, text_editor, text_input, Column};
 use iced::{Alignment, Element, Length};
 use librqbit::torrent_creator::TorrentFormat;
 
@@ -12,8 +12,9 @@ use crate::app::{App, CreatorForm, CreatorMessage, Message, PieceChoice, DIALOG_
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
+use super::choice::choice;
 use super::dialogs::{browse, check_box, content_height, frame_sized, labeled, segment};
-use super::focusable::{focusable, multiline, Kind};
+use super::focusable::multiline;
 use super::icons::{icon, Icon};
 use super::widgets::{note, primary_button, secondary_button, small};
 use crate::app::pickers::{Pick, PickWhat, TORRENT_FILES};
@@ -79,17 +80,12 @@ pub fn view<'a>(app: &'a App, form: &'a CreatorForm) -> Element<'a, Message> {
         note("混合格式新舊用戶端都能下載；只有 v2 的 torrent，不支援 BitTorrent v2 的用戶端無法使用。"),
         labeled(
             "Piece 大小",
-            focusable(
-                pick_list(PIECE_SIZES.map(PieceChoice), Some(form.piece_size), |c| msg(CreatorMessage::PieceSize(c)))
-                    .font(theme::FONT_UI)
-                    .text_size(size::TEXT_BODY)
-                    .padding([size::SPACE_1 + 2.0, size::SPACE_2])
-                    .width(Length::Fixed(160.0))
-                    .style(theme::pick_list)
-                    .menu_style(theme::pick_list_menu),
-                Kind::Choice,
+            choice(
+                PIECE_SIZES.map(PieceChoice),
+                Some(form.piece_size),
+                |c| msg(CreatorMessage::PieceSize(c)),
+                |face| face.width(Length::Fixed(160.0)),
             )
-            .value(PieceChoice(form.piece_size.0).to_string())
             .into(),
         ),
         check("忽略點（.）開頭的檔案與資料夾", form.ignore_dotfiles, CreatorMessage::IgnoreDotfiles),

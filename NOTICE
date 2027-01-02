@@ -45,7 +45,12 @@ qbt-rs — Rust + iced 的 qBittorrent 風格 BT 客戶端
    用途：iced 用 CPU 繪圖的部分，0.14.1 版複製到 vendor/iced_tiny_skia，改成只重畫有變的地方；
    修改過的檔案都加上修改說明。
 
-Rust 相依套件（編進執行檔的全部 693 個）的授權全文見 THIRD_PARTY_LICENSES.md，
+10. winit — https://github.com/rust-windowing/winit
+   授權：Apache-2.0（全文見 vendor/winit/LICENSE）
+   用途：建立視窗，0.30.13 版複製到 vendor/winit，改成可以把連結與文字拖進視窗；
+   修改過的檔案都加上修改說明。
+
+Rust 相依套件（編進執行檔的全部 805 個）的授權全文見 THIRD_PARTY_LICENSES.md，
 由 tools/third-party-licenses 從 Cargo.lock 產生；散布執行檔時要一併附上
 （qbt-rs --install 會把 LICENSE、NOTICE、THIRD_PARTY_LICENSES.md 裝到
 ~/.local/share/doc/qbt-rs/）。

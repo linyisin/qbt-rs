@@ -7,7 +7,6 @@
 
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, tooltip, Column as Col, Row};
 use iced::{Alignment, Element, Length};
-use iced_aw::ContextMenu;
 
 use crate::a11y::tree::Info;
 use crate::app::{App, LogMessage, LogRow, LogTab, Message};
@@ -15,6 +14,7 @@ use crate::log::MsgType;
 use crate::model::StatusGroup;
 use crate::theme::{self, size, IconTone};
 
+use super::context_area::context_area;
 use super::focusable::{described, focusable, group, Kind};
 use super::icons::{icon, Icon};
 use super::menu_bar::MenuId;
@@ -108,10 +108,7 @@ fn list(app: &App) -> Element<'_, Message> {
             "目前沒有被擋下或封鎖的 IP"
         };
         let body = container(small(empty).style(theme::text_secondary)).padding(size::SPACE_3);
-        let body = ContextMenu::new(container(body).width(Length::Fill).height(Length::Fill), move || {
-            super::menu_bar::context_panel_for(app, MenuId::Log)
-        })
-        .style(theme::context_menu);
+        let body = context_area(container(body).width(Length::Fill).height(Length::Fill), MenuId::Log);
         return column![header, hline(), body].into();
     }
 
@@ -140,9 +137,7 @@ fn list(app: &App) -> Element<'_, Message> {
         .style(theme::scrollbar)
         .width(Length::Fill)
         .height(Length::Fill);
-    let body =
-        ContextMenu::new(body, move || super::menu_bar::context_panel_for(app, MenuId::Log)).style(theme::context_menu);
-    column![header, hline(), body].into()
+    column![header, hline(), context_area(body, MenuId::Log)].into()
 }
 
 fn log_row<'a>(app: &'a App, r: &LogRow, general: bool, message_width: f32) -> Element<'a, Message> {

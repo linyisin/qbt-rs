@@ -282,6 +282,10 @@ pub struct App {
     saved_focus: Option<focus::Saved>,
     /// 剛放開的檔案，等全部都收到再處理。
     dropped: Vec<String>,
+    /// 這次的 Esc 已經用來關閉下拉選單的清單。
+    escape_used: bool,
+    /// 放開之後收到幾個事件（用來判斷還有沒有新的）。
+    drops: usize,
     /// 要不要啟動通知區域圖示（`--no-tray`、截圖模式時關閉）。
     tray_enabled: bool,
     /// 通知區域圖示；還沒出現或無法使用時是 `None`。
@@ -443,6 +447,8 @@ impl App {
             dialog_was_open: false,
             saved_focus: None,
             dropped: Vec::new(),
+            escape_used: false,
+            drops: 0,
             tray: None,
             tray_state: None,
             rss,
@@ -878,7 +884,7 @@ impl App {
                 Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. })
                     if status == event::Status::Captured =>
                 {
-                    Some(Message::CloseDialog)
+                    Some(Message::CapturedEscape)
                 }
                 _ => None,
             }));
@@ -1248,6 +1254,12 @@ impl App {
                 return self.open_dialog(Dialog::Prompt { kind, ids: Vec::new(), value: (current / 1024).to_string() });
             }
             Message::CloseDialog => return self.close_dialog(),
+            Message::ListEscaped => self.escape_used = self.dialog.is_some() && !self.locked,
+            Message::CapturedEscape => {
+                if !std::mem::take(&mut self.escape_used) {
+                    return self.close_dialog();
+                }
+            }
             Message::DialogSource(text) => {
                 if let Some(form) = self.add_form() {
                     if form.source != text {
@@ -1464,6 +1476,16 @@ impl App {
             }
 
             Message::MenuOpen(root) => self.menu = Some(MenuState::new(root)),
+            // 沒有選取 torrent 時每一項都不能用，不開（同 qBittorrent）。
+            Message::MenuOpenAt(MenuId::Torrent, _) if self.selection.is_empty() => {}
+            Message::MenuOpenAt(root, at) => self.menu = Some(MenuState { at: Some(at), ..MenuState::new(root) }),
+            Message::OpenColumnMenu => self.open_menu_with_keyboard(MenuId::Columns),
+            Message::MenuScrolled(y) => {
+                if let Some(state) = &mut self.menu {
+                    state.scroll = y;
+                    state.sub = None;
+                }
+            }
             Message::MenuHover(root) => {
                 if let Some(state) = &mut self.menu {
                     if state.root != root {
@@ -1472,8 +1494,13 @@ impl App {
                 }
             }
             Message::MenuClose => self.menu = None,
-            Message::MenuHighlight(index) => {
+            Message::MenuPointerMoved => {
                 if let Some(state) = &mut self.menu {
+                    state.by_keyboard = false;
+                }
+            }
+            Message::MenuHighlight(index) => {
+                if let Some(state) = self.menu.as_mut().filter(|s| !s.by_keyboard) {
                     state.highlight = Some(index);
                     if state.sub.map(|s| s.0) != Some(index) {
                         state.sub = None;
@@ -1481,7 +1508,7 @@ impl App {
                 }
             }
             Message::MenuSubOpen(index) => {
-                if let Some(state) = &mut self.menu {
+                if let Some(state) = self.menu.as_mut().filter(|s| !s.by_keyboard) {
                     state.highlight = Some(index);
                     if state.sub.map(|s| s.0) != Some(index) {
                         state.sub = Some((index, None));
@@ -1496,7 +1523,10 @@ impl App {
                 }
             }
             Message::MenuPick(message) => {
-                self.menu = None;
+                // 選擇顯示的欄位時常常要換好幾個，不關。
+                if !matches!(*message, Message::ToggleColumn(_)) {
+                    self.menu = None;
+                }
                 return self.update(*message);
             }
             Message::Rss(message) => return self.update_rss(message),
@@ -1509,6 +1539,7 @@ impl App {
                 return self.describe(Some(target));
             }
             Message::Web(crate::web::Event::Shutdown) => return self.exit(),
+            Message::Web(crate::web::Event::Job(job)) => return job.run(self),
             Message::OpenWebPage => {
                 if let crate::web::Status::Running(url) = &self.web_status {
                     if crate::platform::open_url(url).is_err() {

@@ -6,7 +6,6 @@
 
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, Column};
 use iced::{Alignment, Element, Length};
-use iced_aw::ContextMenu;
 
 use crate::a11y::tree::{Info, Role};
 use crate::app::{App, FocusArea, Message};
@@ -14,6 +13,7 @@ use crate::model::{StatusFilter, StatusGroup};
 use crate::theme::{self, size, IconTone};
 use crate::ui::menu_bar::MenuId;
 
+use super::context_area::context_area;
 use super::focusable::{described, Focusable};
 use super::icons::{icon, Icon};
 use super::widgets::{ellipsize, label, small, small_number};
@@ -72,7 +72,7 @@ fn entry<'a>(
     described(face, Info::row(selected, false)).name(format!("{title}，{count}"))
 }
 
-/// 右鍵先選取這一項（再由外層的 ContextMenu 開啟選單）。
+/// 右鍵先選取這一項（再由外層的 `context_area` 開啟選單）。
 fn right_click<'a>(face: Focusable<'a>, message: Message) -> Element<'a, Message> {
     mouse_area(face).on_right_press(message).into()
 }
@@ -157,12 +157,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             select,
         ));
     }
-    list = list.push(
-        ContextMenu::new(listed("分類", categories), move || {
-            super::menu_bar::context_panel_for(app, MenuId::Category)
-        })
-        .style(theme::context_menu),
-    );
+    list = list.push(context_area(listed("分類", categories), MenuId::Category));
 
     // 標籤：右鍵先選取那一項，再開標籤的右鍵選單（同 qBittorrent `TagFilterWidget`）。
     list = list.push(section("標籤"));
@@ -206,10 +201,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             select,
         ));
     }
-    list = list.push(
-        ContextMenu::new(listed("標籤", tags), move || super::menu_bar::context_panel_for(app, MenuId::Tag))
-            .style(theme::context_menu),
-    );
+    list = list.push(context_area(listed("標籤", tags), MenuId::Tag));
 
     // Tracker
     list = list.push(section("Tracker"));

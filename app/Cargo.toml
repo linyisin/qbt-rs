@@ -15,7 +15,6 @@ web-page = []
 # 和網頁共用的資料模型、顯示格式與色彩。
 qbt-core = { path = "../core" }
 iced = { version = "0.14", features = ["tokio", "canvas", "svg", "advanced", "lazy"] }
-iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
 # process、io-util：執行外部程式並讀取它的輸出。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util", "net"] }
 # 只用來把 Unix 時間轉成本地時間顯示。
@@ -59,6 +58,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
 form_urlencoded = "1"
+percent-encoding = "2"
 # multipart/form-data（上傳 .torrent 檔）。
 multer = "3"
 

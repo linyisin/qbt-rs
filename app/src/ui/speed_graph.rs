@@ -10,10 +10,12 @@ use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineDash, Path, Stroke
 use iced::widget::{column, container, row, space};
 use iced::{alignment, mouse, Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
+use crate::a11y::tree::{Info, Role};
 use crate::app::{App, Message};
 use crate::format::{self, UnitSystem};
 use crate::theme::{self, size, Tokens};
 
+use super::focusable::described;
 use super::widgets::{small, small_number};
 
 /// 上傳線的虛線樣式。
@@ -47,12 +49,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let chart = Canvas::new(SpeedChart { samples: app.speed_history.iter().copied().collect(), units: u })
         .width(Length::Fill)
         .height(Length::Fill);
+    let chart = described(chart, Info::new(Role::Image)).name(if crate::a11y::is_active() {
+        summary(app.speed_history.iter().copied(), u)
+    } else {
+        String::new()
+    });
 
     container(column![legend, chart].spacing(size::SPACE_2))
         .padding(size::SPACE_3)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// 圖的文字版，給螢幕閱讀器。
+fn summary(samples: impl Iterator<Item = (u64, u64)> + Clone, units: UnitSystem) -> String {
+    let count = samples.clone().count() as u64;
+    if count == 0 {
+        return "速度圖，還沒有資料".into();
+    }
+    let line = |name: &str, values: &mut dyn Iterator<Item = u64>| {
+        let (mut highest, mut total, mut last) = (0, 0u64, 0);
+        for value in values {
+            (highest, total, last) = (value.max(highest), total.saturating_add(value), value);
+        }
+        let [last, highest, average] =
+            [last, highest, total / count].map(|value| format::format_speed(Some(value), units));
+        format!("{name}目前 {last}，最高 {highest}，平均 {average}")
+    };
+    format!(
+        "速度圖，最近 {}：{}；{}",
+        format::format_duration(count),
+        line("下載", &mut samples.clone().map(|s| s.0)),
+        line("上傳", &mut samples.clone().map(|s| s.1)),
+    )
 }
 
 /// 圖例的線段樣本（實線或虛線）。
@@ -224,6 +254,14 @@ mod tests {
 
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn the_graph_has_a_text_version() {
+        let text = summary([(0, 512), (2 * MIB, 512), (MIB, 512)].into_iter(), UnitSystem::Binary);
+        assert!(text.contains("下載目前 1.0 MiB/s，最高 2.0 MiB/s，平均 1.0 MiB/s"), "{text}");
+        assert!(text.contains("上傳目前 512 B/s，最高 512 B/s"), "{text}");
+        assert!(summary([].into_iter(), UnitSystem::Binary).contains("還沒有資料"));
+    }
 
     #[test]
     fn empty_history_still_has_a_scale() {
